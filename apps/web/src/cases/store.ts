@@ -16,6 +16,8 @@ export function isStale(row: CaseRow): boolean {
   return row.executedCells !== null && row.executedCells !== row.cells && !sameCells(row.executedCells, row.cells)
 }
 
+type RunState = Partial<Omit<CaseRow, 'id' | 'cells'>>
+
 export interface CellChange {
   id: string
   col: string
@@ -45,6 +47,8 @@ export class CaseStore {
   private readonly undoStack: Batch[] = []
   private redoStack: Batch[] = []
   private readonly dirtyIds = new Set<string>()
+  /** 実行状態は編集ではないため、削除の取り消しなどで行を戻すときも最新を使う */
+  private readonly results = new Map<string, RunState>()
   private readonly listeners = new Set<() => void>()
   private snapshot!: CaseSnapshot
   private seq = 0
@@ -108,7 +112,8 @@ export class CaseStore {
   }
 
   /** 実行状態の更新。編集ではないためUndoの対象にしない */
-  setResults(patches: ReadonlyMap<string, Partial<Omit<CaseRow, 'id' | 'cells'>>>): void {
+  setResults(patches: ReadonlyMap<string, RunState>): void {
+    for (const [id, p] of patches) this.results.set(id, { ...this.results.get(id), ...p })
     this.rows = this.rows.map((r) => (patches.has(r.id) ? { ...r, ...patches.get(r.id) } : r))
     this.publish()
   }
@@ -133,7 +138,9 @@ export class CaseStore {
     const touched = new Set<string>()
     const structural = ops.filter((o) => o.type !== 'cells')
     let rows = this.rows
-    if (structural.length > 0) rows = applyStructure(rows, structural)
+    if (structural.length > 0) {
+      rows = applyStructure(rows, structural.map((o) => (o.type === 'insert' ? { ...o, row: { ...o.row, ...this.results.get(o.row.id) } } : o)))
+    }
     for (const op of ops) {
       if (op.type === 'cells') cells.set(op.id, op.after)
       touched.add(op.type === 'cells' ? op.id : op.row.id)

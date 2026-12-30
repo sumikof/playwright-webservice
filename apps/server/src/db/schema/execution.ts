@@ -145,6 +145,7 @@ export const stepExecution = pgTable(
   },
   (t) => [
     unique().on(t.attemptId, t.stepPath),
+    unique().on(t.attemptId, t.id),
     unique().on(t.projectId, t.id),
     index('step_execution_due').on(t.nextCheckAt).where(sql`${t.nextCheckAt} is not null`),
     index('step_execution_in_flight').on(t.endpointId).where(sql`${t.status} in ('SUBMITTING', 'RUNNING')`),
@@ -185,10 +186,13 @@ export const runVariable = pgTable(
     name: text('name').notNull(),
     value: json('value').notNull(),
     sensitive: boolean('sensitive').notNull().default(false),
-    sourceStepId: uuid('source_step_id').notNull().references(() => stepExecution.id),
+    sourceStepId: uuid('source_step_id').notNull(),
     createdAt: createdAt(),
   },
-  (t) => [primaryKey({ columns: [t.attemptId, t.name] })],
+  (t) => [
+    primaryKey({ columns: [t.attemptId, t.name] }),
+    foreignKey({ columns: [t.attemptId, t.sourceStepId], foreignColumns: [stepExecution.attemptId, stepExecution.id] }),
+  ],
 )
 
 export const waitKind = pgEnum('wait_kind', ['datetime', 'business_date', 'query', 'signal', 'manual', 'batch'])
@@ -285,7 +289,7 @@ export const manualReview = pgTable(
     id: id(),
     projectId: uuid('project_id').notNull(),
     attemptId: uuid('attempt_id').notNull(),
-    stepExecutionId: uuid('step_execution_id').references(() => stepExecution.id),
+    stepExecutionId: uuid('step_execution_id'),
     verdict: verdict('verdict').notNull(),
     comment: text('comment').notNull(),
     reviewerId: uuid('reviewer_id').notNull().references(() => appUser.id),
@@ -294,6 +298,7 @@ export const manualReview = pgTable(
   (t) => [
     index().on(t.attemptId),
     foreignKey({ columns: [t.projectId, t.attemptId], foreignColumns: [executionAttempt.projectId, executionAttempt.id] }),
+    foreignKey({ columns: [t.attemptId, t.stepExecutionId], foreignColumns: [stepExecution.attemptId, stepExecution.id] }),
     check('manual_review_verdict', sql`${t.verdict} in ('PASS', 'FAIL', 'SKIP')`),
   ],
 )

@@ -62,6 +62,16 @@ describe('formatCell', () => {
   })
 })
 
+it.each<[string, ColumnRule]>([
+  ['abc', number], ['001', number], ['10', number], ['NULL', number], ['2027-01-05', date], ['true', { type: 'boolean' }],
+  ['特急', { type: 'select', options: ['通常'] }], ['通常', { type: 'select', options: ['通常'] }],
+])("' を付けると、どの型の列でも文字 %s を意図して入れられ、往復しても変わらない", (v, rule) => {
+  const value = parseCell(`'${v}`, rule)
+  expect(value).toEqual({ k: 'text', v })
+  expect(validateCell(value, rule)).toBeUndefined()
+  expect(parseCell(formatCell(value, rule), rule)).toEqual(value)
+})
+
 describe('validateCell', () => {
   it('必須は未設定だけを違反とし、空文字とNULLは意図した値として許す', () => {
     const rule: ColumnRule = { type: 'text', required: true }

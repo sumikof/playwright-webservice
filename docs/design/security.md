@@ -1,7 +1,7 @@
 # 認証・認可・機密保護 設計
 
 - 対象: A06、F11、F08 / 作成: Phase 0
-- 実証: [spikes/auth](../../spikes/auth)（Samba AD DC と OIDC IdP で確認）。**製品の認証・認可は未実装**（Phase 1でローカル認証と認可、Phase 4でLDAP/OIDC/トークン）。
+- 実証: [spikes/auth](../../spikes/auth)（Samba AD DC と OIDC IdP で確認）。**製品の認証・認可は未実装**（Phase 1でローカル認証と認可、Phase 2でトークン、Phase 4でLDAP/OIDC）。
 
 ## 1. 利用者の識別
 

@@ -32,7 +32,7 @@ export const DAYS: BusinessDay[] = [
 export const STEPS: ScenarioStep[] = [
   { id: 'order', day: 0, name: '受注登録', kind: '操作', status: 'COMPLETED', verdict: 'PASS', outputs: ['orderId'], inputs: { 得意先: '', 数量: '' }, plannedAt: '12/28 10:00', finishedAt: '12/28 10:02' },
   { id: 'orderCheck', day: 0, name: '登録確認（画面・DB）', kind: '検証', status: 'COMPLETED', verdict: 'PASS', outputs: [], inputs: { 受注番号: 'order.orderId' }, plannedAt: '12/28 10:02', finishedAt: '12/28 10:02' },
-  { id: 'nightly', day: 0, name: '日次バッチの完了待ち', kind: '待機', status: 'COMPLETED', verdict: 'PASS', outputs: [], inputs: {}, plannedAt: '12/28 夜間', finishedAt: '12/29 06:14' },
+  { id: 'nightly', day: 0, name: '日次バッチの完了待ち', kind: '待機', status: 'COMPLETED', verdict: 'SKIP', outputs: [], inputs: {}, plannedAt: '12/28 夜間', finishedAt: '12/29 06:14' },
   { id: 'ship', day: 1, name: '出荷入力', kind: '操作', status: 'COMPLETED', verdict: 'PASS', outputs: ['shipId'], inputs: { 受注番号: 'order.orderId' }, plannedAt: '12/29 09:00', finishedAt: '12/29 09:05' },
   {
     id: 'link', day: 1, name: '会計システム連携の完了待ち', kind: '待機', status: 'WAITING', verdict: 'PENDING', outputs: [], inputs: {}, plannedAt: '12/29 夜間',

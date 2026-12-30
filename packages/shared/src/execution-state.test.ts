@@ -28,6 +28,16 @@ describe('transition', () => {
     expect(transition(at('RUNNING', 'read'), { type: 'externalUnknown' }).status).toBe('READY')
   })
 
+  it('副作用が未分類の操作は、更新操作と同じく再送しない', () => {
+    expect(transition(at('SUBMITTING', 'unclassified'), { type: 'responseLost' }).status).toBe('RECONCILE')
+    expect(transition(at('RUNNING', 'unclassified'), { type: 'externalFailed' }).outcomeUncertain).toBe(true)
+  })
+
+  it('同期で結果が返る名前付きクエリは RUNNING を経ずに終わる', () => {
+    expect(transition(at('SUBMITTING', 'read'), { type: 'externalSucceeded' })).toEqual(at('COMPLETED', 'read'))
+    expect(transition(at('SUBMITTING', 'read'), { type: 'externalFailed' })).toEqual(at('ERROR', 'read'))
+  })
+
   it('照合後は「実行済み」なら再送せず完了、「未実行」と確定したときだけ再送可能にする', () => {
     expect(transition(at('RECONCILE'), { type: 'reconciledDone' }).status).toBe('COMPLETED')
     expect(transition(at('RECONCILE'), { type: 'reconciledNotExecuted' }).status).toBe('READY')

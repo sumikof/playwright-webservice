@@ -17,6 +17,8 @@ export interface GridColumn<R> {
   tone?: 'input' | 'expected'
   /** 指定時は値の代わりに描画する。読取専用列で使う */
   render?: (row: R) => ReactNode
+  /** render を使う列をコピーしたときの文字 */
+  text?: (row: R) => string
 }
 
 export interface GridRow {
@@ -205,7 +207,15 @@ export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode 
     select: (s) => select(s, s.anchor),
   }), [select])
 
-  const cellAt = (pos: CellPos): CellValue => rows[pos.row]?.cells[columns[pos.col]!.key] ?? UNSET
+  const cellAt = (pos: CellPos): CellValue => {
+    const row = rows[pos.row]
+    const column = columns[pos.col]
+    if (!row || !column) return UNSET
+    return column.text ? { k: 'text', v: column.text(row) } : row.cells[column.key] ?? UNSET
+  }
+
+  /** 編集を始めた行。編集中に行がずれても、別の行へ書き込まない */
+  const editingRow = useRef<string>(undefined)
 
   const beginEdit = (mode: 'overwrite' | 'modify'): boolean => {
     const column = columns[active.col]
@@ -214,10 +224,11 @@ export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode 
       return false
     }
     if (mode === 'modify') {
-      input.current!.value = formatCell(cellAt(active))
+      input.current!.value = formatCell(cellAt(active), column.rule)
       input.current!.setSelectionRange(input.current!.value.length, input.current!.value.length)
     }
     reveal(active)
+    editingRow.current = rows[active.row]!.id
     setEditing(mode)
     return true
   }
@@ -228,7 +239,9 @@ export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode 
   const commit = (fill = false): void => {
     if (!editing) return
     const value = input.current!.value
-    const target = fill ? rect : { top: active.row, bottom: active.row, left: active.col, right: active.col }
+    const row = rows[active.row]?.id === editingRow.current ? active.row : rows.findIndex((r) => r.id === editingRow.current)
+    if (row < 0) return cancelEdit()
+    const target = fill ? rect : { top: row, bottom: row, left: active.col, right: active.col }
     const edits: CellEdit[] = []
     for (let row = target.top; row <= target.bottom; row++) {
       for (let c = target.left; c <= target.right; c++) {
@@ -240,6 +253,7 @@ export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode 
   }
 
   const setRange = (make: (row: number, col: number) => CellValue): void => {
+    if (rows.length === 0) return
     const edits: CellEdit[] = []
     for (let row = rect.top; row <= rect.bottom; row++) {
       for (let c = rect.left; c <= rect.right; c++) {
@@ -272,7 +286,7 @@ export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode 
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
     // 変換中のEnterや矢印はIMEのもの
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return
+    if (e.nativeEvent.isComposing || e.keyCode === 229 || columns.length === 0) return
     const ctrl = isMac ? e.metaKey : e.ctrlKey
     const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
 
@@ -309,7 +323,11 @@ export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode 
     } else if (key === 'Home') move(e, { row: ctrl ? 0 : from.row, col: 0 })
     else if (key === 'End') move(e, { row: ctrl ? maxRow : from.row, col: maxCol })
     else if (key === 'Enter') move({ shiftKey: false }, { row: sel.anchor.row + (e.shiftKey ? -1 : 1), col: sel.anchor.col })
-    else if (key === 'Tab') move({ shiftKey: false }, { row: sel.anchor.row, col: sel.anchor.col + (e.shiftKey ? -1 : 1) })
+    else if (key === 'Tab') {
+      // 端では既定の動作に任せ、キーボードだけで表の外へ出られるようにする
+      if (sel.anchor.col === (e.shiftKey ? 0 : maxCol)) return
+      move({ shiftKey: false }, { row: sel.anchor.row, col: sel.anchor.col + (e.shiftKey ? -1 : 1) })
+    }
     else if (key === 'F2') beginEdit('modify')
     else if (key === 'Delete' || key === 'Backspace') setRange(() => UNSET)
     else if (key === 'Escape') select(single(sel.anchor), false)
@@ -327,6 +345,7 @@ export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode 
   const copy = (e: React.ClipboardEvent, cut: boolean): void => {
     if (editing) return
     e.preventDefault()
+    if (rows.length === 0 || columns.length === 0) return
     const matrix: CellValue[][] = []
     for (let row = rect.top; row <= rect.bottom; row++) {
       const line: CellValue[] = []
@@ -334,7 +353,7 @@ export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode 
       matrix.push(line)
     }
     // navigator.clipboard はHTTPS以外で使えないため、イベントの clipboardData を使う(閉域のHTTP環境でも動く)
-    e.clipboardData.setData('text/plain', toTsv(matrix))
+    e.clipboardData.setData('text/plain', toTsv(matrix, columns.slice(rect.left, rect.right + 1).map((c) => c.rule)))
     if (cut) setRange(() => UNSET)
   }
 
@@ -402,10 +421,11 @@ export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode 
 
   // ---- 描画範囲 ----
   const firstRow = clamp(Math.floor(viewport.top / rowHeight) - OVERSCAN_ROWS, 0, maxRow)
-  const lastRow = clamp(Math.ceil((viewport.top + viewport.height) / rowHeight) + OVERSCAN_ROWS, 0, rows.length - 1)
+  // 0件・0列では -1 になり、何も描画しない
+  const lastRow = Math.min(rows.length - 1, Math.ceil((viewport.top + viewport.height) / rowHeight) + OVERSCAN_ROWS)
   // 列は2列単位に丸め、横スクロール中の再描画を減らす
   const firstCol = Math.max(frozenCount, (columnAt(offsets, viewport.left + offsets[frozenCount]!) - 1) & ~1)
-  const lastCol = Math.min(maxCol, columnAt(offsets, viewport.left + viewport.width - GUTTER) | 1)
+  const lastCol = Math.min(columns.length - 1, columnAt(offsets, viewport.left + viewport.width - GUTTER) | 1)
 
   const header = (c: number, base: number): ReactNode => {
     const column = columns[c]!

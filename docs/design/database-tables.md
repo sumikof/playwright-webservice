@@ -131,13 +131,16 @@ erDiagram
   environment ||--o{ environment_observation : environment_id
   environment ||--o{ environment_value : environment_id
   environment ||--o{ system_endpoint : environment_id
+  operation ||--o{ endpoint_operation : operation_id
   operation ||--o{ operation_contract : operation_id
+  operation_contract ||--o{ endpoint_operation : operation_id_contract_id
   project ||--o{ business_calendar : project_id
   project ||--o{ environment : project_id
   project ||--o{ secret : project_id
   project ||--o{ target_system : project_id
   secret |o--o{ environment_value : secret_id
   secret |o--o{ system_endpoint : auth_secret_id
+  system_endpoint ||--o{ endpoint_operation : endpoint_id
   target_system |o--o{ environment_observation : system_id
   target_system ||--o{ operation : system_id
   target_system ||--o{ system_endpoint : system_id
@@ -163,6 +166,17 @@ erDiagram
 | day | date | ○ | PK |
 | is_business_day | boolean | ○ |  |
 | note | text |  |  |
+
+### endpoint_operation
+
+| 列 | 型 | 必須 | キー・参照 |
+|---|---|---|---|
+| project_id | uuid | ○ |  |
+| endpoint_id | uuid | ○ | PK → system_endpoint |
+| operation_id | uuid | ○ | PK → operation → operation_contract |
+| contract_id | uuid | ○ | → operation_contract |
+| last_synced_at | timestamp with time zone | ○ |  |
+| missing_since | timestamp with time zone |  |  |
 
 ### environment
 
@@ -220,7 +234,6 @@ erDiagram
 | tags | text[] | ○ |  |
 | side_effect | side_effect（read / write / unclassified） | ○ |  |
 | enabled | boolean | ○ |  |
-| missing_since | timestamp with time zone |  |  |
 | version | integer | ○ |  |
 
 一意: `system_id, kind, external_id`、`project_id, id`
@@ -235,9 +248,8 @@ erDiagram
 | input_schema | jsonb | ○ |  |
 | output_schema | jsonb | ○ |  |
 | first_seen_at | timestamp with time zone | ○ |  |
-| is_current | boolean | ○ |  |
 
-一意: `operation_id, content_hash`、`operation_id（条件付き）`
+一意: `operation_id, content_hash`、`operation_id, id`
 
 ### secret
 
@@ -298,6 +310,7 @@ erDiagram
   app_user |o--o{ test_case : updated_by
   asset_revision |o--o{ plan_item : case_revision_id
   asset_revision |o--o{ plan_item : spec_revision_id
+  asset_revision ||--o{ plan_asset : revision_id
   case_generation |o--o{ test_case : generation_id
   environment |o--o{ shared_data_row : environment_id
   environment ||--o{ test_plan : environment_id
@@ -320,6 +333,7 @@ erDiagram
   test_case ||--o{ coverage_link : case_id
   test_case ||--o{ plan_item : case_id
   test_condition ||--o{ coverage_link : condition_id
+  test_plan ||--o{ plan_asset : plan_id
   test_plan ||--o{ plan_item : plan_id
   test_spec |o--o{ test_condition : project_id_spec_id
   test_spec |o--o{ test_step : procedure_id
@@ -352,7 +366,7 @@ erDiagram
 |---|---|---|---|
 | id | uuid | ○ | PK |
 | project_id | uuid | ○ | → project |
-| asset_type | asset_type（spec / case / shared_data / environment / suite） | ○ |  |
+| asset_type | asset_type（spec / case / shared_data / environment / suite / plan） | ○ |  |
 | asset_id | uuid | ○ |  |
 | to_version | integer | ○ |  |
 | diff | jsonb | ○ |  |
@@ -367,7 +381,7 @@ erDiagram
 |---|---|---|---|
 | id | uuid | ○ | PK |
 | project_id | uuid | ○ | → project |
-| asset_type | asset_type（spec / case / shared_data / environment / suite） | ○ |  |
+| asset_type | asset_type（spec / case / shared_data / environment / suite / plan） | ○ |  |
 | asset_id | uuid | ○ |  |
 | revision | integer | ○ |  |
 | content_hash | text | ○ |  |
@@ -393,6 +407,8 @@ erDiagram
 | created_by | uuid |  | → app_user |
 | created_at | timestamp with time zone | ○ |  |
 
+一意: `project_id, id`
+
 ### coverage_link
 
 | 列 | 型 | 必須 | キー・参照 |
@@ -414,6 +430,15 @@ erDiagram
 | version | integer | ○ |  |
 
 一意: `project_id, id`、`project_id, kind, parent_id, name`
+
+### plan_asset
+
+| 列 | 型 | 必須 | キー・参照 |
+|---|---|---|---|
+| project_id | uuid | ○ |  |
+| plan_id | uuid | ○ | PK → test_plan |
+| revision_id | uuid | ○ | PK → asset_revision |
+| superseded_at | timestamp with time zone |  |  |
 
 ### plan_item
 
@@ -652,10 +677,10 @@ erDiagram
   plan_item |o--o{ execution : plan_item_id
   project ||--o{ run_batch : project_id
   run_batch ||--o{ execution : batch_id
-  step_execution |o--o{ manual_review : step_execution_id
+  step_execution |o--o{ manual_review : attempt_id_step_execution_id
   step_execution ||--o{ artifact : step_execution_id
   step_execution ||--o{ assertion_result : step_execution_id
-  step_execution ||--o{ run_variable : source_step_id
+  step_execution ||--o{ run_variable : attempt_id_source_step_id
   step_execution ||--o{ step_submission : step_execution_id
   step_execution ||--o{ wait_condition : step_execution_id
   system_endpoint |o--o{ step_execution : endpoint_id
@@ -782,7 +807,7 @@ erDiagram
 |---|---|---|---|
 | id | uuid | ○ | PK |
 | project_id | uuid | ○ |  |
-| attempt_id | uuid | ○ | → execution_attempt |
+| attempt_id | uuid | ○ | → execution_attempt → step_execution |
 | step_execution_id | uuid |  | → step_execution |
 | verdict | verdict（PASS / FAIL / ERROR / SKIP / PENDING / REVIEW） | ○ |  |
 | comment | text | ○ |  |
@@ -811,7 +836,7 @@ erDiagram
 
 | 列 | 型 | 必須 | キー・参照 |
 |---|---|---|---|
-| attempt_id | uuid | ○ | PK → execution_attempt |
+| attempt_id | uuid | ○ | PK → execution_attempt → step_execution |
 | name | text | ○ | PK |
 | value | jsonb | ○ |  |
 | sensitive | boolean | ○ |  |
@@ -844,7 +869,7 @@ erDiagram
 | finished_at | timestamp with time zone |  |  |
 | version | integer | ○ |  |
 
-一意: `attempt_id, step_path`、`project_id, id`
+一意: `attempt_id, step_path`、`attempt_id, id`、`project_id, id`
 
 ### step_submission
 

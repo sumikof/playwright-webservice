@@ -29,7 +29,7 @@ npm run dev:web
 画面プロトタイプは http://localhost:5173 で開く。**模擬データだけで動き、サーバーもDBも使わない。**
 
 ```bash
-npm run build -w @pws/shared && npm run dev:server
+npm run dev:server
 ```
 
 `http://localhost:8080/readyz` が 200 になれば、DB接続とマイグレーションは正常。
@@ -54,7 +54,7 @@ Chromium は `npx playwright install chromium` で入れる。導入済みのも
 ## スキーマの変更
 
 1. `apps/server/src/db/schema` を編集する。
-2. `npm run db:generate` でマイグレーションを作り、SQLを読んで確認する。適用済みのファイルは書き換えない。
+2. `npm run db:generate` でマイグレーションを作り、SQLを読んで確認する。適用済みのファイルは書き換えない（Phase 0 の間だけ、どこにも適用していないことを前提に初期の版へまとめ直した。以前の `develop/phase-0` で作ったDBは作り直す）。
 3. `npm run db:doc` で表の一覧を更新する。
 4. `npm run test:db`。
 
@@ -75,6 +75,5 @@ Chromium は `npx playwright install chromium` で入れる。導入済みのも
 | 症状 | 確認すること |
 |---|---|
 | `/readyz` が 503 | DBの起動、`DATABASE_URL`、`npm run db:migrate` |
-| `Cannot find module '@pws/shared'` | `npm run build -w @pws/shared` |
 | 画面試験でブラウザが見つからない | `npx playwright install chromium` または `PW_CHROMIUM` |
 | 画面の列やペインが初期状態と違う | 個人設定がブラウザに残っている。「列…」の初期化、またはサイトデータの削除 |

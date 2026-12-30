@@ -5,22 +5,15 @@
     {
       "idx": 0,
       "version": "7",
-      "when": 1798669491135,
+      "when": 1798671264984,
       "tag": "0000_init",
       "breakpoints": true
     },
     {
       "idx": 1,
       "version": "7",
-      "when": 1798669551393,
+      "when": 1798671265578,
       "tag": "0001_append_only",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "7",
-      "when": 1798670434145,
-      "tag": "0002_endpoint_and_hash",
       "breakpoints": true
     }
   ]

@@ -71,7 +71,7 @@ test('NULL・空文字・未設定を区別して表示し、コピーで失わ�
   await expect(cell(page, 6, 'remark')).toHaveText('空文字')
   await cell(page, 5, 'qty').click()
   await page.keyboard.press('Control+c')
-  expect(await getClipboard(page)).toBe('')
+  expect(await getClipboard(page)).toBe('\r\n')
   await cell(page, 6, 'remark').click()
   await page.keyboard.press('Control+c')
   expect(await getClipboard(page)).toBe('""')
@@ -149,6 +149,92 @@ test('列の固定・非表示とペインの折りたたみを保存する', as
   await expect(page.getByRole('region', { name: '実行結果と証跡' })).toHaveCount(0)
   const frozen = page.locator('[role=row][aria-rowindex="2"] .g-frozen')
   await expect(frozen.locator('[data-col="qty"]')).toBeVisible()
+})
+
+test('該当0件でも画面が壊れず、条件を消せば戻る', async ({ page }) => {
+  await page.getByLabel('ケースを検索').fill('該当なし')
+  await expect(page.getByText('条件に一致するケースがありません')).toBeVisible()
+  await grid(page).getByRole('textbox').focus()
+  for (const k of ['Delete', 'Control+c', 'Control+v', 'Control+d', 'ArrowDown', 'F2']) await page.keyboard.press(k)
+  await page.getByLabel('ケースを検索').fill('')
+  await expect(cell(page, 1, 'code')).toHaveText('Q00001')
+})
+
+test('最後の1列は非表示にできない', async ({ page }) => {
+  await page.getByRole('button', { name: '列…' }).click()
+  const boxes = page.getByRole('dialog', { name: '列の設定' }).getByRole('checkbox')
+  const n = await boxes.count()
+  for (let i = 1; i < n; i++) await boxes.nth(i).uncheck()
+  await expect(boxes.first()).toBeDisabled()
+  await page.reload()
+  await expect(cell(page, 1, 'code')).toHaveText('Q00001')
+})
+
+test('絞り込み中に実行結果が届いても行がずれず、編集した行へ保存する', async ({ page }) => {
+  await page.getByRole('group', { name: '結果で絞り込み' }).getByRole('button', { name: 'FAIL' }).click()
+  const code = await cell(page, 4, 'code').textContent()
+  await page.getByRole('button', { name: /^失敗のみ再実行/ }).click()
+  await cell(page, 4, 'qty').click()
+  await page.keyboard.type('777')
+  await expect(cell(page, 4, 'latest')).toHaveText(/PASS|FAIL|ERROR/)
+  await page.keyboard.press('Enter')
+  await expect(cell(page, 4, 'code')).toHaveText(code!)
+  await expect(cell(page, 4, 'qty')).toHaveText('777')
+  // 結果が変わった行は、更新を押すまで一覧に残る
+  await expect(async () => {
+    await page.getByRole('button', { name: '絞り込みを更新' }).click({ timeout: 500 })
+    await expect(cell(page, 4, 'code')).not.toHaveText(code!, { timeout: 500 })
+  }).toPass()
+})
+
+test('セル内の改行を、詳細欄に触れただけで失わない', async ({ page }) => {
+  await setClipboard(page, '"1行目\n2行目"')
+  await cell(page, 2, 'remark').click()
+  await page.keyboard.press('Control+v')
+  const field = page.getByRole('complementary', { name: '詳細' }).getByLabel('摘要')
+  await field.click()
+  await cell(page, 2, 'remark').click()
+  await expect(field).toHaveValue('1行目\n2行目')
+  await page.keyboard.press('Control+c')
+  expect((await getClipboard(page)).replaceAll('\r', '')).toBe('"1行目\n2行目"')
+})
+
+test('キーボードだけで表の外へ出られる', async ({ page }) => {
+  await cell(page, 1, 'code').click()
+  await page.keyboard.press('Shift+Tab')
+  await expect(grid(page).getByRole('textbox')).not.toBeFocused()
+  await cell(page, 1, 'code').click()
+  await page.keyboard.press('End')
+  await page.keyboard.press('Tab')
+  await expect(grid(page).getByRole('textbox')).not.toBeFocused()
+})
+
+test('結果の列も、表示どおりの文字でコピーできる', async ({ page }) => {
+  await cell(page, 1, 'latest').click()
+  const shown = (await cell(page, 1, 'latest').textContent())!
+  await page.keyboard.press('Control+c')
+  const copied = await getClipboard(page)
+  expect(copied).not.toBe('')
+  expect(shown).toContain(copied)
+})
+
+test('上限を超える行数の貼り付けは、何も変更せずに理由を示す', async ({ page }) => {
+  const before = await cell(page, 1, 'remark').textContent()
+  await setClipboard(page, 'x\n'.repeat(20_001))
+  await cell(page, 1, 'remark').click()
+  await page.keyboard.press('Control+v')
+  await expect(page.getByText('一度に貼り付けられるのは20,000行まで')).toBeVisible()
+  await expect(cell(page, 1, 'remark')).toHaveText(before!)
+})
+
+test('全画面で表だけを広げ、元の配置に戻せる', async ({ page }) => {
+  const toggles = page.getByRole('group', { name: 'ペインの表示' })
+  await toggles.getByRole('button', { name: 'ツリー' }).click()
+  await toggles.getByRole('button', { name: '全画面' }).click()
+  await expect(page.getByRole('complementary')).toHaveCount(0)
+  await toggles.getByRole('button', { name: '全画面' }).click()
+  await expect(page.getByRole('complementary', { name: '詳細' })).toBeVisible()
+  await expect(page.getByRole('complementary', { name: 'テスト資産ツリー' })).toHaveCount(0)
 })
 
 test('外部のオリジンへ一切アクセスしない(閉域)', async ({ page }) => {

@@ -1,6 +1,6 @@
 import type { CellValue } from '@pws/shared'
 import { sql } from 'drizzle-orm'
-import { boolean, check, date, doublePrecision, foreignKey, index, integer, pgEnum, pgTable, primaryKey, text, unique, uniqueIndex, uuid, type AnyPgColumn } from 'drizzle-orm/pg-core'
+import { boolean, check, date, doublePrecision, foreignKey, index, integer, pgEnum, pgTable, primaryKey, text, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
 import { at, createdAt, emptyArray, emptyObject, emptyTexts, id, json, version } from './common.js'
 import { environment, operation } from './environment.js'
 import { appUser, project } from './identity.js'
@@ -159,16 +159,18 @@ export const testCase = pgTable(
     contentHash: text('content_hash').notNull().default(''),
     /** 行の並び。挿入時に前後の中間値を採る */
     position: doublePrecision('position').notNull(),
-    generationId: uuid('generation_id').references((): AnyPgColumn => caseGeneration.id),
+    generationId: uuid('generation_id'),
     deletedAt: at('deleted_at'),
     updatedAt: at('updated_at').notNull().defaultNow(),
     updatedBy: uuid('updated_by').references(() => appUser.id),
     version: version(),
   },
   (t) => [
-    uniqueIndex('test_case_code').on(t.specId, t.code).where(sql`${t.deletedAt} is null`),
+    // ケースIDが未入力の行も保存できるようにする
+    uniqueIndex('test_case_code').on(t.specId, t.code).where(sql`${t.deletedAt} is null and ${t.code} <> ''`),
     unique().on(t.projectId, t.id),
     index().on(t.specId, t.position),
+    foreignKey({ columns: [t.projectId, t.generationId], foreignColumns: [caseGeneration.projectId, caseGeneration.id] }),
     foreignKey({ columns: [t.projectId, t.specId], foreignColumns: [testSpec.projectId, testSpec.id] }),
   ],
 )
@@ -207,7 +209,7 @@ export const sharedDataRow = pgTable(
   ],
 )
 
-export const assetType = pgEnum('asset_type', ['spec', 'case', 'shared_data', 'environment', 'suite'])
+export const assetType = pgEnum('asset_type', ['spec', 'case', 'shared_data', 'environment', 'suite', 'plan'])
 
 /** 変更不可の確定版。実行開始時に現在の内容を固定する。同じ内容は同じ行を使い回す */
 export const assetRevision = pgTable(
@@ -323,7 +325,7 @@ export const caseGeneration = pgTable(
     createdBy: uuid('created_by').references(() => appUser.id),
     createdAt: createdAt(),
   },
-  (t) => [foreignKey({ columns: [t.projectId, t.specId], foreignColumns: [testSpec.projectId, testSpec.id] })],
+  (t) => [unique().on(t.projectId, t.id), foreignKey({ columns: [t.projectId, t.specId], foreignColumns: [testSpec.projectId, testSpec.id] })],
 )
 
 // ---- スイート・計画 ----
@@ -401,11 +403,29 @@ export const planItem = pgTable(
   },
   (t) => [
     unique().on(t.planId, t.caseId),
+    index().on(t.caseId),
     unique().on(t.projectId, t.id),
     foreignKey({ columns: [t.projectId, t.planId], foreignColumns: [testPlan.projectId, testPlan.id] }),
     foreignKey({ columns: [t.projectId, t.caseId], foreignColumns: [testCase.projectId, testCase.id] }),
     foreignKey({ columns: [t.projectId, t.specRevisionId], foreignColumns: [assetRevision.projectId, assetRevision.id] }),
     foreignKey({ columns: [t.projectId, t.caseRevisionId], foreignColumns: [assetRevision.projectId, assetRevision.id] }),
     check('plan_item_frozen_together', sql`(${t.specRevisionId} is null) = (${t.caseRevisionId} is null)`),
+  ],
+)
+
+/** 計画で固定した子手順・共通データ・環境値の版。日をまたぐ実行でも同じ版を使う */
+export const planAsset = pgTable(
+  'plan_asset',
+  {
+    projectId: uuid('project_id').notNull(),
+    planId: uuid('plan_id').notNull(),
+    revisionId: uuid('revision_id').notNull(),
+    /** 計画の改訂で差し替えた日時。過去の実行の根拠として行は残す */
+    supersededAt: at('superseded_at'),
+  },
+  (t) => [
+    primaryKey({ columns: [t.planId, t.revisionId] }),
+    foreignKey({ columns: [t.projectId, t.planId], foreignColumns: [testPlan.projectId, testPlan.id] }),
+    foreignKey({ columns: [t.projectId, t.revisionId], foreignColumns: [assetRevision.projectId, assetRevision.id] }),
   ],
 )

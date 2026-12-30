@@ -1,7 +1,7 @@
 # MCP インターフェース設計
 
 - 対象: F12、A05 / 作成: Phase 0 / 実装: Phase 4
-- 実証: [spikes/mcp](../../spikes/mcp)（公式クライアントで2プロセスに振り分けて確認）。**製品には未実装。**
+- 実証: [spikes/mcp](../../spikes/mcp)（公式クライアントから、同一プロセス内の2インスタンスへ交互に振り分けて確認）。**製品には未実装。**
 
 ## 1. 方式
 
@@ -28,7 +28,9 @@
 | `generate_cases` | W | D | 境界値・組合せの生成 |
 | `get_coverage` | R | V | 設計・実行・成功の各率と未達の一覧 |
 | `validate_spec` | R | V | 実行前検査 |
-| `run_cases` | W | E | 実行開始。`idempotencyKey` 必須 |
+| `get_plan` | R | V | 計画の一覧、対象、版、進捗 |
+| `upsert_plan` | W | D | 計画の作成、対象の追加 |
+| `run_cases` | W | E | 実行開始。ケースまたは `planId` を指定。`idempotencyKey` 必須 |
 | `get_run` | R | V | 進捗と結果 |
 | `control_run` | W | E | 中断・再開・取消・失敗のみ再実行 |
 | `get_failure_detail` | R | V | 期待・実測・ログ・証跡の一覧 |

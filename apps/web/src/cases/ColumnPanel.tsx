@@ -29,6 +29,7 @@ export function ColumnPanel({ settings, titles, onChange, onReset, onClose }: Pr
     next[i + d] = a
     onChange(next)
   }
+  const visible = settings.filter((s) => !s.hidden).length
   return (
     <div className="popover colpanel" role="dialog" aria-label="列の設定" onKeyDown={(e) => e.key === 'Escape' && onClose()}>
       <header>
@@ -42,7 +43,7 @@ export function ColumnPanel({ settings, titles, onChange, onReset, onClose }: Pr
           const title = titles.get(s.key) ?? s.key
           return (
             <li key={s.key}>
-              <label><input type="checkbox" checked={!s.hidden} onChange={(e) => patch(s.key, { hidden: !e.target.checked })} />{title}</label>
+              <label><input type="checkbox" checked={!s.hidden} disabled={!s.hidden && visible === 1} onChange={(e) => patch(s.key, { hidden: !e.target.checked })} />{title}</label>
               <button aria-pressed={!!s.frozen} title="左端に固定" onClick={() => patch(s.key, { frozen: !s.frozen })}>固定</button>
               <button aria-label={`${title}を前へ`} onClick={() => move(i, -1)}>↑</button>
               <button aria-label={`${title}を後ろへ`} onClick={() => move(i, 1)}>↓</button>

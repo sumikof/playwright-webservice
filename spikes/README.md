@@ -15,7 +15,7 @@
 | `db` | ケース100,000件の検索・保存 | `npm run db:migrate` の後、`node spikes/db/bench.mjs` |
 | `durable` | 応答消失、Worker・API の強制終了からの回復 | 下記 |
 | `auth` | AD互換サーバーとOIDCでの利用者の対応付け | 下記 |
-| `mcp` | 複数プロセスでのMCP | `npm ci && node verify.mjs` |
+| `mcp` | 2インスタンスへ振り分けるMCP | `npm ci && node verify.mjs` |
 
 ## durable
 

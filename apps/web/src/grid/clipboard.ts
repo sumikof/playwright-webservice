@@ -3,8 +3,8 @@ import type { Rect } from './geometry'
 
 /**
  * Excelのクリップボード形式(TSV)を行列にする。
- * Excelは改行・タブを含むセルだけを引用符で囲む。それ以外の `"` は文字として扱う
- * (空文字を表す `""` を失わないため)。
+ * 引用符で囲まれたセルは、改行・タブ・二重の引用符を含む場合だけ復元する。
+ * Excelはそれ以外を囲まないため、`"` を文字として扱う(空文字を表す `""` を失わないため)。
  */
 export function parseTsv(text: string): string[][] {
   const src = text.replace(/\r\n?/g, '\n')
@@ -14,7 +14,7 @@ export function parseTsv(text: string): string[][] {
     let value: string | undefined
     if (src[i] === '"') {
       const quoted = /^"((?:[^"]|"")*)"(?=\t|\n|$)/.exec(src.slice(i))
-      if (quoted && /[\n\t]/.test(quoted[1]!)) {
+      if (quoted && /[\n\t]|""/.test(quoted[1]!)) {
         value = quoted[1]!.replaceAll('""', '"')
         i += quoted[0].length
       }
@@ -37,17 +37,18 @@ export function parseTsv(text: string): string[][] {
   return rows
 }
 
-export function toTsv(matrix: readonly (readonly CellValue[])[]): string {
-  return matrix
+export function toTsv(matrix: readonly (readonly CellValue[])[], rules: readonly ColumnRule[] = []): string {
+  const lines = matrix
     .map((row) =>
       row
-        .map((v) => {
-          const s = formatCell(v)
-          return /[\n\t]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s
+        .map((v, i) => {
+          const s = formatCell(v, rules[i])
+          return /[\n\t]/.test(s) || (s.startsWith('"') && s !== '""') ? `"${s.replaceAll('"', '""')}"` : s
         })
         .join('\t'),
     )
-    .join('\r\n')
+  // 末尾の空セルを行として残す。Excelも最終行の後に改行を付ける
+  return lines.join('\r\n') + (lines.at(-1) === '' ? '\r\n' : '')
 }
 
 export interface PasteColumn {
@@ -84,7 +85,7 @@ export interface PasteOptions {
 
 export function planPaste(o: PasteOptions): PastePlan {
   const srcRows = o.matrix.length
-  const srcCols = Math.max(...o.matrix.map((r) => r.length))
+  const srcCols = o.matrix.reduce((n, r) => Math.max(n, r.length), 0)
   const selRows = o.selection.bottom - o.selection.top + 1
   const selCols = o.selection.right - o.selection.left + 1
   // Excelと同じく、選択範囲が貼り付け元の整数倍なら繰り返して埋める

@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm'
-import { boolean, check, date, foreignKey, index, integer, pgEnum, pgTable, primaryKey, text, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import { boolean, check, date, foreignKey, index, integer, pgEnum, pgTable, primaryKey, text, unique, uuid } from 'drizzle-orm/pg-core'
 import { at, emptyTexts, id, json, version } from './common.js'
 import { appUser, project } from './identity.js'
 
@@ -162,8 +162,6 @@ export const operation = pgTable(
     /** 既存APIは副作用を宣言しないため管理者が分類する。未分類は更新系として扱う */
     sideEffect: sideEffect('side_effect').notNull().default('unclassified'),
     enabled: boolean('enabled').notNull().default(true),
-    /** 同期で見つからなくなった日時 */
-    missingSince: at('missing_since'),
     version: version(),
   },
   (t) => [
@@ -183,10 +181,30 @@ export const operationContract = pgTable(
     inputSchema: json('input_schema').notNull(),
     outputSchema: json('output_schema').notNull(),
     firstSeenAt: at('first_seen_at').notNull().defaultNow(),
-    isCurrent: boolean('is_current').notNull().default(true),
   },
   (t) => [
     unique().on(t.operationId, t.contentHash),
-    uniqueIndex('operation_contract_current').on(t.operationId).where(sql`${t.isCurrent}`),
+    unique().on(t.operationId, t.id),
+  ],
+)
+
+/** 接続先ごとの同期結果。環境によって既存APIの版が違うため、提供の有無と現行契約は接続先単位で持つ */
+export const endpointOperation = pgTable(
+  'endpoint_operation',
+  {
+    projectId: uuid('project_id').notNull(),
+    endpointId: uuid('endpoint_id').notNull(),
+    operationId: uuid('operation_id').notNull(),
+    contractId: uuid('contract_id').notNull(),
+    lastSyncedAt: at('last_synced_at').notNull(),
+    /** 同期で見つからなくなった日時 */
+    missingSince: at('missing_since'),
+  },
+  (t) => [
+    primaryKey({ columns: [t.endpointId, t.operationId] }),
+    index().on(t.operationId),
+    foreignKey({ columns: [t.projectId, t.endpointId], foreignColumns: [systemEndpoint.projectId, systemEndpoint.id] }),
+    foreignKey({ columns: [t.projectId, t.operationId], foreignColumns: [operation.projectId, operation.id] }),
+    foreignKey({ columns: [t.operationId, t.contractId], foreignColumns: [operationContract.operationId, operationContract.id] }),
   ],
 )

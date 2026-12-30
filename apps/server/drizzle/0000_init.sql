@@ -4,7 +4,7 @@ CREATE TYPE "public"."operation_kind" AS ENUM('scenario', 'query');--> statement
 CREATE TYPE "public"."side_effect" AS ENUM('read', 'write', 'unclassified');--> statement-breakpoint
 CREATE TYPE "public"."state_kind" AS ENUM('business_date', 'batch', 'health', 'build');--> statement-breakpoint
 CREATE TYPE "public"."state_source" AS ENUM('api', 'query', 'screen', 'manual', 'notification');--> statement-breakpoint
-CREATE TYPE "public"."asset_type" AS ENUM('spec', 'case', 'shared_data', 'environment', 'suite');--> statement-breakpoint
+CREATE TYPE "public"."asset_type" AS ENUM('spec', 'case', 'shared_data', 'environment', 'suite', 'plan');--> statement-breakpoint
 CREATE TYPE "public"."column_role" AS ENUM('input', 'expected', 'attribute');--> statement-breakpoint
 CREATE TYPE "public"."column_type" AS ENUM('text', 'number', 'boolean', 'date', 'select');--> statement-breakpoint
 CREATE TYPE "public"."generation_method" AS ENUM('boundary', 'equivalence', 'decision_table', 'all_combinations', 'pairwise', 'state_transition');--> statement-breakpoint
@@ -126,6 +126,16 @@ CREATE TABLE "calendar_exception" (
 	CONSTRAINT "calendar_exception_calendar_id_day_pk" PRIMARY KEY("calendar_id","day")
 );
 --> statement-breakpoint
+CREATE TABLE "endpoint_operation" (
+	"project_id" uuid NOT NULL,
+	"endpoint_id" uuid NOT NULL,
+	"operation_id" uuid NOT NULL,
+	"contract_id" uuid NOT NULL,
+	"last_synced_at" timestamp with time zone NOT NULL,
+	"missing_since" timestamp with time zone,
+	CONSTRAINT "endpoint_operation_endpoint_id_operation_id_pk" PRIMARY KEY("endpoint_id","operation_id")
+);
+--> statement-breakpoint
 CREATE TABLE "environment" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"project_id" uuid NOT NULL,
@@ -173,7 +183,6 @@ CREATE TABLE "operation" (
 	"tags" text[] DEFAULT '{}'::text[] NOT NULL,
 	"side_effect" "side_effect" DEFAULT 'unclassified' NOT NULL,
 	"enabled" boolean DEFAULT true NOT NULL,
-	"missing_since" timestamp with time zone,
 	"version" integer DEFAULT 1 NOT NULL,
 	CONSTRAINT "operation_system_id_kind_external_id_unique" UNIQUE("system_id","kind","external_id"),
 	CONSTRAINT "operation_project_id_id_unique" UNIQUE("project_id","id")
@@ -186,8 +195,8 @@ CREATE TABLE "operation_contract" (
 	"input_schema" jsonb NOT NULL,
 	"output_schema" jsonb NOT NULL,
 	"first_seen_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"is_current" boolean DEFAULT true NOT NULL,
-	CONSTRAINT "operation_contract_operation_id_content_hash_unique" UNIQUE("operation_id","content_hash")
+	CONSTRAINT "operation_contract_operation_id_content_hash_unique" UNIQUE("operation_id","content_hash"),
+	CONSTRAINT "operation_contract_operation_id_id_unique" UNIQUE("operation_id","id")
 );
 --> statement-breakpoint
 CREATE TABLE "secret" (
@@ -278,7 +287,8 @@ CREATE TABLE "case_generation" (
 	"definition" jsonb NOT NULL,
 	"excluded" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"created_by" uuid,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "case_generation_project_id_id_unique" UNIQUE("project_id","id")
 );
 --> statement-breakpoint
 CREATE TABLE "coverage_link" (
@@ -298,6 +308,14 @@ CREATE TABLE "folder" (
 	"version" integer DEFAULT 1 NOT NULL,
 	CONSTRAINT "folder_project_id_id_unique" UNIQUE("project_id","id"),
 	CONSTRAINT "folder_project_id_kind_parent_id_name_unique" UNIQUE NULLS NOT DISTINCT("project_id","kind","parent_id","name")
+);
+--> statement-breakpoint
+CREATE TABLE "plan_asset" (
+	"project_id" uuid NOT NULL,
+	"plan_id" uuid NOT NULL,
+	"revision_id" uuid NOT NULL,
+	"superseded_at" timestamp with time zone,
+	CONSTRAINT "plan_asset_plan_id_revision_id_pk" PRIMARY KEY("plan_id","revision_id")
 );
 --> statement-breakpoint
 CREATE TABLE "plan_item" (
@@ -394,6 +412,7 @@ CREATE TABLE "test_case" (
 	"tags" text[] DEFAULT '{}'::text[] NOT NULL,
 	"note" text DEFAULT '' NOT NULL,
 	"assignee_id" uuid,
+	"content_hash" text DEFAULT '' NOT NULL,
 	"position" double precision NOT NULL,
 	"generation_id" uuid,
 	"deleted_at" timestamp with time zone,
@@ -442,6 +461,7 @@ CREATE TABLE "test_spec" (
 	"name" text NOT NULL,
 	"description" text DEFAULT '' NOT NULL,
 	"tags" text[] DEFAULT '{}'::text[] NOT NULL,
+	"content_hash" text DEFAULT '' NOT NULL,
 	"archived_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -619,6 +639,7 @@ CREATE TABLE "step_execution" (
 	"attempt_id" uuid NOT NULL,
 	"step_path" text NOT NULL,
 	"kind" "step_kind" NOT NULL,
+	"endpoint_id" uuid,
 	"status" "step_status" DEFAULT 'BLOCKED' NOT NULL,
 	"side_effect" "side_effect" NOT NULL,
 	"outcome_uncertain" boolean DEFAULT false NOT NULL,
@@ -635,6 +656,7 @@ CREATE TABLE "step_execution" (
 	"finished_at" timestamp with time zone,
 	"version" integer DEFAULT 1 NOT NULL,
 	CONSTRAINT "step_execution_attempt_id_step_path_unique" UNIQUE("attempt_id","step_path"),
+	CONSTRAINT "step_execution_attempt_id_id_unique" UNIQUE("attempt_id","id"),
 	CONSTRAINT "step_execution_project_id_id_unique" UNIQUE("project_id","id")
 );
 --> statement-breakpoint
@@ -724,6 +746,9 @@ ALTER TABLE "user_session" ADD CONSTRAINT "user_session_user_id_app_user_id_fk" 
 ALTER TABLE "user_session" ADD CONSTRAINT "user_session_identity_id_user_identity_id_fk" FOREIGN KEY ("identity_id") REFERENCES "public"."user_identity"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "business_calendar" ADD CONSTRAINT "business_calendar_project_id_project_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."project"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "calendar_exception" ADD CONSTRAINT "calendar_exception_calendar_id_business_calendar_id_fk" FOREIGN KEY ("calendar_id") REFERENCES "public"."business_calendar"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "endpoint_operation" ADD CONSTRAINT "endpoint_operation_project_id_endpoint_id_system_endpoint_project_id_id_fk" FOREIGN KEY ("project_id","endpoint_id") REFERENCES "public"."system_endpoint"("project_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "endpoint_operation" ADD CONSTRAINT "endpoint_operation_project_id_operation_id_operation_project_id_id_fk" FOREIGN KEY ("project_id","operation_id") REFERENCES "public"."operation"("project_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "endpoint_operation" ADD CONSTRAINT "endpoint_operation_operation_id_contract_id_operation_contract_operation_id_id_fk" FOREIGN KEY ("operation_id","contract_id") REFERENCES "public"."operation_contract"("operation_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "environment" ADD CONSTRAINT "environment_project_id_project_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."project"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "environment" ADD CONSTRAINT "environment_project_id_calendar_id_business_calendar_project_id_id_fk" FOREIGN KEY ("project_id","calendar_id") REFERENCES "public"."business_calendar"("project_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "environment_observation" ADD CONSTRAINT "environment_observation_recorded_by_app_user_id_fk" FOREIGN KEY ("recorded_by") REFERENCES "public"."app_user"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
@@ -750,6 +775,8 @@ ALTER TABLE "coverage_link" ADD CONSTRAINT "coverage_link_project_id_condition_i
 ALTER TABLE "coverage_link" ADD CONSTRAINT "coverage_link_project_id_case_id_test_case_project_id_id_fk" FOREIGN KEY ("project_id","case_id") REFERENCES "public"."test_case"("project_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "folder" ADD CONSTRAINT "folder_project_id_project_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."project"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "folder" ADD CONSTRAINT "folder_project_id_parent_id_folder_project_id_id_fk" FOREIGN KEY ("project_id","parent_id") REFERENCES "public"."folder"("project_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "plan_asset" ADD CONSTRAINT "plan_asset_project_id_plan_id_test_plan_project_id_id_fk" FOREIGN KEY ("project_id","plan_id") REFERENCES "public"."test_plan"("project_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "plan_asset" ADD CONSTRAINT "plan_asset_project_id_revision_id_asset_revision_project_id_id_fk" FOREIGN KEY ("project_id","revision_id") REFERENCES "public"."asset_revision"("project_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "plan_item" ADD CONSTRAINT "plan_item_assignee_id_app_user_id_fk" FOREIGN KEY ("assignee_id") REFERENCES "public"."app_user"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "plan_item" ADD CONSTRAINT "plan_item_project_id_plan_id_test_plan_project_id_id_fk" FOREIGN KEY ("project_id","plan_id") REFERENCES "public"."test_plan"("project_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "plan_item" ADD CONSTRAINT "plan_item_project_id_case_id_test_case_project_id_id_fk" FOREIGN KEY ("project_id","case_id") REFERENCES "public"."test_case"("project_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
@@ -767,8 +794,8 @@ ALTER TABLE "suite_item" ADD CONSTRAINT "suite_item_project_id_suite_id_test_sui
 ALTER TABLE "suite_item" ADD CONSTRAINT "suite_item_project_id_spec_id_test_spec_project_id_id_fk" FOREIGN KEY ("project_id","spec_id") REFERENCES "public"."test_spec"("project_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "suite_item" ADD CONSTRAINT "suite_item_project_id_case_id_test_case_project_id_id_fk" FOREIGN KEY ("project_id","case_id") REFERENCES "public"."test_case"("project_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "test_case" ADD CONSTRAINT "test_case_assignee_id_app_user_id_fk" FOREIGN KEY ("assignee_id") REFERENCES "public"."app_user"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "test_case" ADD CONSTRAINT "test_case_generation_id_case_generation_id_fk" FOREIGN KEY ("generation_id") REFERENCES "public"."case_generation"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "test_case" ADD CONSTRAINT "test_case_updated_by_app_user_id_fk" FOREIGN KEY ("updated_by") REFERENCES "public"."app_user"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "test_case" ADD CONSTRAINT "test_case_project_id_generation_id_case_generation_project_id_id_fk" FOREIGN KEY ("project_id","generation_id") REFERENCES "public"."case_generation"("project_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "test_case" ADD CONSTRAINT "test_case_project_id_spec_id_test_spec_project_id_id_fk" FOREIGN KEY ("project_id","spec_id") REFERENCES "public"."test_spec"("project_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "test_condition" ADD CONSTRAINT "test_condition_project_id_project_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."project"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "test_condition" ADD CONSTRAINT "test_condition_project_id_requirement_id_requirement_project_id_id_fk" FOREIGN KEY ("project_id","requirement_id") REFERENCES "public"."requirement"("project_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
@@ -796,15 +823,16 @@ ALTER TABLE "execution_attempt" ADD CONSTRAINT "execution_attempt_project_id_cas
 ALTER TABLE "external_signal" ADD CONSTRAINT "external_signal_project_id_environment_id_environment_project_id_id_fk" FOREIGN KEY ("project_id","environment_id") REFERENCES "public"."environment"("project_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "failure_note" ADD CONSTRAINT "failure_note_author_id_app_user_id_fk" FOREIGN KEY ("author_id") REFERENCES "public"."app_user"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "failure_note" ADD CONSTRAINT "failure_note_project_id_attempt_id_execution_attempt_project_id_id_fk" FOREIGN KEY ("project_id","attempt_id") REFERENCES "public"."execution_attempt"("project_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "manual_review" ADD CONSTRAINT "manual_review_step_execution_id_step_execution_id_fk" FOREIGN KEY ("step_execution_id") REFERENCES "public"."step_execution"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "manual_review" ADD CONSTRAINT "manual_review_reviewer_id_app_user_id_fk" FOREIGN KEY ("reviewer_id") REFERENCES "public"."app_user"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "manual_review" ADD CONSTRAINT "manual_review_project_id_attempt_id_execution_attempt_project_id_id_fk" FOREIGN KEY ("project_id","attempt_id") REFERENCES "public"."execution_attempt"("project_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "manual_review" ADD CONSTRAINT "manual_review_attempt_id_step_execution_id_step_execution_attempt_id_id_fk" FOREIGN KEY ("attempt_id","step_execution_id") REFERENCES "public"."step_execution"("attempt_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "run_batch" ADD CONSTRAINT "run_batch_project_id_project_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."project"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "run_batch" ADD CONSTRAINT "run_batch_requested_by_app_user_id_fk" FOREIGN KEY ("requested_by") REFERENCES "public"."app_user"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "run_batch" ADD CONSTRAINT "run_batch_project_id_plan_id_test_plan_project_id_id_fk" FOREIGN KEY ("project_id","plan_id") REFERENCES "public"."test_plan"("project_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "run_batch" ADD CONSTRAINT "run_batch_project_id_environment_id_environment_project_id_id_fk" FOREIGN KEY ("project_id","environment_id") REFERENCES "public"."environment"("project_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "run_variable" ADD CONSTRAINT "run_variable_attempt_id_execution_attempt_id_fk" FOREIGN KEY ("attempt_id") REFERENCES "public"."execution_attempt"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "run_variable" ADD CONSTRAINT "run_variable_source_step_id_step_execution_id_fk" FOREIGN KEY ("source_step_id") REFERENCES "public"."step_execution"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "run_variable" ADD CONSTRAINT "run_variable_attempt_id_source_step_id_step_execution_attempt_id_id_fk" FOREIGN KEY ("attempt_id","source_step_id") REFERENCES "public"."step_execution"("attempt_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "step_execution" ADD CONSTRAINT "step_execution_project_id_endpoint_id_system_endpoint_project_id_id_fk" FOREIGN KEY ("project_id","endpoint_id") REFERENCES "public"."system_endpoint"("project_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "step_execution" ADD CONSTRAINT "step_execution_project_id_attempt_id_execution_attempt_project_id_id_fk" FOREIGN KEY ("project_id","attempt_id") REFERENCES "public"."execution_attempt"("project_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "step_submission" ADD CONSTRAINT "step_submission_step_execution_id_step_execution_id_fk" FOREIGN KEY ("step_execution_id") REFERENCES "public"."step_execution"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "step_submission" ADD CONSTRAINT "step_submission_contract_id_operation_contract_id_fk" FOREIGN KEY ("contract_id") REFERENCES "public"."operation_contract"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
@@ -823,11 +851,12 @@ CREATE INDEX "project_member_user_id_index" ON "project_member" USING btree ("us
 CREATE INDEX "user_identity_user_id_index" ON "user_identity" USING btree ("user_id");--> statement-breakpoint
 CREATE INDEX "user_session_user_id_index" ON "user_session" USING btree ("user_id");--> statement-breakpoint
 CREATE INDEX "user_session_expires_at_index" ON "user_session" USING btree ("expires_at");--> statement-breakpoint
+CREATE INDEX "endpoint_operation_operation_id_index" ON "endpoint_operation" USING btree ("operation_id");--> statement-breakpoint
 CREATE INDEX "environment_observation_environment_id_kind_key_observed_at_index" ON "environment_observation" USING btree ("environment_id","kind","key","observed_at" DESC NULLS LAST);--> statement-breakpoint
-CREATE UNIQUE INDEX "operation_contract_current" ON "operation_contract" USING btree ("operation_id") WHERE "operation_contract"."is_current";--> statement-breakpoint
 CREATE INDEX "assertion_step_id_index" ON "assertion" USING btree ("step_id");--> statement-breakpoint
 CREATE INDEX "coverage_link_case_id_index" ON "coverage_link" USING btree ("case_id");--> statement-breakpoint
-CREATE UNIQUE INDEX "test_case_code" ON "test_case" USING btree ("spec_id","code") WHERE "test_case"."deleted_at" is null;--> statement-breakpoint
+CREATE INDEX "plan_item_case_id_index" ON "plan_item" USING btree ("case_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "test_case_code" ON "test_case" USING btree ("spec_id","code") WHERE "test_case"."deleted_at" is null and "test_case"."code" <> '';--> statement-breakpoint
 CREATE INDEX "test_case_spec_id_position_index" ON "test_case" USING btree ("spec_id","position");--> statement-breakpoint
 CREATE INDEX "artifact_step_execution_id_index" ON "artifact" USING btree ("step_execution_id");--> statement-breakpoint
 CREATE INDEX "artifact_expires_at_index" ON "artifact" USING btree ("expires_at");--> statement-breakpoint
@@ -840,6 +869,7 @@ CREATE INDEX "execution_attempt_project_id_status_index" ON "execution_attempt" 
 CREATE INDEX "failure_note_attempt_id_index" ON "failure_note" USING btree ("attempt_id");--> statement-breakpoint
 CREATE INDEX "manual_review_attempt_id_index" ON "manual_review" USING btree ("attempt_id");--> statement-breakpoint
 CREATE INDEX "step_execution_due" ON "step_execution" USING btree ("next_check_at") WHERE "step_execution"."next_check_at" is not null;--> statement-breakpoint
+CREATE INDEX "step_execution_in_flight" ON "step_execution" USING btree ("endpoint_id") WHERE "step_execution"."status" in ('SUBMITTING', 'RUNNING');--> statement-breakpoint
 CREATE INDEX "wait_condition_step_execution_id_index" ON "wait_condition" USING btree ("step_execution_id");--> statement-breakpoint
 CREATE INDEX "audit_log_project_id_at_index" ON "audit_log" USING btree ("project_id","at" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "audit_log_actor_id_at_index" ON "audit_log" USING btree ("actor_id","at" DESC NULLS LAST);--> statement-breakpoint

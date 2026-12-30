@@ -35,7 +35,7 @@ export function ScenarioWorkspace(): ReactNode {
         if (k === i) {
           const status2 = transition({ status: s.status, sideEffect: 'write', outcomeUncertain: false }, event).status
           const { reason: _, ...rest } = s
-          return { ...rest, status: status2, verdict: status2 === 'COMPLETED' ? 'PASS' : s.verdict }
+          return { ...rest, status: status2, verdict: status2 === 'COMPLETED' ? (s.kind === '待機' ? 'SKIP' : 'PASS') : s.verdict }
         }
         return k === i + 1 && s.status === 'BLOCKED' && event.type !== 'reconciledNotExecuted' ? { ...s, status: 'READY' } : s
       })

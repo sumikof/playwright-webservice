@@ -94,8 +94,9 @@ legend + * { clear: both; }
 .field { display: grid; grid-template-columns: 96px 1fr; align-items: center; column-gap: 6px; margin-bottom: 2px; }
 .field > span { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .field em { color: var(--fail); font-style: normal; }
-.field input, .field select { width: 100%; height: 22px; padding: 0 5px; border-color: var(--line); }
-.field input[aria-invalid='true'] { border-color: var(--fail); background: var(--fail-bg); }
+.field textarea { font: inherit; line-height: 20px; resize: vertical; color: inherit; background: transparent; border: 1px solid; border-radius: 3px; }
+.field input, .field select, .field textarea { width: 100%; height: 22px; padding: 0 5px; border-color: var(--line); }
+.field :is(input, textarea)[aria-invalid='true'] { border-color: var(--fail); background: var(--fail-bg); }
 .field small { grid-column: 2; }
 .err { color: var(--fail); }
 .kv { display: flex; justify-content: space-between; }

@@ -31,6 +31,13 @@ export function Workspace({ storageKey, left, center, right, bottom }: Workspace
   const toggle = (side: Side): void =>
     setLayout((l) => ({ ...l, hidden: { ...l.hidden, [side]: !l.hidden[side] } }))
 
+  const maximized = !!(hidden.left && hidden.right && hidden.bottom)
+  const [restore, setRestore] = usePersisted<Layout['hidden']>(`restore.${storageKey}`, {})
+  const maximize = (): void => {
+    if (!maximized) setRestore(hidden)
+    setLayout((l) => ({ ...l, hidden: maximized ? restore : { left: true, right: true, bottom: true } }))
+  }
+
   const splitter = (side: Side): ReactNode => {
     const horizontal = side === 'bottom'
     const sign = side === 'left' ? 1 : -1
@@ -76,7 +83,7 @@ export function Workspace({ storageKey, left, center, right, bottom }: Workspace
         {!hidden.bottom && splitter('bottom')}
         {!hidden.bottom && <section className="pane ws-bottom" aria-label="実行結果と証跡" style={{ height: layout.bottom }}>{bottom}</section>}
       </div>
-      <div className="ws-toggles" role="group" aria-label="ペインの表示">{collapse('left')}{collapse('right')}{collapse('bottom')}</div>
+      <div className="ws-toggles" role="group" aria-label="ペインの表示">{collapse('left')}{collapse('right')}{collapse('bottom')}<button className="pane-toggle" aria-pressed={maximized} title="中央の表だけを広げる" onClick={maximize}>全画面</button></div>
     </div>
   )
 }

@@ -63,10 +63,12 @@ export function parseCell(input: string, rule: ColumnRule): CellValue {
   if (input === 'NULL') return NULL
   const ref = REF.exec(input)
   if (ref) return { k: 'ref', path: ref[1]! }
+  // 数値列へあえて文字を入れるなど、型の境界を試すケースのため、どの型の列でも使える
+  if (input.startsWith("'")) return { k: 'text', v: input.slice(1) }
 
   switch (rule.type) {
     case 'text':
-      return { k: 'text', v: input.startsWith("'") ? input.slice(1) : input }
+      return { k: 'text', v: input }
     case 'number': {
       const t = input.trim()
       return NUMBER.test(t) ? { k: 'number', v: normalizeNumber(t) } : { k: 'invalid', raw: input, reason: 'number' }
@@ -81,15 +83,18 @@ export function parseCell(input: string, rule: ColumnRule): CellValue {
       const d = parseDate(input.trim())
       return d ? { k: 'date', v: d } : { k: 'invalid', raw: input, reason: 'date' }
     }
-    case 'select': {
-      const v = input.startsWith("'") ? input.slice(1) : input
-      return rule.options?.includes(v) ? { k: 'text', v } : { k: 'invalid', raw: input, reason: 'select' }
-    }
+    case 'select':
+      return rule.options?.includes(input) ? { k: 'text', v: input } : { k: 'invalid', raw: input, reason: 'select' }
   }
 }
 
-/** 値を編集・コピー用の表記にする。parseCell で同じ値に戻る */
-export function formatCell(value: CellValue): string {
+function parsesAs(v: string, rule: ColumnRule): boolean {
+  const parsed = parseCell(v, rule)
+  return parsed.k === 'text' && parsed.v === v
+}
+
+/** 値を編集・コピー用の表記にする。同じ rule の parseCell で同じ値に戻る */
+export function formatCell(value: CellValue, rule: ColumnRule = { type: 'text' }): string {
   switch (value.k) {
     case 'unset':
       return ''
@@ -97,9 +102,7 @@ export function formatCell(value: CellValue): string {
       return 'NULL'
     case 'text':
       if (value.v === '') return '""'
-      return value.v === 'NULL' || value.v === '""' || value.v.startsWith("'") || REF.test(value.v)
-        ? `'${value.v}`
-        : value.v
+      return parsesAs(value.v, rule) ? value.v : `'${value.v}`
     case 'boolean':
       return String(value.v)
     case 'number':

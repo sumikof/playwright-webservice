@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { CellValue } from '@pws/shared'
+import { type CellValue, parseCell } from '@pws/shared'
 import { parseTsv, planPaste, toTsv, type PasteOptions } from './clipboard'
 
 describe('parseTsv', () => {
@@ -28,6 +28,23 @@ it('コピーした値は貼り付けで元に戻る', () => {
     selection: { top: 0, left: 0, bottom: 0, right: 0 },
   })
   expect(plan.cells.map((c) => c.value)).toEqual(values)
+})
+
+it.each<[string, CellValue[][]]>([
+  ['末尾の未設定', [[{ k: 'text', v: 'A' }], [{ k: 'unset' }]]],
+  ['未設定1セル', [[{ k: 'unset' }]]],
+  ['横に並ぶ引用符', [[{ k: 'text', v: '"x' }, { k: 'text', v: 'y"' }]]],
+  ['縦に並ぶ引用符', [[{ k: 'text', v: '"x' }], [{ k: 'text', v: 'y"' }]]],
+  ['引用符だけの文字', [[{ k: 'text', v: '""' }, { k: 'text', v: '"a"' }, { k: 'text', v: '"' + '""' }]]],
+])('コピーして貼り付けても行と列がずれない: %s', (_, matrix) => {
+  const parsed = parseTsv(toTsv(matrix)).map((row) => row.map((s) => parseCell(s, { type: 'text' })))
+  expect(parsed).toEqual(matrix)
+})
+
+it('大量の行でも貼り付け計画を作れる', () => {
+  const matrix = Array.from({ length: 150_000 }, () => ['1'])
+  const plan = planPaste({ matrix, selection: { top: 0, left: 0, bottom: 0, right: 0 }, columns: [{ key: 'a', rule: { type: 'text' } }], rowCount: 1, blank: 'unset', canAddRows: true })
+  expect(plan.cells).toHaveLength(150_000)
 })
 
 describe('planPaste', () => {

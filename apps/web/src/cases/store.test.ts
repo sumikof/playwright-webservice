@@ -11,6 +11,15 @@ const ids = (s: CaseStore): string => s.getSnapshot().rows.map((r) => r.id).join
 const names = (s: CaseStore): string[] => s.getSnapshot().rows.map((r) => (r.cells.name as { v: string }).v)
 
 describe('CaseStore', () => {
+  it('削除中に届いた結果は、削除を取り消した行にも反映される', () => {
+    const s = make('a')
+    s.setResults(new Map([['a', { running: true }]]))
+    s.remove(new Set(['a']))
+    s.setResults(new Map([['a', { running: false, latest: 'PASS', attempts: 1 }]]))
+    s.undo()
+    expect(s.getSnapshot().rows[0]).toMatchObject({ running: false, latest: 'PASS', attempts: 1 })
+  })
+
   it('実行後に編集した行だけを古い結果とみなし、元に戻せば現在の結果に戻る', () => {
     const s = make('a', 'b')
     const at = (i: number): CaseRow => s.getSnapshot().rows[i]!

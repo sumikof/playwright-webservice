@@ -18,7 +18,7 @@
 | F02 テストデータ | 試作・基盤 | [value-rules](design/value-rules.md) 1〜3章、ADR-0006 | `cell-value.test.ts`、`cases.spec.ts` | 1 |
 | F03 実行制御 | 試作・実証・基盤 | [execution](design/execution.md) | `execution-state.test.ts`、`spikes/durable` | 1、2 |
 | F04 検証 | 設計 | [value-rules](design/value-rules.md) 4〜6章 | 判定の集約だけ実装 | 1、3 |
-| F05 資産と版 | 設計・基盤（DB） | [database](design/database.md) 2章 | 確定版の変更拒否を試験 | 1、2、3 |
+| F05 資産と版 | 設計・基盤（DB） | [database](design/database.md) 2章 | 確定版の変更拒否を試験。旧版の復元・利用箇所は [api](design/api.md) に設計 | 1、2、3 |
 | F06 設計・網羅性 | 設計・基盤（DB） | [database-tables](design/database-tables.md) | `case_generation` `coverage_link` | 3 |
 | F07 環境・日付 | 試作・設計・基盤（DB） | [execution](design/execution.md) 6・10章 | `environment_observation` | 1、2 |
 | F08 結果・証跡 | 試作・設計・基盤（DB） | [screens](design/screens.md) 5章、[security](design/security.md) 4章 | 証跡の理由必須、手動判定の追記を試験 | 1、3 |
@@ -39,7 +39,7 @@
 | A06 認証 | 実証 | ADR-0004、`spikes/auth` |
 | A07 分離配備・閉域 | 基盤（起動の分離）／配備は未着手 | `web.ts` `worker.ts`、外部通信なしの E2E |
 | A08 利用者中心のモデル | 設計・試作 | ADR-0006、[screens](design/screens.md) |
-| A09 高密度画面 | 試作 | E2E 16件、`spikes/grid` |
+| A09 高密度画面 | 試作 | E2E 24件、`spikes/grid` |
 | A10 段階実装 | 進行中 | [進捗](progress.md) |
 
 ## 受入シナリオ

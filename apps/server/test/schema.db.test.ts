@@ -1,9 +1,11 @@
+import { once } from 'node:events'
+import { type AddressInfo, createServer } from 'node:net'
 import { randomUUID } from 'node:crypto'
 import { eq, sql } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import pg from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { createDb, type Db, migrationsFolder } from '../src/db/client.js'
+import { createDb, createReadyCheck, type Db, migrationsFolder } from '../src/db/client.js'
 import * as s from '../src/db/schema/index.js'
 
 const adminUrl = process.env.DATABASE_URL ?? 'postgres://pws:pws@localhost:5432/pws_dev'
@@ -78,6 +80,17 @@ describe('プロジェクト分離', () => {
     expect(
       await pgCode(db.insert(s.executionAttempt).values({ ...a.attemptValues, attemptNo: 9, specRevisionId: b.revision.id, })),
     ).toBeOneOf([FK, UNIQUE])
+    const review = { projectId: a.projectId, attemptId: a.attempt.id, reviewerId: a.user.id, verdict: 'PASS', comment: 'x' } as const
+    expect(await pgCode(db.insert(s.manualReview).values({ ...review, stepExecutionId: b.step.id }))).toBe(FK)
+    expect(await pgCode(db.insert(s.runVariable).values({ attemptId: a.attempt.id, name: 'x', value: 1, sourceStepId: b.step.id }))).toBe(FK)
+    const generation = one(await db.insert(s.caseGeneration).values({ projectId: b.projectId, specId: b.spec.id, method: 'boundary', algorithmVersion: 1, seed: 1, definition: {} }).returning())
+    expect(await pgCode(db.update(s.testCase).set({ generationId: generation.id }).where(eq(s.testCase.id, a.testCase.id)))).toBe(FK)
+  })
+  it('ケースIDが未入力の行を複数保存でき、入力済みのIDは重複できない', async () => {
+    const { projectId, spec } = await seedProject()
+    const v = { projectId, specId: spec.id, position: 2 }
+    await db.insert(s.testCase).values([{ ...v, code: '' }, { ...v, code: '' }])
+    expect(await pgCode(db.insert(s.testCase).values({ ...v, code: 'Q01' }))).toBe(UNIQUE)
   })
 })
 
@@ -87,6 +100,12 @@ describe('版と履歴', () => {
     const where = eq(s.assetRevision.id, revision.id)
     expect(await pgCode(db.update(s.assetRevision).set({ content: { a: 1 } }).where(where))).toBe(RESTRICT)
     expect(await pgCode(db.delete(s.assetRevision).where(where))).toBe(RESTRICT)
+  })
+  it('履歴の表は TRUNCATE でも消せない', async () => {
+    for (const t of ['asset_change', 'audit_log', 'manual_review', 'failure_note', 'environment_observation', 'run_variable']) {
+      expect(await pgCode(db.execute(sql.raw(`truncate ${t}`))), t).toBe(RESTRICT)
+    }
+    expect(await pgCode(db.execute(sql`truncate asset_revision cascade`))).toBe(RESTRICT)
   })
   it('手動判定は追記だけできる(AT-08)', async () => {
     const { projectId, attempt, user } = await seedProject()
@@ -146,3 +165,26 @@ describe('利用者の識別', () => {
     expect(await pgCode(db.insert(s.userIdentity).values({ userId: b!.id, ...ldap }))).toBe(UNIQUE)
   })
 })
+
+it('マイグレーションが途中のDBでは受付可能としない', async () => {
+  const ready = createReadyCheck(pool)
+  await ready()
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`create temp table saved on commit drop as select * from drizzle.__drizzle_migrations order by created_at desc limit 1`)
+    await tx.execute(sql`delete from drizzle.__drizzle_migrations where created_at = (select created_at from saved)`)
+    await expect(createReadyCheck({ query: async () => ({ rows: (await tx.execute(sql`select max(created_at)::text as at from drizzle.__drizzle_migrations`)).rows }) } as unknown as pg.Pool)()).rejects.toThrow(/older/)
+    tx.rollback()
+  }).catch((e: Error) => { if (e.name !== 'TransactionRollbackError' && !/Rollback/.test(e.message)) throw e })
+})
+
+it('DBが応答しなくても、受付可否の確認は一定時間で失敗する', async () => {
+  const server = createServer(() => { /* 接続だけ受けて応答しない */ }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const silent = createDb(`postgres://x:x@127.0.0.1:${(server.address() as AddressInfo).port}/x`)
+  try {
+    await expect(createReadyCheck(silent.pool)()).rejects.toThrow(/timeout/i)
+  } finally {
+    server.close()
+    await silent.pool.end()
+  }
+}, 10_000)

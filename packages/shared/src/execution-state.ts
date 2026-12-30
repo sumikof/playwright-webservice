@@ -16,7 +16,7 @@ export type StepStatus =
   | 'CANCELLED'
 
 /** 操作が業務データを変更するか。未分類は write として扱う */
-export type SideEffect = 'read' | 'write'
+export type SideEffect = 'read' | 'write' | 'unclassified'
 
 export type Verdict = 'PASS' | 'FAIL' | 'ERROR' | 'SKIP' | 'PENDING' | 'REVIEW'
 
@@ -71,7 +71,7 @@ export function initialStep(sideEffect: SideEffect): StepState {
 
 export function transition(state: StepState, event: StepEvent): StepState {
   const to = (status: StepStatus, outcomeUncertain = false): StepState => ({ ...state, status, outcomeUncertain })
-  const isWrite = state.sideEffect === 'write'
+  const isWrite = state.sideEffect !== 'read'
 
   switch (state.status) {
     case 'BLOCKED':
@@ -89,6 +89,9 @@ export function transition(state: StepState, event: StepEvent): StepState {
       if (event.type === 'accepted') return to('RUNNING')
       if (event.type === 'notAccepted') return to('READY')
       if (event.type === 'rejected') return to('ERROR')
+      // 名前付きクエリは同期で結果が返り、RUNNING を経ない
+      if (event.type === 'externalSucceeded') return to('COMPLETED')
+      if (event.type === 'externalFailed') return to('ERROR', isWrite)
       // 更新系は再送しない。読取系だけ自動で再試行できる
       if (event.type === 'responseLost') return isWrite ? to('RECONCILE', true) : to('READY')
       break

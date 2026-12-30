@@ -78,7 +78,7 @@
 | PUT | `…/environments/{id}/values/{key}` | A | 環境別の値 |
 | GET PUT DELETE | `…/secrets/{name}` | A | 値は返さない。名前・更新日時だけ |
 | POST | `…/environments/{id}/endpoints/{systemId}:check` | A | 疎通確認 |
-| POST | `…/systems/{id}:sync` | D | 操作の同期。`dryRun` で差分 |
+| POST | `…/environments/{id}/endpoints/{systemId}:sync` | D | 接続先ごとの操作の同期。`dryRun` で差分 |
 | GET PATCH | `…/operations` | V / D | 操作目録、副作用の分類（A） |
 | GET POST PATCH | `…/folders` `…/specs` | V / D | ツリー、テスト仕様 |
 | PUT | `…/specs/{id}/definition` | D | 列・工程・依存・検証をまとめて保存 |
@@ -86,8 +86,9 @@
 | POST | `…/specs/{id}/cases:query` `:batchGet` | V | 2章 |
 | POST | `…/specs/{id}/cases:batchUpdate` | D | 2章 |
 | GET POST | `…/specs/{id}/cases:export` `:import` | V / D | CSV |
-| GET PATCH | `…/shared-data` | V / D | 共通データ |
-| GET | `…/{asset}/{id}/history` | V | 変更履歴 |
+| GET POST PATCH | `…/shared-data` `…/shared-data/{id}` | V / D | 共通データの集合 |
+| POST | `…/shared-data/{id}/rows:query` `:batchUpdate` | V / D | 共通データの行。ケースと同じ形式（環境別の上書きを含む） |
+| GET | `…/{asset}/{id}/history` `…/{asset}/{id}/revisions/{rev}` | V | 変更履歴、旧版の参照 |
 | POST | `…/batches` | E | 実行開始（ケースIDの配列、または検索条件＋件数） |
 | GET | `…/batches/{id}` `…/executions` | V | 進捗、結果一覧 |
 | GET | `…/attempts/{id}` | V | 工程・検証結果・変数・証跡の一覧 |
@@ -107,13 +108,16 @@
 | 2 | `…/attempts/{id}:pause` `:resume` | 中断・再開 |
 | 2 | `…/wait-conditions/{id}:confirm` | 手動確認 |
 | 2 | `…/environments/{id}/signals/{key}` | 外部通知の受信（トークン） |
+| 2 | `…/{asset}/{id}/revisions/{rev}:restore` | 旧版を現在の内容として復元（履歴は残る） |
+| 2 | `…/{asset}/{id}/usages` | 利用箇所。共通データ・共通手順の変更前に影響を示す |
+| 2 | `…/tokens` | APIトークンの発行・一覧・失効（外部通知の受信に必要） |
 | 2 | `…/plans` `…/plans/{id}/items` | 計画の対象と版の固定（[Q-08](../open-issues.md)） |
 | 3 | `…/requirements` `…/conditions` `…/coverage` | 要求・観点・網羅性 |
 | 3 | `…/specs/{id}/generations` | ケース生成（`dryRun` で件数） |
 | 3 | `…/suites` `…/plans/{id}/progress` | スイート、進捗 |
 | 3 | `…/attempts/{id}/reviews` `/failure-notes` | 手動判定、原因と障害票 |
 | 3 | `…/imports` `…/exports` | Excel・JSON・ZIP。取込は作成→確認→適用 |
-| 4 | `…/tokens` `…/group-mappings` `…/audit` | トークン、グループ連携、監査 |
+| 4 | `…/group-mappings` `…/audit` | トークン、グループ連携、監査 |
 | 4 | `/api/v1/auth/ldap` `/auth/oidc/*` `/users/{id}/identities` | 企業認証、IDの紐付け |
 
 ## 4. 進捗の通知（SSE）

@@ -1,10 +1,10 @@
 import { type BlankPolicy, type CellIssue, formatCell, parseCell, UNSET, validateCell, type Verdict } from '@pws/shared'
-import { type ReactNode, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { type FocusEvent, type FormEvent, type KeyboardEvent, type ReactNode, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { type CellEdit, DataGrid, type GridColumn, type GridHandle } from '../grid/DataGrid'
 import { type PastePlan, planPaste } from '../grid/clipboard'
 import type { Rect } from '../grid/geometry'
 import { usePersisted } from '../persist'
-import { VerdictBadge } from '../Verdict'
+import { VERDICT_TEXT, VerdictBadge } from '../Verdict'
 import { Workspace } from '../workspace/Workspace'
 import { ColumnPanel, type ColumnSetting } from './ColumnPanel'
 import { CASE_COLUMNS, createCases, simulateVerdict, TREE, type TreeNode } from './mock'
@@ -30,6 +30,7 @@ export const ISSUE_TEXT: Record<CellIssue, string> = {
 type VerdictFilter = 'all' | Verdict | 'invalid'
 const FILTERS: [VerdictFilter, string][] = [['all', 'すべて'], ['FAIL', 'FAIL'], ['ERROR', 'ERROR'], ['PASS', 'PASS'], ['PENDING', '未実行'], ['invalid', '入力エラー']]
 const MOCK_PARALLEL = 40
+const MAX_PASTE_ROWS = 20_000
 
 const hasIssue = (row: CaseRow): boolean =>
   CASE_COLUMNS.some((c) => validateCell(row.cells[c.key] ?? UNSET, c.rule) !== undefined)
@@ -77,6 +78,7 @@ function SpecCases({ spec, onSelectSpec, rowHeight }: { spec: TreeNode; onSelect
           const which = s.key
           return {
             ...base, rule: { type: 'text' }, readOnly: true,
+            text: (r) => VERDICT_TEXT(r[which]),
             render: (r) => <VerdictBadge verdict={r[which]} running={which === 'latest' && r.running} stale={which === 'latest' && isStale(r)} />,
           }
         }
@@ -86,15 +88,20 @@ function SpecCases({ spec, onSelectSpec, rowHeight }: { spec: TreeNode; onSelect
     [settings],
   )
 
-  const view = useMemo(() => {
-    const q = deferredQuery.trim().toLowerCase()
-    if (q === '' && filter === 'all') return rows
-    return rows.filter((r) => {
-      if (filter === 'invalid' ? !hasIssue(r) : filter !== 'all' && r.latest !== filter) return false
-      return q === '' || Object.values(r.cells).some((v) => formatCell(v).toLowerCase().includes(q))
-    })
-  }, [rows, deferredQuery, filter])
-  const filtered = view !== rows
+  // 絞り込みは条件を変えたときだけ適用する(Excelと同じ)。編集や実行結果の到着で行が消えたりずれたりしない
+  const q = deferredQuery.trim().toLowerCase()
+  const filtered = q !== '' || filter !== 'all'
+  const matches = useCallback((r: CaseRow): boolean => {
+    if (filter === 'invalid' ? !hasIssue(r) : filter !== 'all' && r.latest !== filter) return false
+    return q === '' || Object.values(r.cells).some((v) => formatCell(v).toLowerCase().includes(q))
+  }, [filter, q])
+  const [refilter, setRefilter] = useState(0)
+  const [applied, setApplied] = useState<{ matches: typeof matches; refilter: number; excluded: ReadonlySet<string> }>({ matches, refilter, excluded: new Set() })
+  if (applied.matches !== matches || applied.refilter !== refilter) {
+    setApplied({ matches, refilter, excluded: new Set(filtered ? rows.filter((r) => !matches(r)).map((r) => r.id) : []) })
+  }
+  const view = useMemo(() => (applied.excluded.size === 0 ? rows : rows.filter((r) => !applied.excluded.has(r.id))), [rows, applied])
+  const outdated = useMemo(() => filtered && rows.some((r) => matches(r) === applied.excluded.has(r.id)), [filtered, rows, matches, applied])
 
   const onSelectionChange = useCallback((rect: Rect, active: { row: number; col: number }) => setSelection({ rect, ...active }), [])
   const active = view[Math.min(selection.row, view.length - 1)]
@@ -112,6 +119,10 @@ function SpecCases({ spec, onSelectSpec, rowHeight }: { spec: TreeNode; onSelect
 
   const onPaste = useCallback(
     (matrix: string[][], rect: Rect): Rect | undefined => {
+      if (matrix.length > MAX_PASTE_ROWS) {
+        setNotice({ text: `一度に貼り付けられるのは${MAX_PASTE_ROWS.toLocaleString()}行までです（${matrix.length.toLocaleString()}行）。何も変更していません`, tone: 'warn' })
+        return undefined
+      }
       const plan: PastePlan = planPaste({ matrix, selection: rect, columns, rowCount: view.length, blank, canAddRows: !filtered })
       const added = Array.from({ length: plan.newRows }, () => store.newRow())
       const idAt = (i: number): string => view[i]?.id ?? added[i - view.length]!.id
@@ -274,6 +285,7 @@ function SpecCases({ spec, onSelectSpec, rowHeight }: { spec: TreeNode; onSelect
       </div>
       <div className="status">
         <span>{filtered ? `${view.length.toLocaleString()} / ${rows.length.toLocaleString()}件を表示` : `${rows.length.toLocaleString()}件`}</span>
+        {outdated && <button onClick={() => setRefilter((n) => n + 1)} title="編集や実行の結果、条件に合わなくなった行・合うようになった行があります">絞り込みを更新</button>}
         <span>{existing.size > 0 ? `チェック ${existing.size.toLocaleString()}件${hiddenTargets ? `（うち${hiddenTargets.toLocaleString()}件は絞り込みで非表示）` : ''}` : `選択 ${selection.rect.bottom - selection.rect.top + 1}行 × ${selection.rect.right - selection.rect.left + 1}列`}</span>
         <span className="push hint">F2 編集　Ctrl+Enter 範囲入力　Ctrl+D 下へコピー　Shift+Space 行チェック</span>
       </div>
@@ -298,16 +310,24 @@ function CaseDetail({ row, onEdit }: { row: CaseRow; onEdit: (col: string, value
       {CASE_COLUMNS.filter((c) => c.tone === tone).map((c) => {
         const value = row.cells[c.key] ?? UNSET
         const issue = validateCell(value, c.rule)
-        const text = formatCell(value)
+        const text = formatCell(value, c.rule)
+        // 入力欄は改行などを変形することがあるため、利用者が入力したときだけ反映する
+        const field = {
+          defaultValue: text, 'aria-invalid': issue !== undefined, placeholder: '未設定',
+          onInput: (e: FormEvent<HTMLElement>) => { e.currentTarget.dataset.touched = '1' },
+          onKeyDown: (e: KeyboardEvent<HTMLElement>) => {
+            if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return
+            e.preventDefault()
+            e.currentTarget.blur()
+          },
+          onBlur: (e: FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+            if (e.target.dataset.touched && e.target.value !== text) onEdit(c.key, e.target.value)
+          },
+        }
         return (
           <label key={c.key} className="field">
             <span>{c.title}{c.rule.required && <em>*</em>}</span>
-            <input
-              key={`${row.id}:${text}`} defaultValue={text} aria-invalid={issue !== undefined} placeholder="未設定"
-              list={c.rule.options ? `opt-${c.key}` : undefined}
-              onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && e.currentTarget.blur()}
-              onBlur={(e) => e.target.value !== text && onEdit(c.key, e.target.value)}
-            />
+            {c.rule.options ? <input key={`${row.id}:${text}`} list={`opt-${c.key}`} {...field} /> : <textarea key={`${row.id}:${text}`} rows={1} {...field} />}
             {c.rule.options && <datalist id={`opt-${c.key}`}>{c.rule.options.map((o) => <option key={o} value={o} />)}</datalist>}
             {issue && <small className="err">{ISSUE_TEXT[issue]}</small>}
           </label>

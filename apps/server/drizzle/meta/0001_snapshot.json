@@ -1,6 +1,6 @@
 {
-  "id": "fcb731a9-1e2b-495b-850b-af8d4000f026",
-  "prevId": "1f065110-5ff1-4372-be02-bbce36be0e54",
+  "id": "55dc9325-c915-4919-b8f0-08206953820f",
+  "prevId": "1bf203b5-f78b-48c5-beb4-af813b614286",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -881,6 +881,125 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.endpoint_operation": {
+      "name": "endpoint_operation",
+      "schema": "",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "endpoint_id": {
+          "name": "endpoint_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "operation_id": {
+          "name": "operation_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "contract_id": {
+          "name": "contract_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "last_synced_at": {
+          "name": "last_synced_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "missing_since": {
+          "name": "missing_since",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "endpoint_operation_operation_id_index": {
+          "name": "endpoint_operation_operation_id_index",
+          "columns": [
+            {
+              "expression": "operation_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "endpoint_operation_project_id_endpoint_id_system_endpoint_project_id_id_fk": {
+          "name": "endpoint_operation_project_id_endpoint_id_system_endpoint_project_id_id_fk",
+          "tableFrom": "endpoint_operation",
+          "columnsFrom": [
+            "project_id",
+            "endpoint_id"
+          ],
+          "tableTo": "system_endpoint",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "no action"
+        },
+        "endpoint_operation_project_id_operation_id_operation_project_id_id_fk": {
+          "name": "endpoint_operation_project_id_operation_id_operation_project_id_id_fk",
+          "tableFrom": "endpoint_operation",
+          "columnsFrom": [
+            "project_id",
+            "operation_id"
+          ],
+          "tableTo": "operation",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "no action"
+        },
+        "endpoint_operation_operation_id_contract_id_operation_contract_operation_id_id_fk": {
+          "name": "endpoint_operation_operation_id_contract_id_operation_contract_operation_id_id_fk",
+          "tableFrom": "endpoint_operation",
+          "columnsFrom": [
+            "operation_id",
+            "contract_id"
+          ],
+          "tableTo": "operation_contract",
+          "columnsTo": [
+            "operation_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "endpoint_operation_endpoint_id_operation_id_pk": {
+          "name": "endpoint_operation_endpoint_id_operation_id_pk",
+          "columns": [
+            "endpoint_id",
+            "operation_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.environment": {
       "name": "environment",
       "schema": "",
@@ -1303,12 +1422,6 @@
           "notNull": true,
           "default": true
         },
-        "missing_since": {
-          "name": "missing_since",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
         "version": {
           "name": "version",
           "type": "integer",
@@ -1400,33 +1513,9 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
-        },
-        "is_current": {
-          "name": "is_current",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": true
         }
       },
-      "indexes": {
-        "operation_contract_current": {
-          "name": "operation_contract_current",
-          "columns": [
-            {
-              "expression": "operation_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "with": {},
-          "method": "btree",
-          "where": "\"operation_contract\".\"is_current\"",
-          "concurrently": false
-        }
-      },
+      "indexes": {},
       "foreignKeys": {
         "operation_contract_operation_id_operation_id_fk": {
           "name": "operation_contract_operation_id_operation_id_fk",
@@ -1449,6 +1538,14 @@
           "columns": [
             "operation_id",
             "content_hash"
+          ],
+          "nullsNotDistinct": false
+        },
+        "operation_contract_operation_id_id_unique": {
+          "name": "operation_contract_operation_id_id_unique",
+          "columns": [
+            "operation_id",
+            "id"
           ],
           "nullsNotDistinct": false
         }
@@ -2214,7 +2311,16 @@
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "case_generation_project_id_id_unique": {
+          "name": "case_generation_project_id_id_unique",
+          "columns": [
+            "project_id",
+            "id"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
@@ -2412,6 +2518,82 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.plan_asset": {
+      "name": "plan_asset",
+      "schema": "",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "plan_id": {
+          "name": "plan_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "revision_id": {
+          "name": "revision_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "superseded_at": {
+          "name": "superseded_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "plan_asset_project_id_plan_id_test_plan_project_id_id_fk": {
+          "name": "plan_asset_project_id_plan_id_test_plan_project_id_id_fk",
+          "tableFrom": "plan_asset",
+          "columnsFrom": [
+            "project_id",
+            "plan_id"
+          ],
+          "tableTo": "test_plan",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "no action"
+        },
+        "plan_asset_project_id_revision_id_asset_revision_project_id_id_fk": {
+          "name": "plan_asset_project_id_revision_id_asset_revision_project_id_id_fk",
+          "tableFrom": "plan_asset",
+          "columnsFrom": [
+            "project_id",
+            "revision_id"
+          ],
+          "tableTo": "asset_revision",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "plan_asset_plan_id_revision_id_pk": {
+          "name": "plan_asset_plan_id_revision_id_pk",
+          "columns": [
+            "plan_id",
+            "revision_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.plan_item": {
       "name": "plan_item",
       "schema": "",
@@ -2479,7 +2661,23 @@
           "default": 1
         }
       },
-      "indexes": {},
+      "indexes": {
+        "plan_item_case_id_index": {
+          "name": "plan_item_case_id_index",
+          "columns": [
+            {
+              "expression": "case_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
       "foreignKeys": {
         "plan_item_assignee_id_app_user_id_fk": {
           "name": "plan_item_assignee_id_app_user_id_fk",
@@ -3227,6 +3425,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "content_hash": {
+          "name": "content_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "''"
+        },
         "position": {
           "name": "position",
           "type": "double precision",
@@ -3286,7 +3491,7 @@
           "isUnique": true,
           "with": {},
           "method": "btree",
-          "where": "\"test_case\".\"deleted_at\" is null",
+          "where": "\"test_case\".\"deleted_at\" is null and \"test_case\".\"code\" <> ''",
           "concurrently": false
         },
         "test_case_spec_id_position_index": {
@@ -3325,19 +3530,6 @@
           "onUpdate": "no action",
           "onDelete": "no action"
         },
-        "test_case_generation_id_case_generation_id_fk": {
-          "name": "test_case_generation_id_case_generation_id_fk",
-          "tableFrom": "test_case",
-          "columnsFrom": [
-            "generation_id"
-          ],
-          "tableTo": "case_generation",
-          "columnsTo": [
-            "id"
-          ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
-        },
         "test_case_updated_by_app_user_id_fk": {
           "name": "test_case_updated_by_app_user_id_fk",
           "tableFrom": "test_case",
@@ -3346,6 +3538,21 @@
           ],
           "tableTo": "app_user",
           "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "no action"
+        },
+        "test_case_project_id_generation_id_case_generation_project_id_id_fk": {
+          "name": "test_case_project_id_generation_id_case_generation_project_id_id_fk",
+          "tableFrom": "test_case",
+          "columnsFrom": [
+            "project_id",
+            "generation_id"
+          ],
+          "tableTo": "case_generation",
+          "columnsTo": [
+            "project_id",
             "id"
           ],
           "onUpdate": "no action",
@@ -3695,6 +3902,13 @@
           "primaryKey": false,
           "notNull": true,
           "default": "'{}'::text[]"
+        },
+        "content_hash": {
+          "name": "content_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "''"
         },
         "archived_at": {
           "name": "archived_at",
@@ -5065,19 +5279,6 @@
         }
       },
       "foreignKeys": {
-        "manual_review_step_execution_id_step_execution_id_fk": {
-          "name": "manual_review_step_execution_id_step_execution_id_fk",
-          "tableFrom": "manual_review",
-          "columnsFrom": [
-            "step_execution_id"
-          ],
-          "tableTo": "step_execution",
-          "columnsTo": [
-            "id"
-          ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
-        },
         "manual_review_reviewer_id_app_user_id_fk": {
           "name": "manual_review_reviewer_id_app_user_id_fk",
           "tableFrom": "manual_review",
@@ -5101,6 +5302,21 @@
           "tableTo": "execution_attempt",
           "columnsTo": [
             "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "no action"
+        },
+        "manual_review_attempt_id_step_execution_id_step_execution_attempt_id_id_fk": {
+          "name": "manual_review_attempt_id_step_execution_id_step_execution_attempt_id_id_fk",
+          "tableFrom": "manual_review",
+          "columnsFrom": [
+            "attempt_id",
+            "step_execution_id"
+          ],
+          "tableTo": "step_execution",
+          "columnsTo": [
+            "attempt_id",
             "id"
           ],
           "onUpdate": "no action",
@@ -5320,14 +5536,16 @@
           "onUpdate": "no action",
           "onDelete": "no action"
         },
-        "run_variable_source_step_id_step_execution_id_fk": {
-          "name": "run_variable_source_step_id_step_execution_id_fk",
+        "run_variable_attempt_id_source_step_id_step_execution_attempt_id_id_fk": {
+          "name": "run_variable_attempt_id_source_step_id_step_execution_attempt_id_id_fk",
           "tableFrom": "run_variable",
           "columnsFrom": [
+            "attempt_id",
             "source_step_id"
           ],
           "tableTo": "step_execution",
           "columnsTo": [
+            "attempt_id",
             "id"
           ],
           "onUpdate": "no action",
@@ -5383,6 +5601,12 @@
           "typeSchema": "public",
           "primaryKey": false,
           "notNull": true
+        },
+        "endpoint_id": {
+          "name": "endpoint_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
         },
         "status": {
           "name": "status",
@@ -5498,9 +5722,40 @@
           "method": "btree",
           "where": "\"step_execution\".\"next_check_at\" is not null",
           "concurrently": false
+        },
+        "step_execution_in_flight": {
+          "name": "step_execution_in_flight",
+          "columns": [
+            {
+              "expression": "endpoint_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "where": "\"step_execution\".\"status\" in ('SUBMITTING', 'RUNNING')",
+          "concurrently": false
         }
       },
       "foreignKeys": {
+        "step_execution_project_id_endpoint_id_system_endpoint_project_id_id_fk": {
+          "name": "step_execution_project_id_endpoint_id_system_endpoint_project_id_id_fk",
+          "tableFrom": "step_execution",
+          "columnsFrom": [
+            "project_id",
+            "endpoint_id"
+          ],
+          "tableTo": "system_endpoint",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "no action"
+        },
         "step_execution_project_id_attempt_id_execution_attempt_project_id_id_fk": {
           "name": "step_execution_project_id_attempt_id_execution_attempt_project_id_id_fk",
           "tableFrom": "step_execution",
@@ -5524,6 +5779,14 @@
           "columns": [
             "attempt_id",
             "step_path"
+          ],
+          "nullsNotDistinct": false
+        },
+        "step_execution_attempt_id_id_unique": {
+          "name": "step_execution_attempt_id_id_unique",
+          "columns": [
+            "attempt_id",
+            "id"
           ],
           "nullsNotDistinct": false
         },
@@ -6279,7 +6542,8 @@
         "case",
         "shared_data",
         "environment",
-        "suite"
+        "suite",
+        "plan"
       ]
     },
     "public.column_role": {
