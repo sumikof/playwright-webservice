@@ -15,6 +15,13 @@
       "when": 1798669551393,
       "tag": "0001_append_only",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798670434145,
+      "tag": "0002_endpoint_and_hash",
+      "breakpoints": true
     }
   ]
 }

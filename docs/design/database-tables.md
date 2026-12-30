@@ -528,6 +528,7 @@ erDiagram
 | tags | text[] | ○ |  |
 | note | text | ○ |  |
 | assignee_id | uuid |  | → app_user |
+| content_hash | text | ○ |  |
 | position | double precision | ○ |  |
 | generation_id | uuid |  | → case_generation |
 | deleted_at | timestamp with time zone |  |  |
@@ -584,6 +585,7 @@ erDiagram
 | name | text | ○ |  |
 | description | text | ○ |  |
 | tags | text[] | ○ |  |
+| content_hash | text | ○ |  |
 | archived_at | timestamp with time zone |  |  |
 | created_at | timestamp with time zone | ○ |  |
 | updated_at | timestamp with time zone | ○ |  |
@@ -656,6 +658,7 @@ erDiagram
   step_execution ||--o{ run_variable : source_step_id
   step_execution ||--o{ step_submission : step_execution_id
   step_execution ||--o{ wait_condition : step_execution_id
+  system_endpoint |o--o{ step_execution : endpoint_id
   test_case ||--o{ execution : case_id
   test_plan |o--o{ run_batch : plan_id
 ```
@@ -824,6 +827,7 @@ erDiagram
 | attempt_id | uuid | ○ | → execution_attempt |
 | step_path | text | ○ |  |
 | kind | step_kind（operation / verify / set_variable / wait / manual / procedure / branch） | ○ |  |
+| endpoint_id | uuid |  | → system_endpoint |
 | status | step_status（BLOCKED / READY / SUBMITTING / RUNNING / WAITING / RECONCILE / COMPLETED / ERROR / SKIPPED / CANCELLED） | ○ |  |
 | side_effect | side_effect（read / write / unclassified） | ○ |  |
 | outcome_uncertain | boolean | ○ |  |

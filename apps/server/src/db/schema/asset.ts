@@ -37,6 +37,8 @@ export const testSpec = pgTable(
     name: text('name').notNull(),
     description: text('description').notNull().default(''),
     tags: text('tags').array().notNull().default(emptyTexts),
+    /** 現在の内容のハッシュ。asset_revision と比べ、最新結果が編集前の内容に対するものかを判定する。空は未計算 */
+    contentHash: text('content_hash').notNull().default(''),
     archivedAt: at('archived_at'),
     createdAt: createdAt(),
     updatedAt: at('updated_at').notNull().defaultNow(),
@@ -153,6 +155,8 @@ export const testCase = pgTable(
     tags: text('tags').array().notNull().default(emptyTexts),
     note: text('note').notNull().default(''),
     assigneeId: uuid('assignee_id').references(() => appUser.id),
+    /** 現在の内容のハッシュ。asset_revision と比べ、最新結果が編集前の内容に対するものかを判定する。空は未計算 */
+    contentHash: text('content_hash').notNull().default(''),
     /** 行の並び。挿入時に前後の中間値を採る */
     position: doublePrecision('position').notNull(),
     generationId: uuid('generation_id').references((): AnyPgColumn => caseGeneration.id),

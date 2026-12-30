@@ -1,4 +1,4 @@
-// AD互換サーバ(Samba AD DC)とOIDC IdPで、同一内部ユーザーへの対応付けを検証する。手順は README.md
+// AD互換サーバ(Samba AD DC)とOIDC IdPで、同一内部ユーザーへの対応付けを検証する。手順は ../README.md
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'

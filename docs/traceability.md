@@ -1,0 +1,61 @@
+# 要求仕様トレーサビリティ
+
+更新: 2026-12-30（Phase 0）
+
+| 記号 | 意味 |
+|---|---|
+| 設計 | 設計書まで。動くものはない |
+| 実証 | 実証コードで方式を確認。製品コードではない |
+| 試作 | 模擬データの画面で操作を確認。サーバーに接続していない |
+| 基盤 | 製品で使う部品を実装・試験済み。機能としては未完成 |
+| 完了 | 機能を実装し受け入れ済み。**現在は0件** |
+
+## 機能要件
+
+| ID | 現在 | 設計 | 部品・証拠 | 実装Phase |
+|---|---|---|---|---|
+| F01 仕様と操作の組合せ | 設計・基盤（DB） | [execution](design/execution.md) 9章、[連携](design/playwright-api-integration.md) | `test_step` `step_dependency` `operation` | 1、2 |
+| F02 テストデータ | 試作・基盤 | [value-rules](design/value-rules.md) 1〜3章、ADR-0006 | `cell-value.test.ts`、`cases.spec.ts` | 1 |
+| F03 実行制御 | 試作・実証・基盤 | [execution](design/execution.md) | `execution-state.test.ts`、`spikes/durable` | 1、2 |
+| F04 検証 | 設計 | [value-rules](design/value-rules.md) 4〜6章 | 判定の集約だけ実装 | 1、3 |
+| F05 資産と版 | 設計・基盤（DB） | [database](design/database.md) 2章 | 確定版の変更拒否を試験 | 1、2、3 |
+| F06 設計・網羅性 | 設計・基盤（DB） | [database-tables](design/database-tables.md) | `case_generation` `coverage_link` | 3 |
+| F07 環境・日付 | 試作・設計・基盤（DB） | [execution](design/execution.md) 6・10章 | `environment_observation` | 1、2 |
+| F08 結果・証跡 | 試作・設計・基盤（DB） | [screens](design/screens.md) 5章、[security](design/security.md) 4章 | 証跡の理由必須、手動判定の追記を試験 | 1、3 |
+| F09 計画・進捗 | 設計・基盤（DB） | [api](design/api.md) 3章 | `test_plan` `plan_item` | 2、3 |
+| F10 入出力 | 設計 | [api](design/api.md)、[security](design/security.md) 5章 | `import_job` | 1、3 |
+| F11 権限・認証 | 設計・実証・基盤（DB） | [security](design/security.md) | `spikes/auth`、プロジェクト分離の試験 | 1、4 |
+| F12 REST・MCP | 設計・実証 | [api](design/api.md)、[mcp](design/mcp.md) | `spikes/mcp`、共通エラー形式 | 1〜4 |
+
+## アーキテクチャ
+
+| ID | 現在 | 証拠 |
+|---|---|---|
+| A01 専用クライアント | 設計・実証 | [連携設計](design/playwright-api-integration.md)、`spikes/durable` |
+| A02 React/Hono/TS | 基盤 | `apps/`、CI |
+| A03 PostgreSQL＋PVC | 基盤（DB）／PVC は設計 | マイグレーション、`schema.db.test.ts` |
+| A04 キュー＋永続実行 | 実証・基盤（状態機械） | ADR-0002、`spikes/durable` |
+| A05 共通サービス | 設計 | [api](design/api.md)、[mcp](design/mcp.md) |
+| A06 認証 | 実証 | ADR-0004、`spikes/auth` |
+| A07 分離配備・閉域 | 基盤（起動の分離）／配備は未着手 | `web.ts` `worker.ts`、外部通信なしの E2E |
+| A08 利用者中心のモデル | 設計・試作 | ADR-0006、[screens](design/screens.md) |
+| A09 高密度画面 | 試作 | E2E 16件、`spikes/grid` |
+| A10 段階実装 | 進行中 | [進捗](progress.md) |
+
+## 受入シナリオ
+
+| ID | Phase 0 で確認した範囲 | 残り | 受入Phase |
+|---|---|---|---|
+| AT-01 | 画面の10,000件表示（模擬）、DBの検索性能 | サーバー接続 | 1、5 |
+| AT-02 | 貼り付け、エラー表示、元に戻す（模擬） | 保存、実際の Excel | 1 |
+| AT-03 | – | すべて | 1 |
+| AT-04 | 確定版を変更できないこと（DB） | 計画との連動 | 2、3 |
+| AT-05 | 画面の表現（模擬） | すべて | 2 |
+| AT-06 | 実証コードで、停止中の通知と変数の保持 | 製品コード | 2 |
+| AT-07 | 実証コードで、再送しないこと | 製品コード、自動照合（既存API改修） | 1、2 |
+| AT-08 | 手動判定の追記（DB） | 画面と集計 | 3 |
+| AT-09 | – | すべて | 3 |
+| AT-10 | – | すべて | 3 |
+| AT-11 | 実証コードで、内部UUIDの維持。DB制約 | 製品コード、実AD・実IdP | 4 |
+| AT-12 | 実証コードで、MCP の他プロジェクト拒否 | REST との一致 | 4 |
+| AT-13 | 画面が外部へ通信しないこと | 配備、復元 | 4 |

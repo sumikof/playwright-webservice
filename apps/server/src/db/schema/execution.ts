@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm'
 import { bigint, boolean, check, date, foreignKey, index, integer, pgEnum, pgTable, primaryKey, text, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
 import { assetRevision, planItem, stepKind, testCase, testPlan } from './asset.js'
 import { at, createdAt, emptyObject, id, json, version } from './common.js'
-import { environment, operationContract, sideEffect } from './environment.js'
+import { environment, operationContract, sideEffect, systemEndpoint } from './environment.js'
 import { appUser, project } from './identity.js'
 
 // 列挙値は @pws/shared の状態機械と一致させる(satisfies で検査)
@@ -123,6 +123,8 @@ export const stepExecution = pgTable(
     /** 子手順の中の工程は shipping/confirm のように親からの経路で表す */
     stepPath: text('step_path').notNull(),
     kind: stepKind('kind').notNull(),
+    /** 操作工程の接続先。接続先ごとの同時実行数を数える */
+    endpointId: uuid('endpoint_id'),
     status: stepStatus('status').notNull().default('BLOCKED'),
     sideEffect: sideEffect('side_effect').notNull(),
     outcomeUncertain: boolean('outcome_uncertain').notNull().default(false),
@@ -145,6 +147,8 @@ export const stepExecution = pgTable(
     unique().on(t.attemptId, t.stepPath),
     unique().on(t.projectId, t.id),
     index('step_execution_due').on(t.nextCheckAt).where(sql`${t.nextCheckAt} is not null`),
+    index('step_execution_in_flight').on(t.endpointId).where(sql`${t.status} in ('SUBMITTING', 'RUNNING')`),
+    foreignKey({ columns: [t.projectId, t.endpointId], foreignColumns: [systemEndpoint.projectId, systemEndpoint.id] }),
     foreignKey({ columns: [t.projectId, t.attemptId], foreignColumns: [executionAttempt.projectId, executionAttempt.id] }),
   ],
 )
