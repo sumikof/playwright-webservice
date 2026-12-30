@@ -1,0 +1,1 @@
+{"name":"spike-queue","private":true,"type":"module","scripts":{"bench":"node bench.mjs"},"dependencies":{"graphile-worker":"0.18.1","pg":"8.23.1","pg-boss":"12.43.0"}}

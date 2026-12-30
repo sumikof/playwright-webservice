@@ -1,0 +1,58 @@
+{
+  "own": {
+    "mountMs": 95.6,
+    "frameP50": 16.7,
+    "frameP95": 16.7,
+    "frameMax": 16.8,
+    "domNodes": 946,
+    "heapMB": 31.4,
+    "paste100x10Ms": 32,
+    "editableFocus": {
+      "tag": "TEXTAREA",
+      "editable": true
+    },
+    "imeResult": "受注"
+  },
+  "glide": {
+    "mountMs": 77.5,
+    "frameP50": 16.7,
+    "frameP95": 16.7,
+    "frameMax": 16.8,
+    "domNodes": 460,
+    "heapMB": 23.5,
+    "paste100x10Ms": 23,
+    "editableFocus": {
+      "tag": "TD",
+      "editable": false
+    },
+    "imeResult": null
+  },
+  "ag": {
+    "mountMs": 215.6,
+    "frameP50": 16.7,
+    "frameP95": 50,
+    "frameMax": 66.7,
+    "domNodes": 1458,
+    "heapMB": 62.5,
+    "paste100x10Ms": null,
+    "editableFocus": {
+      "tag": "DIV",
+      "editable": false
+    },
+    "imeResult": null
+  },
+  "revo": {
+    "mountMs": 49.9,
+    "frameP50": 16.7,
+    "frameP95": 16.7,
+    "frameMax": 16.8,
+    "domNodes": 780,
+    "heapMB": 47.7,
+    "paste100x10Ms": 38,
+    "editableFocus": {
+      "tag": "DIV",
+      "editable": false
+    },
+    "imeResult": null
+  }
+}

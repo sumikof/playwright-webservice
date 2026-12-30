@@ -1,0 +1,318 @@
+import type { AttemptStatus, ControlIntent, StepStatus, Verdict } from '@pws/shared'
+import { sql } from 'drizzle-orm'
+import { bigint, boolean, check, date, foreignKey, index, integer, pgEnum, pgTable, primaryKey, text, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import { assetRevision, planItem, stepKind, testCase, testPlan } from './asset.js'
+import { at, createdAt, emptyObject, id, json, version } from './common.js'
+import { environment, operationContract, sideEffect } from './environment.js'
+import { appUser, project } from './identity.js'
+
+// 列挙値は @pws/shared の状態機械と一致させる(satisfies で検査)
+export const verdict = pgEnum('verdict', ['PASS', 'FAIL', 'ERROR', 'SKIP', 'PENDING', 'REVIEW'] satisfies [Verdict, ...Verdict[]])
+export const controlIntent = pgEnum('control_intent', ['RUN', 'PAUSE', 'CANCEL'] satisfies [ControlIntent, ...ControlIntent[]])
+export const attemptStatus = pgEnum('attempt_status', [
+  'READY', 'RUNNING', 'WAITING', 'RECONCILE', 'PAUSING', 'PAUSED', 'CANCELLING', 'CANCELLED', 'COMPLETED', 'ERROR',
+] satisfies [AttemptStatus, ...AttemptStatus[]])
+export const stepStatus = pgEnum('step_status', [
+  'BLOCKED', 'READY', 'SUBMITTING', 'RUNNING', 'WAITING', 'RECONCILE', 'COMPLETED', 'ERROR', 'SKIPPED', 'CANCELLED',
+] satisfies [StepStatus, ...StepStatus[]])
+
+/** 利用者の1回の実行操作(単体・選択・一括・再実行) */
+export const runBatch = pgTable(
+  'run_batch',
+  {
+    id: id(),
+    projectId: uuid('project_id').notNull().references(() => project.id),
+    planId: uuid('plan_id'),
+    environmentId: uuid('environment_id').notNull(),
+    requestedBy: uuid('requested_by').notNull().references(() => appUser.id),
+    /** 画面の二重クリックや再送で同じ実行を二つ作らない */
+    idempotencyKey: text('idempotency_key').notNull(),
+    maxConcurrency: integer('max_concurrency'),
+    evidencePolicy: json('evidence_policy').notNull().default(emptyObject),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique().on(t.projectId, t.idempotencyKey),
+    unique().on(t.projectId, t.id),
+    foreignKey({ columns: [t.projectId, t.planId], foreignColumns: [testPlan.projectId, testPlan.id] }),
+    foreignKey({ columns: [t.projectId, t.environmentId], foreignColumns: [environment.projectId, environment.id] }),
+  ],
+)
+
+/** ケースの実行単位。再実行しても増えず、試行だけが増える */
+export const execution = pgTable(
+  'execution',
+  {
+    id: id(),
+    projectId: uuid('project_id').notNull(),
+    batchId: uuid('batch_id').notNull(),
+    planItemId: uuid('plan_item_id'),
+    caseId: uuid('case_id').notNull(),
+    environmentId: uuid('environment_id').notNull(),
+    /** 初回と最新を分けて保存し、成功率を区別して集計する */
+    firstVerdict: verdict('first_verdict').notNull().default('PENDING'),
+    latestVerdict: verdict('latest_verdict').notNull().default('PENDING'),
+    attemptCount: integer('attempt_count').notNull().default(0),
+    createdAt: createdAt(),
+    version: version(),
+  },
+  (t) => [
+    unique().on(t.projectId, t.id),
+    index().on(t.caseId, t.createdAt.desc()),
+    index().on(t.batchId),
+    index().on(t.planItemId),
+    foreignKey({ columns: [t.projectId, t.batchId], foreignColumns: [runBatch.projectId, runBatch.id] }),
+    foreignKey({ columns: [t.projectId, t.planItemId], foreignColumns: [planItem.projectId, planItem.id] }),
+    foreignKey({ columns: [t.projectId, t.caseId], foreignColumns: [testCase.projectId, testCase.id] }),
+    foreignKey({ columns: [t.projectId, t.environmentId], foreignColumns: [environment.projectId, environment.id] }),
+  ],
+)
+
+export const executionAttempt = pgTable(
+  'execution_attempt',
+  {
+    id: id(),
+    projectId: uuid('project_id').notNull(),
+    executionId: uuid('execution_id').notNull(),
+    attemptNo: integer('attempt_no').notNull(),
+    requestedBy: uuid('requested_by').notNull().references(() => appUser.id),
+    specRevisionId: uuid('spec_revision_id').notNull(),
+    caseRevisionId: uuid('case_revision_id').notNull(),
+    intent: controlIntent('intent').notNull().default('RUN'),
+    /** deriveAttemptStatus の結果。一覧の検索用に保存し、工程更新と同じトランザクションで更新する */
+    status: attemptStatus('status').notNull().default('READY'),
+    verdict: verdict('verdict').notNull().default('PENDING'),
+    startedAt: at('started_at'),
+    finishedAt: at('finished_at'),
+    createdAt: createdAt(),
+    version: version(),
+  },
+  (t) => [
+    unique().on(t.executionId, t.attemptNo),
+    unique().on(t.projectId, t.id),
+    /** 同じ実行の試行を同時に二つ動かさない */
+    uniqueIndex('execution_attempt_active').on(t.executionId).where(sql`${t.finishedAt} is null`),
+    index().on(t.projectId, t.status),
+    foreignKey({ columns: [t.projectId, t.executionId], foreignColumns: [execution.projectId, execution.id] }),
+    foreignKey({ columns: [t.projectId, t.specRevisionId], foreignColumns: [assetRevision.projectId, assetRevision.id] }),
+    foreignKey({ columns: [t.projectId, t.caseRevisionId], foreignColumns: [assetRevision.projectId, assetRevision.id] }),
+  ],
+)
+
+/** 試行で固定した子手順・共通データ・環境値の版 */
+export const attemptAsset = pgTable(
+  'attempt_asset',
+  {
+    projectId: uuid('project_id').notNull(),
+    attemptId: uuid('attempt_id').notNull(),
+    revisionId: uuid('revision_id').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.attemptId, t.revisionId] }),
+    foreignKey({ columns: [t.projectId, t.attemptId], foreignColumns: [executionAttempt.projectId, executionAttempt.id] }),
+    foreignKey({ columns: [t.projectId, t.revisionId], foreignColumns: [assetRevision.projectId, assetRevision.id] }),
+  ],
+)
+
+export const stepExecution = pgTable(
+  'step_execution',
+  {
+    id: id(),
+    projectId: uuid('project_id').notNull(),
+    attemptId: uuid('attempt_id').notNull(),
+    /** 子手順の中の工程は shipping/confirm のように親からの経路で表す */
+    stepPath: text('step_path').notNull(),
+    kind: stepKind('kind').notNull(),
+    status: stepStatus('status').notNull().default('BLOCKED'),
+    sideEffect: sideEffect('side_effect').notNull(),
+    outcomeUncertain: boolean('outcome_uncertain').notNull().default(false),
+    verdict: verdict('verdict').notNull().default('PENDING'),
+    /** 分岐の対象外・取消などの理由 */
+    reason: text('reason'),
+    plannedAt: at('planned_at'),
+    expectedBusinessDate: date('expected_business_date'),
+    observedBusinessDate: date('observed_business_date'),
+    input: json('input'),
+    output: json('output'),
+    error: json('error'),
+    /** 次に照会・評価する時刻。ジョブが失われても掃引で拾う */
+    nextCheckAt: at('next_check_at'),
+    startedAt: at('started_at'),
+    finishedAt: at('finished_at'),
+    version: version(),
+  },
+  (t) => [
+    unique().on(t.attemptId, t.stepPath),
+    unique().on(t.projectId, t.id),
+    index('step_execution_due').on(t.nextCheckAt).where(sql`${t.nextCheckAt} is not null`),
+    foreignKey({ columns: [t.projectId, t.attemptId], foreignColumns: [executionAttempt.projectId, executionAttempt.id] }),
+  ],
+)
+
+export const submissionOutcome = pgEnum('submission_outcome', ['pending', 'accepted', 'not_accepted', 'rejected', 'unknown', 'reconciled_done', 'reconciled_not_executed'])
+
+/** 外部APIへの送信1回ごとの記録。送信前にコミットする。応答が消えても要求IDが残る */
+export const stepSubmission = pgTable(
+  'step_submission',
+  {
+    /** 既存APIへ渡すクライアント要求ID */
+    requestId: uuid('request_id').primaryKey().defaultRandom(),
+    stepExecutionId: uuid('step_execution_id').notNull().references(() => stepExecution.id),
+    submissionNo: integer('submission_no').notNull(),
+    contractId: uuid('contract_id').references(() => operationContract.id),
+    apiBaseUrl: text('api_base_url').notNull(),
+    apiBuild: text('api_build'),
+    externalRunId: text('external_run_id'),
+    outcome: submissionOutcome('outcome').notNull().default('pending'),
+    /** 照合の根拠: 業務キー、照会結果、確認者 */
+    reconciliation: json('reconciliation'),
+    reconciledBy: uuid('reconciled_by').references(() => appUser.id),
+    submittedAt: at('submitted_at').notNull().defaultNow(),
+    settledAt: at('settled_at'),
+  },
+  (t) => [unique().on(t.stepExecutionId, t.submissionNo)],
+)
+
+/** 主キーにより、並列する工程が同じ変数を上書きできない */
+export const runVariable = pgTable(
+  'run_variable',
+  {
+    attemptId: uuid('attempt_id').notNull().references(() => executionAttempt.id),
+    name: text('name').notNull(),
+    value: json('value').notNull(),
+    sensitive: boolean('sensitive').notNull().default(false),
+    sourceStepId: uuid('source_step_id').notNull().references(() => stepExecution.id),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.attemptId, t.name] })],
+)
+
+export const waitKind = pgEnum('wait_kind', ['datetime', 'business_date', 'query', 'signal', 'manual', 'batch'])
+
+export const waitCondition = pgTable(
+  'wait_condition',
+  {
+    id: id(),
+    stepExecutionId: uuid('step_execution_id').notNull().references(() => stepExecution.id),
+    kind: waitKind('kind').notNull(),
+    config: json('config').notNull(),
+    satisfiedAt: at('satisfied_at'),
+    satisfiedBy: uuid('satisfied_by').references(() => appUser.id),
+    lastEvaluatedAt: at('last_evaluated_at'),
+    /** 最終評価の根拠と取得元 */
+    lastEvidence: json('last_evidence'),
+    evaluationCount: integer('evaluation_count').notNull().default(0),
+    deadlineAt: at('deadline_at'),
+  },
+  (t) => [index().on(t.stepExecutionId)],
+)
+
+/** 外部からの完了通知。dedupe_key で重複を無視する。待機より先に届いても保持する */
+export const externalSignal = pgTable(
+  'external_signal',
+  {
+    id: id(),
+    projectId: uuid('project_id').notNull(),
+    environmentId: uuid('environment_id').notNull(),
+    key: text('key').notNull(),
+    dedupeKey: text('dedupe_key').notNull(),
+    payload: json('payload').notNull().default(emptyObject),
+    receivedAt: at('received_at').notNull().defaultNow(),
+  },
+  (t) => [
+    unique().on(t.environmentId, t.key, t.dedupeKey),
+    foreignKey({ columns: [t.projectId, t.environmentId], foreignColumns: [environment.projectId, environment.id] }),
+  ],
+)
+
+export const assertionResult = pgTable(
+  'assertion_result',
+  {
+    id: id(),
+    stepExecutionId: uuid('step_execution_id').notNull().references(() => stepExecution.id),
+    name: text('name').notNull(),
+    rule: json('rule').notNull(),
+    expected: json('expected'),
+    actual: json('actual'),
+    verdict: verdict('verdict').notNull(),
+    reason: text('reason').notNull(),
+    engineVersion: integer('engine_version').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index().on(t.stepExecutionId)],
+)
+
+export const artifactKind = pgEnum('artifact_kind', ['screenshot', 'trace', 'log', 'query_result', 'attachment'])
+export const artifactStatus = pgEnum('artifact_status', ['available', 'unavailable', 'withheld', 'expired'])
+
+/** 取得できなかった証跡も行を残し、理由を示す */
+export const artifact = pgTable(
+  'artifact',
+  {
+    id: id(),
+    projectId: uuid('project_id').notNull(),
+    stepExecutionId: uuid('step_execution_id').notNull(),
+    kind: artifactKind('kind').notNull(),
+    name: text('name').notNull(),
+    status: artifactStatus('status').notNull(),
+    statusReason: text('status_reason'),
+    storageKey: text('storage_key').unique(),
+    contentType: text('content_type'),
+    sizeBytes: bigint('size_bytes', { mode: 'number' }),
+    sha256: text('sha256'),
+    /** Traceなど、機密が残りうるもの。閲覧を設計者以上に限る */
+    restricted: boolean('restricted').notNull().default(false),
+    expiresAt: at('expires_at'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index().on(t.stepExecutionId),
+    index().on(t.expiresAt),
+    foreignKey({ columns: [t.projectId, t.stepExecutionId], foreignColumns: [stepExecution.projectId, stepExecution.id] }),
+    check('artifact_available_has_file', sql`${t.status} <> 'available' or (${t.storageKey} is not null and ${t.sha256} is not null)`),
+    check('artifact_reason', sql`${t.status} = 'available' or ${t.statusReason} is not null`),
+  ],
+)
+
+/** 手動判定(追記のみ)。自動結果は書き換えない */
+export const manualReview = pgTable(
+  'manual_review',
+  {
+    id: id(),
+    projectId: uuid('project_id').notNull(),
+    attemptId: uuid('attempt_id').notNull(),
+    stepExecutionId: uuid('step_execution_id').references(() => stepExecution.id),
+    verdict: verdict('verdict').notNull(),
+    comment: text('comment').notNull(),
+    reviewerId: uuid('reviewer_id').notNull().references(() => appUser.id),
+    reviewedAt: at('reviewed_at').notNull().defaultNow(),
+  },
+  (t) => [
+    index().on(t.attemptId),
+    foreignKey({ columns: [t.projectId, t.attemptId], foreignColumns: [executionAttempt.projectId, executionAttempt.id] }),
+    check('manual_review_verdict', sql`${t.verdict} in ('PASS', 'FAIL', 'SKIP')`),
+  ],
+)
+
+export const failureCause = pgEnum('failure_cause', ['product_defect', 'case_defect', 'automation_defect', 'data_defect', 'environment', 'external_system', 'investigating'])
+
+/** 失敗原因と外部障害票へのリンク(追記のみ)。最新行が現在値 */
+export const failureNote = pgTable(
+  'failure_note',
+  {
+    id: id(),
+    projectId: uuid('project_id').notNull(),
+    attemptId: uuid('attempt_id').notNull(),
+    cause: failureCause('cause').notNull(),
+    ticketId: text('ticket_id'),
+    ticketUrl: text('ticket_url'),
+    comment: text('comment').notNull().default(''),
+    authorId: uuid('author_id').notNull().references(() => appUser.id),
+    at: at('at').notNull().defaultNow(),
+  },
+  (t) => [
+    index().on(t.attemptId),
+    foreignKey({ columns: [t.projectId, t.attemptId], foreignColumns: [executionAttempt.projectId, executionAttempt.id] }),
+    check('failure_note_url', sql`${t.ticketUrl} is null or ${t.ticketUrl} ~ '^https?://'`),
+  ],
+)

@@ -1,0 +1,192 @@
+import { sql } from 'drizzle-orm'
+import { boolean, check, date, foreignKey, index, integer, pgEnum, pgTable, primaryKey, text, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import { at, createdAt, emptyTexts, id, json, version } from './common.js'
+import { appUser, project } from './identity.js'
+
+/** 値は暗号文だけを保存する(AES-256-GCM)。鍵はDBの外に置き、key_id で世代を識別する */
+export const secret = pgTable(
+  'secret',
+  {
+    id: id(),
+    projectId: uuid('project_id').notNull().references(() => project.id),
+    name: text('name').notNull(),
+    ciphertext: text('ciphertext').notNull(),
+    keyId: text('key_id').notNull(),
+    updatedBy: uuid('updated_by').references(() => appUser.id),
+    updatedAt: at('updated_at').notNull().defaultNow(),
+    version: version(),
+  },
+  (t) => [unique().on(t.projectId, t.name), unique().on(t.projectId, t.id)],
+)
+
+export const targetSystem = pgTable(
+  'target_system',
+  {
+    id: id(),
+    projectId: uuid('project_id').notNull().references(() => project.id),
+    code: text('code').notNull(),
+    name: text('name').notNull(),
+    archivedAt: at('archived_at'),
+    version: version(),
+  },
+  (t) => [unique().on(t.projectId, t.code), unique().on(t.projectId, t.id)],
+)
+
+export const businessCalendar = pgTable(
+  'business_calendar',
+  {
+    id: id(),
+    projectId: uuid('project_id').notNull().references(() => project.id),
+    name: text('name').notNull(),
+    /** 0=日曜。既定の休業曜日 */
+    closedWeekdays: integer('closed_weekdays').array().notNull().default(sql`'{0,6}'::int[]`),
+    version: version(),
+  },
+  (t) => [unique().on(t.projectId, t.name), unique().on(t.projectId, t.id)],
+)
+
+/** 曜日の既定に対する例外だけを持つ(祝日、休日営業) */
+export const calendarException = pgTable(
+  'calendar_exception',
+  {
+    calendarId: uuid('calendar_id').notNull().references(() => businessCalendar.id, { onDelete: 'cascade' }),
+    day: date('day').notNull(),
+    isBusinessDay: boolean('is_business_day').notNull(),
+    note: text('note'),
+  },
+  (t) => [primaryKey({ columns: [t.calendarId, t.day] })],
+)
+
+/** 環境グループ。複数の対象システムの接続先を束ねる */
+export const environment = pgTable(
+  'environment',
+  {
+    id: id(),
+    projectId: uuid('project_id').notNull().references(() => project.id),
+    name: text('name').notNull(),
+    calendarId: uuid('calendar_id'),
+    archivedAt: at('archived_at'),
+    version: version(),
+  },
+  (t) => [
+    unique().on(t.projectId, t.name),
+    unique().on(t.projectId, t.id),
+    foreignKey({ columns: [t.projectId, t.calendarId], foreignColumns: [businessCalendar.projectId, businessCalendar.id] }),
+  ],
+)
+
+export const systemEndpoint = pgTable(
+  'system_endpoint',
+  {
+    id: id(),
+    projectId: uuid('project_id').notNull(),
+    environmentId: uuid('environment_id').notNull(),
+    systemId: uuid('system_id').notNull(),
+    apiBaseUrl: text('api_base_url').notNull(),
+    authSecretId: uuid('auth_secret_id'),
+    maxConcurrency: integer('max_concurrency').notNull().default(1),
+    enabled: boolean('enabled').notNull().default(true),
+    /** 既存API側が対応済みの拡張(clientRequestId など)。未対応なら安全側の動作に切り替える */
+    capabilities: text('capabilities').array().notNull().default(emptyTexts),
+    version: version(),
+  },
+  (t) => [
+    unique().on(t.environmentId, t.systemId),
+    unique().on(t.projectId, t.id),
+    foreignKey({ columns: [t.projectId, t.environmentId], foreignColumns: [environment.projectId, environment.id] }),
+    foreignKey({ columns: [t.projectId, t.systemId], foreignColumns: [targetSystem.projectId, targetSystem.id] }),
+    foreignKey({ columns: [t.projectId, t.authSecretId], foreignColumns: [secret.projectId, secret.id] }),
+    check('system_endpoint_concurrency', sql`${t.maxConcurrency} between 1 and 100`),
+  ],
+)
+
+export const environmentValue = pgTable(
+  'environment_value',
+  {
+    projectId: uuid('project_id').notNull(),
+    environmentId: uuid('environment_id').notNull(),
+    key: text('key').notNull(),
+    value: json('value'),
+    secretId: uuid('secret_id'),
+    version: version(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.environmentId, t.key] }),
+    foreignKey({ columns: [t.projectId, t.environmentId], foreignColumns: [environment.projectId, environment.id] }),
+    foreignKey({ columns: [t.projectId, t.secretId], foreignColumns: [secret.projectId, secret.id] }),
+    check('environment_value_one_of', sql`(${t.value} is null) <> (${t.secretId} is null)`),
+  ],
+)
+
+export const stateKind = pgEnum('state_kind', ['business_date', 'batch', 'health', 'build'])
+export const stateSource = pgEnum('state_source', ['api', 'query', 'screen', 'manual', 'notification'])
+
+/** 環境状態の観測記録(追記のみ)。最新行が現在値。取得失敗も value=null と error で残す */
+export const environmentObservation = pgTable(
+  'environment_observation',
+  {
+    id: id(),
+    projectId: uuid('project_id').notNull(),
+    environmentId: uuid('environment_id').notNull(),
+    systemId: uuid('system_id'),
+    kind: stateKind('kind').notNull(),
+    key: text('key').notNull().default(''),
+    value: json('value'),
+    error: text('error'),
+    source: stateSource('source').notNull(),
+    observedAt: at('observed_at').notNull(),
+    recordedBy: uuid('recorded_by').references(() => appUser.id),
+  },
+  (t) => [
+    index().on(t.environmentId, t.kind, t.key, t.observedAt.desc()),
+    foreignKey({ columns: [t.projectId, t.environmentId], foreignColumns: [environment.projectId, environment.id] }),
+    foreignKey({ columns: [t.projectId, t.systemId], foreignColumns: [targetSystem.projectId, targetSystem.id] }),
+  ],
+)
+
+export const operationKind = pgEnum('operation_kind', ['scenario', 'query'])
+export const sideEffect = pgEnum('side_effect', ['read', 'write', 'unclassified'])
+
+/** 既存APIのシナリオ・名前付きクエリの目録 */
+export const operation = pgTable(
+  'operation',
+  {
+    id: id(),
+    projectId: uuid('project_id').notNull(),
+    systemId: uuid('system_id').notNull(),
+    kind: operationKind('kind').notNull(),
+    externalId: text('external_id').notNull(),
+    summary: text('summary').notNull(),
+    category: text('category'),
+    tags: text('tags').array().notNull().default(emptyTexts),
+    /** 既存APIは副作用を宣言しないため管理者が分類する。未分類は更新系として扱う */
+    sideEffect: sideEffect('side_effect').notNull().default('unclassified'),
+    enabled: boolean('enabled').notNull().default(true),
+    /** 同期で見つからなくなった日時 */
+    missingSince: at('missing_since'),
+    version: version(),
+  },
+  (t) => [
+    unique().on(t.systemId, t.kind, t.externalId),
+    unique().on(t.projectId, t.id),
+    foreignKey({ columns: [t.projectId, t.systemId], foreignColumns: [targetSystem.projectId, targetSystem.id] }),
+  ],
+)
+
+/** 入出力契約の版(内容ハッシュ単位・不変) */
+export const operationContract = pgTable(
+  'operation_contract',
+  {
+    id: id(),
+    operationId: uuid('operation_id').notNull().references(() => operation.id),
+    contentHash: text('content_hash').notNull(),
+    inputSchema: json('input_schema').notNull(),
+    outputSchema: json('output_schema').notNull(),
+    firstSeenAt: at('first_seen_at').notNull().defaultNow(),
+    isCurrent: boolean('is_current').notNull().default(true),
+  },
+  (t) => [
+    unique().on(t.operationId, t.contentHash),
+    uniqueIndex('operation_contract_current').on(t.operationId).where(sql`${t.isCurrent}`),
+  ],
+)

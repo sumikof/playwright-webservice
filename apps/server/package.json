@@ -1,0 +1,31 @@
+{
+  "name": "@pws/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --conditions=development src/web.ts",
+    "dev:worker": "tsx watch --conditions=development src/worker.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "db:generate": "npm run build && drizzle-kit generate",
+    "db:migrate": "tsx --conditions=development src/migrate.ts",
+    "openapi": "tsx --conditions=development src/openapi.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.2.0",
+    "@hono/zod-openapi": "1.7.3",
+    "@pws/shared": "0.0.0",
+    "drizzle-orm": "0.45.4",
+    "hono": "5.0.7",
+    "pg": "8.23.1",
+    "pg-boss": "12.43.0",
+    "pino": "10.4.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/pg": "8.23.1",
+    "drizzle-kit": "0.31.11",
+    "tsx": "4.23.18"
+  }
+}
