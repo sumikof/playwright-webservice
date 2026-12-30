@@ -132,7 +132,7 @@ function RowViewImpl<R extends GridRow>(p: RowViewProps<R>): ReactNode {
 const RowView = memo(RowViewImpl) as typeof RowViewImpl
 
 export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode {
-  const { columns, rows, rowHeight, checked } = props
+  const { label, columns, rows, rowHeight, checked, onCheck, onEdit, onPaste, onSelectionChange, onResizeColumn, onCommand, ref } = props
   const headerHeight = rowHeight + 2
   const scroller = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -158,7 +158,6 @@ export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode 
   const rect = toRect(sel)
   const active = sel.anchor
 
-  const { onSelectionChange } = props
   const { top: rTop, bottom: rBottom, left: rLeft, right: rRight } = rect
   useEffect(() => {
     onSelectionChange?.({ top: rTop, bottom: rBottom, left: rLeft, right: rRight }, { row: active.row, col: active.col })
@@ -201,7 +200,7 @@ export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode 
     [reveal],
   )
 
-  useImperativeHandle(props.ref, () => ({
+  useImperativeHandle(ref, () => ({
     focus: () => input.current?.focus({ preventScroll: true }),
     select: (s) => select(s, s.anchor),
   }), [select])
@@ -237,7 +236,7 @@ export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode 
       }
     }
     cancelEdit()
-    props.onEdit(edits)
+    onEdit(edits)
   }
 
   const setRange = (make: (row: number, col: number) => CellValue): void => {
@@ -247,7 +246,7 @@ export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode 
         if (!columns[c]!.readOnly) edits.push({ row, col: columns[c]!.key, value: make(row, c) })
       }
     }
-    if (edits.length > 0) props.onEdit(edits)
+    if (edits.length > 0) onEdit(edits)
   }
 
   /** Ctrl+矢印: 値の入っている塊の端まで移動 */
@@ -315,12 +314,12 @@ export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode 
     else if (key === 'Delete' || key === 'Backspace') setRange(() => UNSET)
     else if (key === 'Escape') select(single(sel.anchor), false)
     else if (ctrl && key === 'a') select({ anchor: { row: 0, col: 0 }, focus: { row: maxRow, col: maxCol } }, false)
-    else if (ctrl && key === 'z') props.onCommand?.(e.shiftKey ? 'redo' : 'undo')
-    else if (ctrl && key === 'y') props.onCommand?.('redo')
+    else if (ctrl && key === 'z') onCommand?.(e.shiftKey ? 'redo' : 'undo')
+    else if (ctrl && key === 'y') onCommand?.('redo')
     else if (ctrl && key === 'd') setRange((_, c) => cellAt({ row: rect.top, col: c }))
     else if (key === ' ' && e.shiftKey) {
       const ids = rows.slice(rect.top, rect.bottom + 1).map((r) => r.id)
-      props.onCheck(ids, !ids.every((id) => checked.has(id)))
+      onCheck(ids, !ids.every((id) => checked.has(id)))
     } else return
     e.preventDefault()
   }
@@ -362,7 +361,7 @@ export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode 
     const inHeader = e.clientY - box.top < headerHeight
     const inGutter = e.clientX - box.left < GUTTER
     if (inHeader && inGutter) {
-      props.onCheck(rows.map((r) => r.id), !rows.every((r) => checked.has(r.id)))
+      onCheck(rows.map((r) => r.id), !rows.every((r) => checked.has(r.id)))
       return
     }
     if (rows.length === 0) return
@@ -376,7 +375,7 @@ export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode 
       const id = rows[pos.row]!.id
       const on = !checked.has(id)
       const [a, b] = e.shiftKey ? [Math.min(lastChecked.current, pos.row), Math.max(lastChecked.current, pos.row)] : [pos.row, pos.row]
-      props.onCheck(rows.slice(a, b + 1).map((r) => r.id), on)
+      onCheck(rows.slice(a, b + 1).map((r) => r.id), on)
       lastChecked.current = pos.row
       return
     }
@@ -396,7 +395,7 @@ export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode 
     const target = e.currentTarget as HTMLElement
     target.setPointerCapture(e.pointerId)
     const onMove = (ev: PointerEvent): void =>
-      props.onResizeColumn?.(column.key, Math.max(36, column.width + ev.clientX - startX))
+      onResizeColumn?.(column.key, Math.max(36, column.width + ev.clientX - startX))
     target.addEventListener('pointermove', onMove)
     target.addEventListener('pointerup', () => target.removeEventListener('pointermove', onMove), { once: true })
   }
@@ -446,13 +445,17 @@ export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode 
 
   return (
     <div
-      ref={scroller} className="g-root" role="grid" aria-label={props.label} aria-multiselectable
+      ref={scroller} className="g-root" role="grid" aria-label={label} aria-multiselectable
       aria-rowcount={rows.length + 1} aria-colcount={columns.length + 1}
       style={{ '--g-row': `${rowHeight}px` } as React.CSSProperties}
       onScroll={syncViewport} onPointerDown={onPointerDown} onPointerMove={onPointerMove}
       onPointerUp={() => (dragging.current = null)} onPointerCancel={() => (dragging.current = null)}
       onDoubleClick={(e) => {
-        if ((e.target as Element).closest('.g-cell')) beginEdit('modify')
+        // ポインタを捕捉しているため e.target はセルにならない。座標で判定する
+        const box = e.currentTarget.getBoundingClientRect()
+        const x = e.clientX - box.left
+        const y = e.clientY - box.top
+        if (e.target !== input.current && x >= GUTTER && x < e.currentTarget.clientWidth && y >= headerHeight && y < e.currentTarget.clientHeight) beginEdit('modify')
       }}
     >
       <div className="g-canvas" style={{ width: GUTTER + offsets.at(-1)!, height: headerHeight + rows.length * rowHeight }}>
@@ -473,7 +476,7 @@ export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode 
           {body}
           <textarea
             ref={input} rows={1} spellCheck={false} autoComplete="off"
-            aria-label={activeColumn ? `${active.row + 1}行 ${activeColumn.title}` : props.label}
+            aria-label={activeColumn ? `${active.row + 1}行 ${activeColumn.title}` : label}
             className={editing ? 'g-input g-editing' : 'g-input'}
             style={{
               transform: `translate(${inputLeft}px, ${active.row * rowHeight}px)`,
@@ -490,7 +493,7 @@ export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode 
               e.preventDefault()
               const text = e.clipboardData.getData('text/plain')
               if (text === '') return
-              const area = props.onPaste(parseTsv(text), rect)
+              const area = onPaste(parseTsv(text), rect)
               if (area) {
                 select({ anchor: { row: area.top, col: area.left }, focus: { row: area.bottom, col: area.right } }, false)
               }

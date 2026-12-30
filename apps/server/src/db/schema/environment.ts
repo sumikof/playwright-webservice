@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm'
 import { boolean, check, date, foreignKey, index, integer, pgEnum, pgTable, primaryKey, text, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
-import { at, createdAt, emptyTexts, id, json, version } from './common.js'
+import { at, emptyTexts, id, json, version } from './common.js'
 import { appUser, project } from './identity.js'
 
 /** 値は暗号文だけを保存する(AES-256-GCM)。鍵はDBの外に置き、key_id で世代を識別する */
