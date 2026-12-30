@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createDb, type Db, migrationsFolder } from '../src/db/client.js'
 import * as s from '../src/db/schema/index.js'
 
-const adminUrl = process.env.DATABASE_URL ?? 'postgres://tms:tms@localhost:5432/tms'
+const adminUrl = process.env.DATABASE_URL ?? 'postgres://pws:pws@localhost:5432/pws_dev'
 const name = `pws_test_${randomUUID().slice(0, 8)}`
 const url = Object.assign(new URL(adminUrl), { pathname: `/${name}` }).href
 let db: Db

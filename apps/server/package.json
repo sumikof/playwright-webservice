@@ -4,13 +4,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx watch --conditions=development src/web.ts",
-    "dev:worker": "tsx watch --conditions=development src/worker.ts",
+    "dev": "tsx watch --env-file-if-exists=../../.env --conditions=development src/web.ts",
+    "dev:worker": "tsx watch --env-file-if-exists=../../.env --conditions=development src/worker.ts",
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "db:generate": "npm run build && drizzle-kit generate",
-    "db:migrate": "tsx --conditions=development src/migrate.ts",
-    "openapi": "tsx --conditions=development src/openapi.ts"
+    "db:migrate": "tsx --env-file-if-exists=../../.env --conditions=development src/migrate.ts",
+    "db:doc": "tsx --env-file-if-exists=../../.env --conditions=development scripts/db-doc.ts"
   },
   "dependencies": {
     "@hono/node-server": "2.2.0",

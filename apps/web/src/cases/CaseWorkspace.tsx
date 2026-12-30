@@ -15,7 +15,7 @@ const COLUMN = new Map(CASE_COLUMNS.map((c) => [c.key, c]))
 const TITLES = new Map([['latest', '最新結果'], ['first', '初回'], ...CASE_COLUMNS.map((c) => [c.key, c.title] as const)])
 const DEFAULT_SETTINGS: ColumnSetting[] = [
   { key: 'code', width: 84, frozen: true },
-  { key: 'latest', width: 96, frozen: true },
+  { key: 'latest', width: 106, frozen: true },
   { key: 'first', width: 74 },
   ...CASE_COLUMNS.filter((c) => c.key !== 'code').map((c) => ({ key: c.key, width: c.width })),
 ]
