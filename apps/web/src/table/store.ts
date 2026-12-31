@@ -179,7 +179,9 @@ export class TableStore<S = object> {
   savedCells = (id: string): Cells | undefined => this.saved.get(id)?.cells
 
   private build(id: string, cells: Cells): TableRow<S> {
-    return { id, cells, state: this.states.get(id) ?? this.initialState, saved: this.saved.get(id)?.cells ?? null }
+    const saved = this.saved.get(id)?.cells ?? null
+    // 値が同じなら同じ物を指し、編集の有無を参照の比較だけで判断できるようにする
+    return { id, cells, state: this.states.get(id) ?? this.initialState, saved: saved && saved !== cells && sameCells(saved, cells) ? cells : saved }
   }
 
   private run(batch: Batch): void {

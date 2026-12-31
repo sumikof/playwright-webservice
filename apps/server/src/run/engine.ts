@@ -1,0 +1,251 @@
+import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm'
+import type { Db } from '../db/client.js'
+import { appUser, stepExecution, stepSubmission, systemEndpoint } from '../db/schema/index.js'
+import { EngineError, type EngineRun, type PlaywrightApiClient, type QueryResult, type RunLookup, type SubmitResult } from '../engine/client.js'
+import type { Settings, Tx } from '../service/context.js'
+import { AppError } from '../service/errors.js'
+import { endpointClient } from '../service/environments.js'
+import { checkSetup, loadTargets } from '../service/preflight.js'
+import { MASK } from '../verify/evaluate.js'
+import { buildInput } from '../verify/input.js'
+import { Attempt, seconds, type StepRow, wake } from './attempt.js'
+
+/** 単位は秒。根拠は docs/design/execution.md 5章 */
+export const TIMING = {
+  /** 送信の応答待ち(10秒)より長くする */
+  submitDeadline: 30,
+  /** 照会の応答待ち(60秒)より長くする */
+  queryDeadline: 90,
+  pollMin: 1, pollMax: 10,
+  externalLimit: 1800,
+  readRetries: 2, readRetryDelay: 5,
+  backoffMin: 10, backoffMax: 300,
+  /** 予定時刻をこれだけ過ぎた工程は、ジョブが失われたとみなす */
+  sweepGrace: 3,
+}
+export interface EngineDeps { db: Db; settings: Settings; timing?: Partial<typeof TIMING> }
+
+type Submission = typeof stepSubmission.$inferSelect
+interface Send { kind: 'submit' | 'query'; runId?: never; client: PlaywrightApiClient; externalId: string; requestId: string; input: unknown }
+interface Poll { kind: 'poll'; client: PlaywrightApiClient; externalId: string; requestId: string; runId: string }
+
+export class Engine {
+  private readonly timing: typeof TIMING
+  constructor(private readonly deps: EngineDeps) {
+    this.timing = { ...TIMING, ...deps.timing }
+  }
+
+  /** 工程を1歩進める。重複して呼ばれても、状態を確かめてから動くため二度目は何もしない */
+  async handle(stepId: string): Promise<void> {
+    const work = await this.locked(stepId, (tx, a, step) => this.next(tx, a, step))
+    if (!work) return
+    // 通信の間は、DBの接続もロックも持たない
+    if (work.kind === 'poll') {
+      const found = await work.client.getRun(work.externalId, work.runId).catch((err: unknown) => {
+        if (err instanceof EngineError) return err
+        throw err
+      })
+      await this.locked(stepId, (tx, a, step) => this.settlePoll(tx, a, step, work, found))
+    } else if (work.kind === 'submit') {
+      const result = await work.client.submit(work.externalId, work.input, work.requestId)
+      await this.locked(stepId, (tx, a, step) => this.settleSubmit(tx, a, step, work.requestId, result))
+    } else {
+      const result = await work.client.runQuery(work.externalId, work.input)
+      await this.locked(stepId, (tx, a, step) => this.settleQuery(tx, a, step, work.requestId, result))
+    }
+  }
+
+  private locked<T>(stepId: string, work: (tx: Tx, a: Attempt, step: StepRow) => Promise<T>): Promise<T | undefined> {
+    return this.deps.db.transaction(async (tx) => {
+      const [found] = await tx.select({ attemptId: stepExecution.attemptId }).from(stepExecution).where(eq(stepExecution.id, stepId))
+      const a = found && (await Attempt.lock(tx, this.deps.settings, found.attemptId))
+      return a && work(tx, a, a.steps.find((s) => s.id === stepId)!)
+    })
+  }
+
+  private async next(tx: Tx, a: Attempt, step: StepRow): Promise<Send | Poll | undefined> {
+    if (step.kind !== 'operation' || !step.endpointId) return undefined
+    if (step.status === 'READY') return this.claim(tx, a, step, step.endpointId)
+    const sub = await lastSubmission(tx, step.id)
+    if (step.status === 'SUBMITTING' && sub && sub.deadlineAt < new Date()) {
+      // 送信したWorkerが、応答を記録する前に止まった
+      await settle(tx, sub.requestId, { outcome: 'unknown' })
+      await this.lost(tx, a, step, { type: 'responseLost' }, '送信中に処理が中断し、実行されたか分かりません')
+    }
+    if (step.status === 'RUNNING' && sub?.externalRunId) {
+      const [endpoint] = await tx.select().from(systemEndpoint).where(eq(systemEndpoint.id, step.endpointId))
+      const target = await this.target(tx, a, step)
+      if (!target) return undefined
+      // 送った先と同じ接続先へ照会する。途中で接続先の設定が変わっても、別の環境の結果と取り違えない
+      return { kind: 'poll', client: await endpointClient({ db: tx, settings: this.deps.settings }, { ...endpoint!, apiBaseUrl: sub.apiBaseUrl }), externalId: target.externalId, requestId: sub.requestId, runId: sub.externalRunId }
+    }
+    return undefined
+  }
+
+  private async target(tx: Tx, a: Attempt, step: StepRow) {
+    const def = a.definition(step)
+    return def.kind === 'operation' ? (await loadTargets(tx, a.row.projectId, a.environmentId, { columns: [], steps: [def] })).get(def.operationId) : undefined
+  }
+
+  /** 接続先の枠を取り、要求IDを記録してから送る内容を返す */
+  private async claim(tx: Tx, a: Attempt, step: StepRow, endpointId: string): Promise<Send | undefined> {
+    if (a.row.intent !== 'RUN' || (step.nextCheckAt && step.nextCheckAt > seconds(0.5))) return undefined
+    const [endpoint] = await tx.select().from(systemEndpoint).where(eq(systemEndpoint.id, endpointId)).for('update')
+    const busy = await tx.$count(stepExecution, and(eq(stepExecution.endpointId, endpointId), inArray(stepExecution.status, ['SUBMITTING', 'RUNNING'])))
+    if (busy >= endpoint!.maxConcurrency) {
+      // 空いたときに wake が起こす。間隔待ちのままにすると、ほかの工程まで止めてしまう
+      if (step.nextCheckAt) await tx.update(stepExecution).set({ nextCheckAt: null }).where(eq(stepExecution.id, step.id))
+      return undefined
+    }
+    const reject = async (message: string): Promise<undefined> => {
+      await a.fail(step, message)
+      await a.commit()
+    }
+    const def = a.definition(step)
+    if (def.kind !== 'operation') return undefined
+    const [requester] = await tx.select({ disabledAt: appUser.disabledAt }).from(appUser).where(eq(appUser.id, a.row.requestedBy))
+    if (requester?.disabledAt) return reject('実行した利用者が無効になったため、送信しませんでした')
+    const targets = await loadTargets(tx, a.row.projectId, a.environmentId, { columns: [], steps: [def] })
+    const problem = checkSetup({ columns: [], steps: [def] }, targets).find((f) => f.level === 'error')
+    if (problem) return reject(problem.message)
+    const target = targets.get(def.operationId)!
+
+    let input: ReturnType<typeof buildInput>
+    let client: PlaywrightApiClient
+    try {
+      input = buildInput(def.inputs, target.contract!.inputSchema, await a.resolver())
+      client = await endpointClient({ db: tx, settings: this.deps.settings }, endpoint!)
+    } catch (err) {
+      // 秘密値を復号できない、接続先が許可されていないなど、設定を直さないと進めない
+      if (!(err instanceof AppError)) throw err
+      await a.change(step, { type: 'failedLocally' }, { error: { message: err.code === 'NOT_FOUND' ? '手順が使う秘密値が削除されています' : err.message }, verdict: 'ERROR' })
+      await a.commit()
+      return undefined
+    }
+    const errors = input.issues.filter((i) => i.level === 'error')
+    if (errors.length > 0) return reject(errors.map((i) => `入力 ${i.field}: ${i.message}`).join('。'))
+    if (input.sensitive.length > 0 && !endpoint!.allowSensitive) return reject(`機密の値（${input.sensitive.join('、')}）を送る許可が、接続先にありません`)
+
+    const isQuery = target.kind === 'query'
+    const deadlineAt = seconds(isQuery ? this.timing.queryDeadline : this.timing.submitDeadline)
+    const sent = await tx.$count(stepSubmission, eq(stepSubmission.stepExecutionId, step.id))
+    const [sub] = await tx.insert(stepSubmission).values({ stepExecutionId: step.id, submissionNo: sent + 1, contractId: target.contract!.id, apiBaseUrl: endpoint!.apiBaseUrl, deadlineAt }).returning()
+    await a.change(step, { type: 'submit' }, { input: await a.mask(hide(input.input, input.sensitive)), nextCheckAt: deadlineAt })
+    await a.commit()
+    return { kind: isQuery ? 'query' : 'submit', client, externalId: target.externalId, requestId: sub!.requestId, input: input.input }
+  }
+
+  /** 結果が分からなくなった。更新系は再送せずに止め、読取系だけ回数を限ってやり直す */
+  private async lost(tx: Tx, a: Attempt, step: StepRow, event: { type: 'responseLost' | 'externalUnknown' }, reason: string): Promise<void> {
+    const sent = await tx.$count(stepSubmission, eq(stepSubmission.stepExecutionId, step.id))
+    if (step.sideEffect === 'read' && sent > this.timing.readRetries) {
+      await a.change(step, { type: 'externalFailed' }, { error: { message: `${await a.mask(reason)}（${sent}回試しました）` }, verdict: 'ERROR' })
+    } else {
+      await a.change(step, event, { reason: await a.mask(reason), nextCheckAt: step.sideEffect === 'read' ? seconds(this.timing.readRetryDelay) : null })
+      if (step.sideEffect === 'read') await this.deps.settings.enqueue(tx, [step.id], this.timing.readRetryDelay)
+    }
+    await a.commit()
+  }
+
+  /** 送信の応答を反映する。待つ間に別の処理が進めていれば捨てる */
+  private async settleSubmit(tx: Tx, a: Attempt, step: StepRow, requestId: string, r: SubmitResult): Promise<void> {
+    const sub = await lastSubmission(tx, step.id)
+    if (sub?.requestId !== requestId) return
+    // 期限の後に受付の応答が届いた。実行IDが分かったので、結果不明を解消できる
+    const late = step.status === 'RECONCILE' && r.outcome === 'accepted'
+    if (step.status !== 'SUBMITTING' && !late) return
+    if (r.outcome === 'accepted') {
+      await settle(tx, requestId, { outcome: 'accepted', externalRunId: r.runId })
+      await a.change(step, { type: 'accepted' }, { nextCheckAt: seconds(this.timing.pollMin) })
+      await this.deps.settings.enqueue(tx, [step.id], this.timing.pollMin)
+      return a.commit()
+    }
+    await settle(tx, requestId, { outcome: { notAccepted: 'not_accepted', rejected: 'rejected', unknown: 'unknown' }[r.outcome] as Submission['outcome'] })
+    if (r.outcome === 'unknown') return this.lost(tx, a, step, { type: 'responseLost' }, r.message)
+    if (r.outcome === 'rejected') {
+      await a.change(step, { type: 'rejected' }, { error: { message: r.message }, verdict: 'ERROR' })
+      return a.commit()
+    }
+    const recent = await tx.select({ outcome: stepSubmission.outcome }).from(stepSubmission).where(eq(stepSubmission.stepExecutionId, step.id)).orderBy(desc(stepSubmission.submissionNo)).limit(10)
+    const failures = recent.findIndex((s) => s.outcome !== 'not_accepted')
+    const delay = Math.min(this.timing.backoffMax, this.timing.backoffMin * 2 ** ((failures < 0 ? recent.length : failures) - 1))
+    await a.change(step, { type: 'notAccepted' }, { reason: `${r.message}。間隔を空けて送り直します`, nextCheckAt: seconds(delay) })
+    await this.deps.settings.enqueue(tx, [step.id], delay)
+    await a.commit()
+  }
+
+  private async settleQuery(tx: Tx, a: Attempt, step: StepRow, requestId: string, r: QueryResult): Promise<void> {
+    const sub = await lastSubmission(tx, step.id)
+    if (sub?.requestId !== requestId || step.status !== 'SUBMITTING') return
+    await settle(tx, requestId, { outcome: r.outcome === 'ok' ? 'accepted' : r.outcome === 'rejected' ? 'rejected' : 'unknown' })
+    if (r.outcome === 'unavailable') return this.lost(tx, a, step, { type: 'responseLost' }, r.message)
+    if (r.outcome === 'ok') await a.complete(step, { type: 'externalSucceeded' }, { rows: r.rows, rowCount: r.rowCount })
+    else await a.change(step, { type: r.outcome === 'rejected' ? 'rejected' : 'externalFailed' }, { error: { message: await a.mask(r.message) }, verdict: 'ERROR' })
+    await a.commit()
+  }
+
+  private async settlePoll(tx: Tx, a: Attempt, step: StepRow, work: Poll, found: RunLookup | EngineError): Promise<void> {
+    const sub = await lastSubmission(tx, step.id)
+    if (sub?.requestId !== work.requestId || step.status !== 'RUNNING') return
+    const elapsed = (Date.now() - sub.submittedAt.getTime()) / 1000
+    const active = found instanceof EngineError || (found.found && (found.run.status === 'queued' || found.run.status === 'running'))
+    if (active && elapsed < this.timing.externalLimit) {
+      // 照会できないだけでは、結果不明とはしない
+      const delay = Math.min(this.timing.pollMax, Math.max(this.timing.pollMin, elapsed / 5))
+      const reason = found instanceof EngineError ? `状態を確認できません。照会を続けています（${found.message}）` : null
+      await tx.update(stepExecution).set({ nextCheckAt: seconds(delay), reason }).where(eq(stepExecution.id, step.id))
+      return this.deps.settings.enqueue(tx, [step.id], delay)
+    }
+    if (active) return this.lost(tx, a, step, { type: 'externalUnknown' }, `${Math.round(this.timing.externalLimit / 60)}分を過ぎても終わらないため、結果を確認できません`)
+    if (!found.found) return this.lost(tx, a, step, { type: 'externalUnknown' }, '接続先に実行の記録がありません。実行されたかどうかは分かりません')
+    const { run } = found
+    await settle(tx, work.requestId, { externalSteps: await a.mask(run.steps) })
+    if (run.status === 'interrupted') return this.lost(tx, a, step, { type: 'externalUnknown' }, '接続先が再起動し、実行が中断しました')
+    if (run.status === 'passed') await a.complete(step, { type: 'externalSucceeded' }, run.data ?? {})
+    else await a.change(step, { type: 'externalFailed' }, { error: await a.mask(failure(run)), verdict: 'ERROR' })
+    await a.commit()
+  }
+
+  /** 予定を過ぎた工程と、起こされていない待ち工程を拾い直す。ジョブやWorkerが失われても、正本から回復する */
+  async sweep(): Promise<number> {
+    const { db, settings } = this.deps
+    const due = await db.transaction(async (tx) => {
+      const rows = await tx.select({ id: stepExecution.id }).from(stepExecution).where(lt(stepExecution.nextCheckAt, seconds(-this.timing.sweepGrace))).orderBy(stepExecution.nextCheckAt).limit(500).for('update', { skipLocked: true })
+      if (rows.length === 0) return 0
+      await tx.update(stepExecution).set({ nextCheckAt: seconds(this.timing.submitDeadline) }).where(inArray(stepExecution.id, rows.map((r) => r.id)))
+      await settings.enqueue(tx, rows.map((r) => r.id))
+      return rows.length
+    })
+    const waiting = await db.selectDistinct({ id: stepExecution.endpointId }).from(stepExecution).where(and(eq(stepExecution.status, 'READY'), sql`${stepExecution.endpointId} is not null`))
+    for (const { id } of waiting) await db.transaction((tx) => wake(tx, settings, id!))
+    return due
+  }
+
+  /** 想定外の例外。工程を放置せず、理由を示して少し後にやり直す */
+  async postpone(stepId: string): Promise<void> {
+    await this.deps.db.update(stepExecution)
+      .set({ reason: '処理中に内部エラーが起きました。自動でやり直します', nextCheckAt: seconds(30) })
+      .where(and(eq(stepExecution.id, stepId), inArray(stepExecution.status, ['READY', 'RUNNING'])))
+  }
+}
+
+const lastSubmission = async (tx: Tx, stepId: string): Promise<Submission | undefined> =>
+  (await tx.select().from(stepSubmission).where(eq(stepSubmission.stepExecutionId, stepId)).orderBy(desc(stepSubmission.submissionNo)).limit(1))[0]
+const settle = async (tx: Tx, requestId: string, patch: Partial<Submission>): Promise<void> =>
+  void (await tx.update(stepSubmission).set({ settledAt: new Date(), ...patch }).where(eq(stepSubmission.requestId, requestId)))
+
+/** 機密の項目は、短い値も含めて項目ごと伏せる */
+function hide(input: Record<string, unknown>, paths: readonly string[], prefix = ''): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(input).map(([k, v]) => {
+    const path = prefix + k
+    if (paths.includes(path)) return [k, MASK]
+    return [k, typeof v === 'object' && v !== null && !Array.isArray(v) ? hide(v as Record<string, unknown>, paths, `${path}.`) : v]
+  }))
+}
+
+// eslint-disable-next-line no-control-regex
+const plainText = (s: string): string => s.replaceAll(/\u001b\[[0-9;]*m/g, '')
+function failure(run: EngineRun): { message: string; at?: string } {
+  const at = run.steps.find((s) => s.status === 'failed')?.name
+  return { message: plainText(run.error?.message ?? '接続先の処理が失敗しました'), ...(at && { at }) }
+}

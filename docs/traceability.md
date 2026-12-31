@@ -16,7 +16,7 @@
 |---|---|---|---|---|
 | F01 仕様と操作の組合せ | 設計・基盤（DB） | [execution](design/execution.md) 9章、[連携](design/playwright-api-integration.md) | `test_step` `step_dependency` `operation` | 1、2 |
 | F02 テストデータ | 試作・基盤 | [value-rules](design/value-rules.md) 1〜3章、ADR-0006 | `cell-value.test.ts`、`cases.spec.ts` | 1 |
-| F03 実行制御 | 試作・実証・基盤 | [execution](design/execution.md) | `execution-state.test.ts`、`spikes/durable` | 1、2 |
+| F03 実行制御 | 結合テストの選択・一括・失敗のみ再実行・取消・結果確認を実装。計画・中断・複数日は未着手 | [execution](design/execution.md) | `execution-state.test.ts` `run.db.test.ts` `worker.db.test.ts` `run.spec.ts` | 1、2 |
 | F04 検証 | 設計 | [value-rules](design/value-rules.md) 4〜6章 | 判定の集約だけ実装 | 1、3 |
 | F05 資産と版 | 設計・基盤（DB） | [database](design/database.md) 2章 | 確定版の変更拒否を試験。旧版の復元・利用箇所は [api](design/api.md) に設計 | 1、2、3 |
 | F06 設計・網羅性 | 設計・基盤（DB） | [database-tables](design/database-tables.md) | `case_generation` `coverage_link` | 3 |
@@ -34,7 +34,7 @@
 | A01 専用クライアント | 設計・実証 | [連携設計](design/playwright-api-integration.md)、`spikes/durable` |
 | A02 React/Hono/TS | 基盤 | `apps/`、CI |
 | A03 PostgreSQL＋PVC | 基盤（DB）／PVC は設計 | マイグレーション、`schema.db.test.ts` |
-| A04 キュー＋永続実行 | 実証・基盤（状態機械） | ADR-0002、`spikes/durable` |
+| A04 キュー＋永続実行 | 実装（結合テスト）。待機は Phase 2 | ADR-0002、`worker.db.test.ts`、`verify-real-engine.ts` |
 | A05 共通サービス | 設計 | [api](design/api.md)、[mcp](design/mcp.md) |
 | A06 認証 | 実証 | ADR-0004、`spikes/auth` |
 | A07 分離配備・閉域 | 基盤（起動の分離）／配備は未着手 | `web.ts` `worker.ts`、外部通信なしの E2E |
@@ -52,7 +52,7 @@
 | AT-04 | 確定版を変更できないこと（DB） | 計画との連動 | 2、3 |
 | AT-05 | 画面の表現（模擬） | すべて | 2 |
 | AT-06 | 実証コードで、停止中の通知と変数の保持 | 製品コード | 2 |
-| AT-07 | 実証コードで、再送しないこと | 製品コード、自動照合（既存API改修） | 1、2 |
+| AT-07 | 製品コードと画面で、再送せず確認を求め、値を補って続けること | 自動照合（既存API改修）、複数日のシナリオ | 1、2 |
 | AT-08 | 手動判定の追記（DB） | 画面と集計 | 3 |
 | AT-09 | – | すべて | 3 |
 | AT-10 | – | すべて | 3 |

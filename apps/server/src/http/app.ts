@@ -6,12 +6,14 @@ import { HTTPException } from 'hono/http-exception'
 import { requestId } from 'hono/request-id'
 import { secureHeaders } from 'hono/secure-headers'
 import type { Db } from '../db/client.js'
+import type { Events } from '../run/events.js'
 import type { Logger } from '../logger.js'
 import type { Settings } from '../service/context.js'
 import { AppError } from '../service/errors.js'
 import { type App, errorSchema, newRouter } from './kit.js'
 import { adminRoutes } from './routes/admin.js'
 import { assetRoutes } from './routes/assets.js'
+import { runRoutes } from './routes/runs.js'
 import { environmentRoutes } from './routes/environments.js'
 import { authenticate, authRoutes, loginRoute } from './routes/auth.js'
 
@@ -19,6 +21,7 @@ export interface AppDeps {
   logger: Logger
   db: Db
   settings: Settings
+  events: Events
   /** DB疎通とスキーマ版の確認。問題があれば例外 */
   checkReady: () => Promise<void>
   /** 画面のビルド結果。指定すると同じオリジンで配信する */
@@ -28,7 +31,7 @@ export interface AppDeps {
 const statusSchema = z.object({ status: z.literal('ok') }).openapi('Status')
 const MB = 1024 * 1024
 
-export function createApp({ logger, db, settings, checkReady, webRoot }: AppDeps): App {
+export function createApp({ logger, db, settings, events, checkReady, webRoot }: AppDeps): App {
   const app = newRouter()
 
   app.use(requestId())
@@ -82,6 +85,7 @@ export function createApp({ logger, db, settings, checkReady, webRoot }: AppDeps
   adminRoutes(app)
   environmentRoutes(app)
   assetRoutes(app)
+  runRoutes(app, events)
 
   app.all('/api/*', (c) => c.notFound())
   if (webRoot) app.use(serveStatic({ root: webRoot }))

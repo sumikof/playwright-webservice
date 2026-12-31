@@ -194,3 +194,7 @@ pre { margin: 0; padding: 8px 10px; }
 .picker ul { margin: 4px 0 0; padding: 0; list-style: none; } .picker li button { width: 100%; height: auto; display: grid; text-align: left; border: 0; background: none; padding: 4px 6px; }
 .picker [aria-selected='true'] { background: var(--sel) !important; } .picker em, .step-body em { color: var(--fail); font-style: normal; } .mapping .check { display: flex; } .mapping .primary { margin-top: 12px; }
 .step-body .list { width: auto; } .step-body .list th { white-space: nowrap; }
+.progress { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; } .progress progress { width: 90px; } .progress .count { display: inline-flex; gap: 2px; align-items: center; }
+.reasons { max-height: 180px; overflow: auto; margin: 4px 0; padding-left: 18px; }
+.result pre { margin: 2px 0; max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; } .result .val { white-space: pre-wrap; overflow-wrap: anywhere; } .result td { vertical-align: top; }
+.errbox > button { margin-left: 12px; } .errbox.review { border-color: var(--review, var(--accent)); } .errbox form { align-items: end; } .errbox p { margin: 4px 0; }

@@ -3,7 +3,8 @@
 - 対象: A04、F01、F03、F07 / 作成: Phase 0
 - 状態機械の実装: [execution-state.ts](../../packages/shared/src/execution-state.ts)（純粋関数・単体テスト済み）
 - 実証: [spikes/durable](../../spikes/durable)（実 playwright-api・実PostgreSQL・プロセス強制終了で9件確認）
-- **製品のWorkerは未実装**（Phase 1）。本書はその設計であり、実証コードは製品コードではない。
+- 製品の実装: [apps/server/src/run](../../apps/server/src/run)。結合テスト（並び順の工程、操作・検証・変数設定）が対象。**未実装**: 待機、分岐・並列、中断・再開、手動工程、計画（Phase 2）、証跡の取込（単位1-6）、照合の自動化（8章）
+- 製品での確認: `run.db.test.ts`（障害と権限）、`worker.db.test.ts`（Workerの強制終了）、[verify-real-engine.ts](../../apps/server/scripts/verify-real-engine.ts)（実物の playwright-api と製品のWorker）
 
 ## 1. 原則
 
@@ -39,6 +40,7 @@
 | READY | 送信開始 | SUBMITTING | 要求IDの記録と同一トランザクション |
 | READY | 待機開始 | WAITING | |
 | READY | 自システム内で完了 | COMPLETED | 変数設定・検証・分岐 |
+| READY | 送る前に失敗 | ERROR | 前工程の出力がない、機密の送信許可がない、値を解決できないなど。何も送っていない |
 | SUBMITTING | 受付（202） | RUNNING | runId を保存 |
 | SUBMITTING | 受付なし（503） | READY | 間隔を空けて再送。外部が受け付けていないことが明確な場合だけ |
 | SUBMITTING | 拒否（400・404） | ERROR | 再送しても成功しない |
@@ -120,19 +122,23 @@ sequenceDiagram
 
 ## 5. 時間の設定（初期値）
 
-実測に基づく調整対象。Phase 1 で環境変数にする。
+実測に基づく調整対象。環境変数は外部実行の上限 `EXTERNAL_RUN_LIMIT_MINUTES` と、Worker 1つが同時に処理する工程数 `WORKER_CONCURRENCY` だけとし、残りは `engine.ts` の `TIMING` に置く。
 
 | 項目 | 値 | 根拠 |
 |---|---|---|
 | 送信の応答待ち | 10秒 | 既存APIの受付は検証とディスク記録のみ |
-| 送信中の期限（掃引対象） | 30秒 | 応答待ちより必ず長くする |
+| 送信中の期限（掃引対象） | 30秒（クエリは90秒） | 応答待ち（10秒、クエリは60秒）より必ず長くする |
 | 照会間隔 | 1秒から始め最大10秒 | 1操作は数秒。長い操作で負荷を抑える |
-| 外部実行の上限 | 30分（操作ごとに変更可） | 既存APIは結果の書き込みに失敗すると `running` のまま残る。上限を過ぎたら「中断・記録なし」と同じ扱いにする |
+| 外部実行の上限 | 30分（全体で1つ。操作ごとの指定は未実装） | 既存APIは結果の書き込みに失敗すると `running` のまま残る。上限を過ぎたら「中断・記録なし」と同じ扱いにする |
 | 掃引の間隔 | 5秒 | `next_check_at` の部分索引で軽い |
 | pg-boss の生存確認 | 10秒ごと | 強制終了から30.0秒で再配信（実測、監視間隔は既定値）。通常は掃引が先に回復させる |
 | 待機条件の再評価 | 既定60秒、条件ごとに10秒以上で指定 | 業務DBへの負荷を抑える |
 
-**同時実行**: 起動前に接続先の行をロックし、`SUBMITTING`・`RUNNING` の工程数（`step_execution_in_flight` 索引）が `system_endpoint.max_concurrency` 未満のときだけ送る。実行単位の上限は `run_batch.max_concurrency`。既存APIの既定並列数は1なので、初期値も1とする。
+**同時実行**: 起動前に接続先の行をロックし、`SUBMITTING`・`RUNNING` の工程数（`step_execution_in_flight` 索引）が `system_endpoint.max_concurrency` 未満のときだけ送る。実行単位の上限（`run_batch.max_concurrency`）は未実装で、接続先の上限だけが働く。既存APIの既定並列数は1なので、初期値も1とする。
+
+**空きを待つ工程**: 上限に達して送れない工程は READY のまま待つ（`next_check_at` は空）。1件終わるたびに、先に始めた実行（`queue_no`）から順に空きの数だけ起こす。503 や接続不能で間隔を空けている間は、同じ接続先の他の工程も送らない。5秒ごとの掃引は、予定時刻を3秒以上過ぎた工程と、空きがあるのに待っている工程を起こす。ジョブがすべて失われても、これで進む。
+
+**期限の後に応答が届いた場合**: 結果確認の状態でも、受付の応答（runId）が届けば照会に戻す。人が先に確定していれば、応答は捨てる。
 
 ## 6. 待機
 
@@ -159,18 +165,20 @@ sequenceDiagram
 
 ## 7. 障害ごとの動作
 
+◎ = 製品コードで試験済み、○ = 実証コードだけで確認。w = 更新系の操作
+
 | 障害 | 検知 | 動作 | 実証 |
 |---|---|---|---|
-| 受付直後に応答消失 | 送信のタイムアウト・切断 | w: RECONCILE、再送しない | ○ 12秒後も送信1回 |
-| 送信中にWorker強制終了 | 送信中の期限切れ | w: RECONCILE | ○ 8.0秒で移行、送信1回（実証時の期限8秒） |
-| 外部実行中にWorker強制終了 | `next_check_at` | 別Workerが照会を再開 | ○ |
-| playwright-api 停止 | 照会の接続失敗 | 照会を続ける（結果不明とはしない） | ○ |
-| playwright-api 再起動 | `interrupted` | w: RECONCILE | ○ |
-| 外部実行が終わらない | 外部実行の上限 | w: RECONCILE | 未検証（Phase 1） |
-| 実行記録の消失 | 404 | w: RECONCILE。未実行と決めつけない | ○ |
+| 受付直後に応答消失 | 送信のタイムアウト・切断 | w: RECONCILE、再送しない | ◎ 実証では12秒後も送信1回 |
+| 送信中にWorker強制終了 | 送信中の期限切れ | w: RECONCILE | ◎ |
+| 外部実行中にWorker強制終了 | `next_check_at` | 別Workerが照会を再開 | ◎ 実物のAPIで12件。送信12回、実行12回 |
+| playwright-api 停止 | 照会の接続失敗 | 照会を続ける（結果不明とはしない） | ◎ |
+| playwright-api 再起動 | `interrupted` | w: RECONCILE | ◎ 実物のAPIを強制終了 |
+| 外部実行が終わらない | 外部実行の上限 | w: RECONCILE | ◎ |
+| 実行記録の消失 | 404 | w: RECONCILE。未実行と決めつけない | ◎ |
 | 待機中のWorker停止 | `next_check_at` | 再起動後に評価を再開。変数を維持 | ○ |
-| キューの全ジョブ消失 | 掃引 | 正本から再登録 | ○ |
-| ジョブの重複配信 | 行ロック後の状態確認 | 二度目は何もしない | 構造上の対策。並行テストはPhase 1 |
+| キューの全ジョブ消失 | 掃引 | 正本から再登録 | ◎ |
+| ジョブの重複配信 | 行ロック後の状態確認 | 二度目は何もしない | ◎ |
 | DBの停止・切替 | 接続エラー | Workerは再接続。未コミットの結果は照会し直す | 未検証（Phase 5） |
 | バックアップからの復元 | 運用手順 | SUBMITTING・RUNNING の更新系をすべて RECONCILE にしてから起動 | 未検証（Phase 4） |
 
@@ -180,7 +188,7 @@ sequenceDiagram
 2. 工程に照合用クエリが設定されていれば、業務キー（受注番号など）で検索し、結果を画面に示す。
 3. 最終的な確定は人が行い、根拠と確認者を `step_submission.reconciliation` に残す。「登録済み」とする場合、後工程が使う出力値の入力を必須とする。
 
-既存APIが未対応の間、2と3だけで動作する。
+**現在の実装は3だけ**。1は既存APIの改修（[Issue 9](https://github.com/sumikof/playwright-api/issues/9)）が必要で、2は Phase 2 で扱う。画面には送った入力値を示し、人が業務システムで確かめる。
 
 ## 9. 工程の設定（`test_step.config`）
 

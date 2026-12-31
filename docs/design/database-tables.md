@@ -245,8 +245,8 @@ erDiagram
 | id | uuid | ○ | PK |
 | operation_id | uuid | ○ | → operation |
 | content_hash | text | ○ |  |
-| input_schema | jsonb | ○ |  |
-| output_schema | jsonb | ○ |  |
+| input_schema | json | ○ |  |
+| output_schema | json | ○ |  |
 | first_seen_at | timestamp with time zone | ○ |  |
 
 一意: `operation_id, content_hash`、`operation_id, id`
@@ -677,7 +677,7 @@ erDiagram
   operation_contract |o--o{ step_submission : contract_id
   plan_item |o--o{ execution : plan_item_id
   project ||--o{ run_batch : project_id
-  run_batch ||--o{ execution : batch_id
+  run_batch ||--o{ execution_attempt : batch_id
   step_execution |o--o{ manual_review : attempt_id_step_execution_id
   step_execution ||--o{ artifact : step_execution_id
   step_execution ||--o{ assertion_result : step_execution_id
@@ -739,7 +739,6 @@ erDiagram
 |---|---|---|---|
 | id | uuid | ○ | PK |
 | project_id | uuid | ○ |  |
-| batch_id | uuid | ○ | → run_batch |
 | plan_item_id | uuid |  | → plan_item |
 | case_id | uuid | ○ | → test_case |
 | environment_id | uuid | ○ | → environment |
@@ -758,6 +757,8 @@ erDiagram
 | id | uuid | ○ | PK |
 | project_id | uuid | ○ |  |
 | execution_id | uuid | ○ | → execution |
+| batch_id | uuid | ○ | → run_batch |
+| queue_no | bigint | ○ |  |
 | attempt_no | integer | ○ |  |
 | requested_by | uuid | ○ | → app_user |
 | spec_revision_id | uuid | ○ | → asset_revision |
@@ -883,10 +884,12 @@ erDiagram
 | api_base_url | text | ○ |  |
 | api_build | text |  |  |
 | external_run_id | text |  |  |
+| external_steps | jsonb |  |  |
 | outcome | submission_outcome（pending / accepted / not_accepted / rejected / unknown / reconciled_done / reconciled_not_executed） | ○ |  |
 | reconciliation | jsonb |  |  |
 | reconciled_by | uuid |  | → app_user |
 | submitted_at | timestamp with time zone | ○ |  |
+| deadline_at | timestamp with time zone | ○ |  |
 | settled_at | timestamp with time zone |  |  |
 
 一意: `step_execution_id, submission_no`

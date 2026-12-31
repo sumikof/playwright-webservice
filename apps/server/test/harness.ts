@@ -6,6 +6,7 @@ import { createDb, type Db, migrationsFolder } from '../src/db/client.js'
 import * as s from '../src/db/schema/index.js'
 import { createApp } from '../src/http/app.js'
 import { createLogger } from '../src/logger.js'
+import type { Events } from '../src/run/events.js'
 import type { Settings } from '../src/service/context.js'
 import { SecretBox } from '../src/service/secret-box.js'
 import { hashPassword } from '../src/service/password.js'
@@ -84,10 +85,15 @@ export class Client {
   delete = (path: string): Promise<TestResponse> => this.raw('DELETE', path)
 }
 
-export const settings: Settings = { secrets: SecretBox.parse(`k1:${Buffer.alloc(32, 7).toString('base64')}`), allowedHosts: ['127.0.0.1', 'localhost'] }
+/** 登録されたジョブ。試験が順に処理する */
+export const jobs: { id: string; at: number }[] = []
+export const settings: Settings = {
+  enqueue: async (_tx, ids, after = 0) => void jobs.push(...ids.map((id) => ({ id, at: Date.now() + after * 1000 }))),
+  secrets: SecretBox.parse(`k1:${Buffer.alloc(32, 7).toString('base64')}`), allowedHosts: ['127.0.0.1', 'localhost'] }
 
-export function createHarness({ db }: TestDb) {
-  const app = createApp({ logger: createLogger('silent', 'test'), db, settings, checkReady: async () => {} })
+export const noEvents = { subscribe: () => () => {}, close: async () => {} }
+export function createHarness({ db }: TestDb, events: Events = noEvents) {
+  const app = createApp({ logger: createLogger('silent', 'test'), db, settings, events, checkReady: async () => {} })
   const user = async (opts: { systemAdmin?: boolean; login?: boolean } = {}): Promise<Client> => {
     const loginName = `u${randomUUID().slice(0, 8)}`
     const [u] = await db.insert(s.appUser).values({ displayName: `利用者 ${loginName}`, isSystemAdmin: opts.systemAdmin ?? false }).returning()

@@ -1,0 +1,463 @@
+import { randomUUID } from 'node:crypto'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { Engine } from '../src/run/engine.js'
+import { addOrderOperations, type FakeEngine, startFakeEngine } from './fake-engine.js'
+import { createHarness, createTestDb, type Harness, jobs, settings, type TestDb } from './harness.js'
+
+let t: TestDb
+let h: Harness
+let api: FakeEngine
+let engine: Engine
+const FAST = { pollMin: 0.01, pollMax: 0.02, readRetryDelay: 0.01, backoffMin: 0.01, backoffMax: 0.02 }
+beforeAll(async () => {
+  t = await createTestDb()
+  h = createHarness(t)
+})
+afterAll(() => t.drop())
+beforeEach(async () => {
+  api = await startFakeEngine()
+  addOrderOperations(api)
+  engine = new Engine({ db: t.db, settings, timing: FAST })
+  jobs.length = 0
+  return () => api.close()
+})
+
+/** 登録されたジョブを、なくなるか max 件に達するまで処理する */
+const drain = async (max = 500, using = engine): Promise<void> => {
+  for (let n = 0; jobs.length > 0 && n < max; n++) {
+    jobs.sort((a, b) => a.at - b.at)
+    const job = jobs.shift()!
+    await new Promise((ok) => setTimeout(ok, Math.max(0, job.at - Date.now())))
+    await using.handle(job.id)
+  }
+}
+const sql = async (text: string, values: unknown[] = []): Promise<any[]> => (await t.pool.query(text, values)).rows // eslint-disable-line @typescript-eslint/no-explicit-any
+const submits = () => api.received.filter((r) => r.method === 'POST' && r.path.endsWith('/runs'))
+
+const text = (v: string) => ({ k: 'text', v })
+const ref = (path: string) => ({ from: 'ref', path })
+const eq = (name: string, actual: string, expected: object) => ({ name, enabled: true, rule: { op: 'eq', actual: ref(actual), expected } })
+const column = (key: string, o = {}) => ({ key, title: key, role: 'input', type: 'text', required: false, sensitive: false, ...o })
+const columns = [column('customer'), column('qty', { type: 'number' }), column('password', { sensitive: true }), column('message', { role: 'expected' })]
+
+const setup = async (o: { maxConcurrency?: number; allowSensitive?: boolean; steps?: (op: (id: string) => string) => object[] } = {}) => {
+  const p = await h.project()
+  const systemId = (await p.admin.post(`${p.base}/systems`, { code: 'sales', name: '販売管理' })).body.id as string
+  const envId = (await p.admin.post(`${p.base}/environments`, { name: 'ST' })).body.id as string
+  const endpoint = `${p.base}/environments/${envId}/endpoints/${systemId}`
+  await p.admin.put(endpoint, { apiBaseUrl: api.url, maxConcurrency: o.maxConcurrency ?? 2, allowSensitive: o.allowSensitive ?? false, enabled: true }, 0)
+  await p.designer.post(`${endpoint}/sync`)
+  const ops = (await p.viewer.get(`${p.base}/operations`)).body.items as { id: string; externalId: string }[]
+  const op = (id: string): string => ops.find((x) => x.externalId === id)!.id
+  const specId = (await p.designer.post(`${p.base}/specs`, { kind: 'integration', folderId: null, code: 'IT', name: '受注' })).body.id as string
+  const base = `${p.base}/specs/${specId}`
+  const steps = o.steps?.(op) ?? [
+    { key: 'order', name: '受注登録', kind: 'operation', operationId: op('order-create'), inputs: { customer: ref('input.customer'), qty: ref('input.qty') }, assertions: [eq('文言', 'steps.order.message', ref('expected.message'))] },
+    { key: 'db', name: 'DB確認', kind: 'operation', operationId: op('orders'), inputs: { orderId: ref('steps.order.orderId') }, assertions: [eq('数量', 'steps.db.rows.0.qty', ref('input.qty'))] },
+  ]
+  let version = 1
+  const define = async (next: object[]) => { const r = await p.designer.put(`${base}/definition`, { columns, steps: next }, version++); expect(r.status, JSON.stringify(r.body)).toBe(200) }
+  await define(steps)
+  const addCases = async (...list: object[]): Promise<string[]> => {
+    const ids = list.map(() => randomUUID())
+    expect((await p.designer.batch(`${base}/cases/batchUpdate`, { creates: list.map((values, i) => ({ id: ids[i], afterId: ids[i - 1] ?? null, values })) })).status).toBe(200)
+    return ids
+  }
+  const run = (caseIds: string[], more = {}) => p.executor.batch(`${p.base}/batches`, { specId, environmentId: envId, caseIds, ...more })
+  const states = async () => new Map((await p.viewer.post(`${base}/cases/query`, {})).body.items.map((c: { id: string }) => [c.id, c])) as Map<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
+  const attempt = async (caseId: string) => (await p.viewer.get(`${p.base}/attempts/${(await states()).get(caseId).attemptId}`)).body
+  const act = (stepId: string, action: 'retry' | 'reconcile', body: object = {}) => p.executor.post(`${p.base}/step-executions/${stepId}/${action}`, body)
+  return { p, envId, systemId, endpoint, op, base, specId, steps, define, addCases, run, states, attempt, act }
+}
+const ok = (customer: string, qty = '3', message = '登録しました') => ({ customer: text(customer), qty: { k: 'number', v: qty }, message: text(message) })
+
+describe('実行', () => {
+  it('工程を順に実行し、前の出力を使い、検証結果を残す', async () => {
+    const { run, addCases, states, attempt } = await setup()
+    const [a, b, c] = await addCases(ok('A'), ok('X', '1', '得意先が登録されていません'), ok('B', '3', '違う文言')) as [string, string, string]
+    expect((await run([a, b, c])).body).toMatchObject({ started: 3, skipped: [] })
+    await drain()
+    const s = await states()
+    expect(s.get(a)).toMatchObject({ latest: 'PASS', first: 'PASS', attempts: 1, running: false, status: 'COMPLETED', stale: false })
+    expect(s.get(c)).toMatchObject({ latest: 'FAIL', status: 'COMPLETED' })
+    // 期待どおりの業務エラーは PASS。ただし orderId が NULL なので、照会は送る前にエラーになる
+    expect(s.get(b)).toMatchObject({ latest: 'ERROR', status: 'ERROR' })
+    const view = await attempt(a)
+    expect(view.steps.map((x: any) => [x.status, x.verdict, x.input, x.output])).toEqual([ // eslint-disable-line @typescript-eslint/no-explicit-any
+      ['COMPLETED', 'PASS', { customer: 'A', qty: '3' }, { status: 'OK', orderId: 'O-A', message: '登録しました' }],
+      ['COMPLETED', 'PASS', { orderId: 'O-A' }, { rows: [{ customer: 'A', qty: 3 }], rowCount: 1 }],
+    ])
+    expect(view.steps[0].externalSteps).toEqual([{ name: '登録', status: 'passed', durationMs: 34 }])
+    expect((await attempt(c)).steps[0].assertions).toMatchObject([{ name: '文言', verdict: 'FAIL', expected: '違う文言', actual: '登録しました' }])
+    expect((await attempt(b)).steps.map((x: any) => [x.status, x.verdict, x.outcomeUncertain])).toEqual([['COMPLETED', 'PASS', false], ['ERROR', 'ERROR', false]]) // eslint-disable-line @typescript-eslint/no-explicit-any
+  })
+  it('入力に問題のあるケースだけを除いて実行し、全件が実行できなければ始めない', async () => {
+    const { run, addCases } = await setup()
+    const [a, bad] = await addCases(ok('A'), { qty: { k: 'number', v: '1' } }) as [string, string]
+    expect((await run([a, bad])).body).toMatchObject({ started: 1, skipped: [{ id: bad, reason: expect.stringContaining('必須') }] })
+    const none = await run([bad])
+    expect(none.status).toBe(400)
+    expect(none.body.error.issues[0].path).toBe(bad)
+    expect((await run([a])).body.error.issues[0].message).toBe('実行中です')
+  })
+  it('同じ要求の再送では、二重に実行しない', async () => {
+    const { p, addCases, specId, envId } = await setup()
+    const [a] = await addCases(ok('A'))
+    const send = () => p.executor.batch(`${p.base}/batches`, { specId, environmentId: envId, caseIds: [a] }, 'same-key-1')
+    const [first, second] = [await send(), await send()]
+    expect(second.body).toEqual(first.body)
+    await drain()
+    expect(submits()).toHaveLength(1)
+  })
+  it('閲覧者は実行・取消できず、他プロジェクトの実行は見えない', async () => {
+    const { p, addCases, specId, envId, run, states } = await setup()
+    const [a] = await addCases(ok('A')) as [string]
+    expect((await p.viewer.batch(`${p.base}/batches`, { specId, environmentId: envId, caseIds: [a] })).status).toBe(403)
+    const { batchId } = (await run([a])).body
+    expect((await p.viewer.post(`${p.base}/batches/${batchId}/cancel`)).status).toBe(403)
+    const other = await h.project()
+    const id = (await states()).get(a).attemptId
+    expect((await other.admin.get(`${other.base}/attempts/${id}`)).status).toBe(404)
+    expect((await other.admin.post(`${other.base}/batches/${batchId}/cancel`)).status).toBe(404)
+    expect((await other.admin.post(`${other.base}/step-executions/${randomUUID()}/retry`)).status).toBe(404)
+  })
+  it('条件で選ぶとき、件数が画面と違えば実行しない', async () => {
+    const { run, addCases } = await setup()
+    await addCases(ok('A'), ok('B'))
+    const body = (expectedCount: number) => run([], { caseIds: undefined, filter: { expectedCount } })
+    expect((await body(1)).status).toBe(409)
+    expect((await body(2)).body.started).toBe(2)
+  })
+  it('実行を始めた後の編集は、実行中の試行に影響せず、結果は「編集前」になる', async () => {
+    const { run, addCases, states, attempt, p, base, define, steps } = await setup()
+    const [a] = await addCases(ok('A')) as [string]
+    await run([a])
+    await p.designer.batch(`${base}/cases/batchUpdate`, { updates: [{ id: a, version: 1, values: { customer: text('Z') } }] })
+    await define([steps[0]!])
+    await drain()
+    expect(submits()[0]!.body.customer).toBe('A')
+    expect((await attempt(a)).steps).toHaveLength(2)
+    expect((await states()).get(a)).toMatchObject({ latest: 'PASS', stale: true })
+  })
+  it('再実行は初回の結果を残し、新しい実行は数え直す', async () => {
+    const { run, addCases, states, p } = await setup()
+    const [a] = await addCases(ok('CRASH')) as [string]
+    await run([a])
+    await drain()
+    addOrderOperations(api)
+    api.behaviour.run = () => ({ status: 'passed', data: { status: 'OK', orderId: 'O-1', message: '登録しました' } })
+    api.behaviour.query = () => [{ qty: 3 }]
+    await run([a])
+    await drain()
+    expect((await states()).get(a)).toMatchObject({ first: 'ERROR', latest: 'PASS', attempts: 2 })
+    expect((await p.viewer.get(`${p.base}/cases/${a}/attempts`)).body.items.map((x: { verdict: string }) => x.verdict)).toEqual(['PASS', 'ERROR'])
+    await run([a], { fresh: true })
+    await drain()
+    expect((await states()).get(a)).toMatchObject({ first: 'PASS', latest: 'PASS', attempts: 1 })
+  })
+  it('値の設定と検証だけの工程は、自システム内で終わる', async () => {
+    const { run, addCases, attempt, states } = await setup({ steps: (op) => [
+      { key: 'v', name: '値', kind: 'set_variable', assertions: [], set: [{ name: 'code', value: ref('run.id') }] },
+      { key: 'order', name: '登録', kind: 'operation', operationId: op('order-create'), inputs: { customer: ref('run.code') }, assertions: [] },
+      { key: 'last', name: '確認', kind: 'verify', assertions: [eq('ID', 'run.code', ref('run.id'))] },
+    ] })
+    const [a] = await addCases({}) as [string]
+    await run([a])
+    await drain()
+    const view = await attempt(a)
+    expect(view.variables).toEqual([{ name: 'code', value: text(view.id.slice(0, 8)) }])
+    expect(submits()[0]!.body.customer).toBe(view.id.slice(0, 8))
+    expect(view.steps.map((s: { verdict: string }) => s.verdict)).toEqual(['SKIP', 'SKIP', 'PASS'])
+    expect((await states()).get(a).latest).toBe('PASS')
+  })
+  it('検証が1件もなければ「要確認」になる', async () => {
+    const { run, addCases, states } = await setup({ steps: (op) => [{ key: 'order', name: '登録', kind: 'operation', operationId: op('order-create'), inputs: { customer: ref('input.customer') }, assertions: [] }] })
+    const [a] = await addCases(ok('A')) as [string]
+    await run([a])
+    await drain()
+    expect((await states()).get(a)).toMatchObject({ latest: 'REVIEW', status: 'COMPLETED' })
+  })
+})
+
+describe('機密', () => {
+  const withPassword = (op: (id: string) => string) => [{
+    key: 'order', name: '登録', kind: 'operation', operationId: op('order-create'), inputs: { customer: ref('input.customer'), password: ref('input.password') },
+    assertions: [eq('文言', 'steps.order.message', ref('input.password'))],
+  }]
+  it('送った機密は、DBのどこにも平文で残さない', async () => {
+    const { run, addCases, attempt } = await setup({ allowSensitive: true, steps: withPassword })
+    const secret = 'himitsu-no-atai'
+    api.behaviour.run = (_id, p) => p.customer === 'A' ? { status: 'passed', data: { message: `入力 ${p.password}`, orderId: p.password } } : { status: 'failed', error: { message: `失敗 ${p.password}`, stack: p.password }, steps: [{ name: p.password, status: 'failed', durationMs: 1, error: { message: p.password } }] }
+    const ids = await addCases({ customer: text('A'), password: text(secret) }, { customer: text('B'), password: text(secret) })
+    await run(ids)
+    await drain()
+    expect(submits().map((r) => r.body.password)).toEqual([secret, secret])
+    for (const table of ['step_execution', 'step_submission', 'assertion_result', 'run_variable', 'execution_attempt', 'audit_log', 'run_batch', 'idempotency_record']) {
+      expect(JSON.stringify(await sql(`select * from ${table}`)), table).not.toContain(secret)
+    }
+    for (const id of ids) expect(JSON.stringify(await attempt(id))).not.toContain(secret)
+    expect((await attempt(ids[0]!)).steps[0].output).toEqual({ message: '入力 ＊＊＊', orderId: '＊＊＊' })
+  })
+  it('環境の秘密値も送る直前に復号し、伏せて残す。許可のない接続先へは送らない', async () => {
+    const steps = (op: (id: string) => string) => [{ key: 'order', name: '登録', kind: 'operation', operationId: op('order-create'), inputs: { customer: ref('input.customer'), password: ref('env.pw') }, assertions: [] }]
+    const s = await setup({ allowSensitive: true, steps })
+    await s.p.admin.put(`${s.p.base}/secrets/pw`, { value: 'kankyo-himitsu' })
+    await s.p.admin.put(`${s.p.base}/environments/${s.envId}/values/pw`, { secretName: 'pw' }, 0)
+    const [a] = await s.addCases(ok('A')) as [string]
+    expect((await s.run([a])).status).toBe(200)
+    await drain()
+    expect(submits()[0]!.body.password).toBe('kankyo-himitsu')
+    expect((await s.attempt(a)).steps[0].input).toEqual({ customer: 'A', password: '＊＊＊' })
+    expect(JSON.stringify(await sql('select * from asset_revision'))).not.toContain('kankyo-himitsu')
+    // 開始した後に許可が取り消されても、送る直前に止める
+    await s.run([a])
+    await s.p.admin.put(s.endpoint, { apiBaseUrl: api.url, maxConcurrency: 1, allowSensitive: false, enabled: true }, 1)
+    await drain()
+    expect(submits()).toHaveLength(1)
+    expect((await s.attempt(a)).steps[0]).toMatchObject({ status: 'ERROR', outcomeUncertain: false, error: { message: expect.stringContaining('許可') } })
+  })
+  it('機密を含むため伏せた出力は、後の工程へ送らない', async () => {
+    const s = await setup({ allowSensitive: true, steps: (op) => [...withPassword(op), { key: 'db', name: '照会', kind: 'operation', operationId: op('orders'), inputs: { orderId: ref('steps.order.orderId') }, assertions: [] }] })
+    api.behaviour.run = (_id, p) => ({ status: 'passed', data: { orderId: `ID-${p.password}`, message: '' } })
+    const [a] = await s.addCases({ customer: text('A'), password: text('himitsu1') }) as [string]
+    await s.run([a])
+    await drain()
+    expect((await s.attempt(a)).steps[1]).toMatchObject({ status: 'ERROR', error: { message: expect.stringContaining('機密') } })
+    expect(api.received.some((r) => r.path === '/queries/orders')).toBe(false)
+  })
+})
+
+describe('同時実行', () => {
+  it('接続先の上限を超えて送らず、空いたら次を送る。先に始めた試行を先に進める', async () => {
+    const { run, addCases, states } = await setup({ maxConcurrency: 3 })
+    let active = 0
+    let peak = 0
+    const running = new Map<string, number>()
+    api.hooks.handle = (r) => {
+      if (r.method === 'POST' && r.path.endsWith('/runs')) peak = Math.max(peak, ++active)
+      return false
+    }
+    api.behaviour.run = (_id, p) => {
+      const polls = (running.get(p.customer) ?? 0) + 1
+      running.set(p.customer, polls)
+      if (polls < 3) return undefined
+      if (polls === 3) active--
+      return { status: 'passed', data: { status: 'OK', orderId: 'O', message: '登録しました' } }
+    }
+    api.behaviour.query = () => [{ qty: 3 }]
+    const ids = await addCases(...Array.from({ length: 20 }, (_, i) => ok(`C${i}`)))
+    await run(ids)
+    // 重複して配信されたジョブが混ざっても、上限と回数を守る
+    const pump = async () => { while ([...(await states()).values()].some((s) => s.running)) { const j = jobs.shift(); if (!j) { await new Promise((r) => setTimeout(r, 5)); continue } if (j.at > Date.now()) await new Promise((r) => setTimeout(r, j.at - Date.now())); await Promise.all([engine.handle(j.id), engine.handle(j.id)]) } }
+    await Promise.all([pump(), pump(), pump()])
+    expect(peak).toBeLessThanOrEqual(3)
+    expect(peak).toBeGreaterThan(1)
+    expect(submits()).toHaveLength(20)
+    expect([...(await states()).values()].every((s) => s.latest === 'PASS')).toBe(true)
+    expect(submits().slice(0, 3).map((r) => r.body.customer).sort()).toEqual(['C0', 'C1', 'C2'])
+  }, 30_000)
+  it('ジョブがすべて失われても、掃引が正本から回復する', async () => {
+    const { run, addCases, states } = await setup({ maxConcurrency: 1 })
+    const [a, b] = await addCases(ok('A'), ok('B')) as [string, string]
+    await run([a, b])
+    jobs.length = 0
+    await engine.sweep()
+    await drain(1)
+    jobs.length = 0
+    await sql(`update step_execution set next_check_at = now() - interval '10 seconds' where next_check_at is not null`)
+    expect(await engine.sweep()).toBe(1)
+    await drain()
+    const s = await states()
+    expect([s.get(a).latest, s.get(b).latest]).toEqual(['PASS', 'PASS'])
+    expect(submits()).toHaveLength(2)
+  })
+})
+
+describe('障害', () => {
+  const lose = (when: (r: { method: string; path: string }) => boolean, after = false) => {
+    api.hooks.handle = (r, res) => {
+      if (!when(r)) return false
+      if (after) { api.runs.set('lost', { id: 'order-create', params: r.body }) }
+      res.destroy()
+      return true
+    }
+  }
+  const isSubmit = (r: { method: string; path: string }) => r.method === 'POST' && r.path.endsWith('/runs')
+
+  it('更新操作の応答が消えたら再送せず、確認を求める。登録済みなら出力を補って続ける(AT-07)', async () => {
+    const { run, addCases, states, attempt, act, p } = await setup()
+    const [a] = await addCases(ok('A')) as [string]
+    lose(isSubmit, true)
+    await run([a])
+    await drain()
+    await engine.sweep()
+    await drain()
+    expect(submits()).toHaveLength(1)
+    expect((await states()).get(a)).toMatchObject({ running: true, status: 'RECONCILE' })
+    const step = (await attempt(a)).steps[0]
+    expect(step).toMatchObject({ status: 'RECONCILE', outcomeUncertain: true, neededOutputs: ['message', 'orderId'] })
+    const missing = await act(step.id, 'reconcile', { result: 'done', output: {}, comment: '確認' })
+    expect(missing.body.error.issues.map((i: { path: string }) => i.path)).toEqual(['output.message', 'output.orderId'])
+    expect((await act(step.id, 'reconcile', { result: 'done', output: { orderId: 'O-A', message: 'x', other: '1' }, comment: '確認' })).status).toBe(400)
+    expect((await p.viewer.post(`${p.base}/step-executions/${step.id}/reconcile`, { result: 'notExecuted', comment: 'x' })).status).toBe(403)
+    api.behaviour.query = () => [{ qty: 3 }]
+    expect((await act(step.id, 'reconcile', { result: 'done', output: { orderId: 'O-A', message: '登録しました' }, comment: '受注一覧で確認' })).status).toBe(204)
+    await drain()
+    expect(submits()).toHaveLength(1)
+    const after = await attempt(a)
+    expect(after).toMatchObject({ verdict: 'PASS', status: 'COMPLETED' })
+    expect(after.steps[0].submissions[0]).toMatchObject({ outcome: 'reconciled_done', reconciliation: { comment: '受注一覧で確認' }, reconciledBy: expect.any(String) })
+    expect((await act(step.id, 'reconcile', { result: 'notExecuted', comment: 'x' })).status).toBe(409)
+  })
+  it('未登録と確認したら、送り直す。確認できなければエラーで終える', async () => {
+    const { run, addCases, attempt, act, states } = await setup()
+    const [a, b] = await addCases(ok('A'), ok('B')) as [string, string]
+    lose(isSubmit)
+    await run([a, b])
+    await drain()
+    api.hooks.handle = undefined
+    await act((await attempt(a)).steps[0].id, 'reconcile', { result: 'notExecuted', comment: '一覧になかった' })
+    await act((await attempt(b)).steps[0].id, 'reconcile', { result: 'unknown', comment: '照会できない' })
+    await drain()
+    expect((await states()).get(a)).toMatchObject({ latest: 'PASS' })
+    expect((await attempt(a)).steps[0].submissions.map((s: { outcome: string }) => s.outcome)).toEqual(['reconciled_not_executed', 'accepted'])
+    expect((await attempt(b)).steps[0]).toMatchObject({ status: 'ERROR', outcomeUncertain: true })
+  })
+  it('送信中にWorkerが止まったら、期限の後に確認を求める。期限の前の重複配信では何もしない', async () => {
+    const { run, addCases, attempt, states } = await setup()
+    const [a] = await addCases(ok('A')) as [string]
+    let release = (): void => {}
+    api.hooks.handle = (r) => (isSubmit(r) ? new Promise((done) => { release = () => done(false) }) : false)
+    await run([a])
+    const id = jobs[0]!.id
+    const hanging = drain(1)
+    while (submits().length === 0) await new Promise((r) => setTimeout(r, 5))
+    await engine.handle(id)
+    expect((await attempt(a)).steps[0].status).toBe('SUBMITTING')
+    await sql(`update step_submission set deadline_at = now() - interval '1 second'`)
+    await engine.handle(id)
+    expect((await attempt(a)).steps[0].status).toBe('RECONCILE')
+    // 止まっていたWorkerが動き出し、受付の応答を記録できた場合は、確認が不要になる
+    release()
+    await hanging
+    await drain()
+    expect((await states()).get(a).latest).toBe('PASS')
+    expect(submits()).toHaveLength(1)
+  })
+  it('混雑や接続不能では、間隔を空けて送り直す', async () => {
+    const { run, addCases, attempt, states } = await setup()
+    const [a] = await addCases(ok('A')) as [string]
+    let refused = 0
+    api.hooks.handle = (r, res) => {
+      if (!isSubmit(r) || refused >= 2) return false
+      refused++
+      res.writeHead(503).end('{}')
+      return true
+    }
+    await run([a])
+    await drain(1)
+    expect((await attempt(a)).steps[0]).toMatchObject({ status: 'READY', reason: expect.stringContaining('満杯') })
+    await drain()
+    expect((await states()).get(a).latest).toBe('PASS')
+    expect((await attempt(a)).steps[0].submissions.map((s: { outcome: string }) => s.outcome)).toEqual(['not_accepted', 'not_accepted', 'accepted'])
+  })
+  it.each([['interrupted', '再起動'], ['404', '記録がありません']])('実行中に接続先が %s を返したら、更新操作は確認を求める', async (kind, reason) => {
+    const { run, addCases, attempt } = await setup()
+    const [a] = await addCases(ok('A')) as [string]
+    api.behaviour.run = () => ({ status: 'interrupted' })
+    if (kind === '404') api.hooks.handle = (r) => { if (r.method === 'GET') api.runs.clear(); return false }
+    await run([a])
+    await drain()
+    expect((await attempt(a)).steps[0]).toMatchObject({ status: 'RECONCILE', reason: expect.stringContaining(reason) })
+    expect(submits()).toHaveLength(1)
+  })
+  it('照会できない間は結果不明とせず、照会を続ける', async () => {
+    const { run, addCases, states, attempt } = await setup()
+    const [a] = await addCases(ok('A')) as [string]
+    lose((r) => r.path.includes('/runs/'))
+    await run([a])
+    await drain(5)
+    expect((await attempt(a)).steps[0]).toMatchObject({ status: 'RUNNING', reason: expect.stringContaining('照会を続けています') })
+    api.hooks.handle = undefined
+    await drain()
+    expect((await states()).get(a).latest).toBe('PASS')
+  })
+  it('外部の実行が上限時間を過ぎても終わらなければ、確認を求める', async () => {
+    const { run, addCases, attempt } = await setup()
+    const [a] = await addCases(ok('A')) as [string]
+    api.behaviour.run = () => undefined
+    await run([a])
+    await drain(500, new Engine({ db: t.db, settings, timing: { ...FAST, externalLimit: 0.1 } }))
+    expect((await attempt(a)).steps[0]).toMatchObject({ status: 'RECONCILE' })
+  })
+  it('照会の一時的な失敗は回数を限ってやり直し、だめならエラーにする', async () => {
+    const { run, addCases, attempt, states } = await setup()
+    const [a, b] = await addCases(ok('A'), ok('B')) as [string, string]
+    let failures = 1
+    api.hooks.handle = (r, res) => {
+      if (!r.path.startsWith('/queries/orders') || failures-- <= 0) return false
+      res.writeHead(503, { 'content-type': 'application/json' }).end('{"error":{"message":"DB未設定"}}')
+      return true
+    }
+    await run([a])
+    await drain()
+    expect((await states()).get(a).latest).toBe('PASS')
+    failures = 99
+    await run([b])
+    await drain()
+    expect((await attempt(b)).steps[1]).toMatchObject({ status: 'ERROR', outcomeUncertain: false, error: { message: 'DB未設定（3回試しました）' } })
+  })
+  it('失敗した更新工程のやり直しは、未登録の確認を求める', async () => {
+    const { run, addCases, attempt, act, states } = await setup()
+    const [a] = await addCases(ok('CRASH')) as [string]
+    await run([a])
+    await drain()
+    const step = (await attempt(a)).steps[0]
+    expect(step).toMatchObject({ status: 'ERROR', outcomeUncertain: true, error: { at: '受注画面を開く' } })
+    expect((await act(step.id, 'retry')).status).toBe(400)
+    api.behaviour.run = () => ({ status: 'passed', data: { status: 'OK', orderId: 'O', message: '登録しました' } })
+    api.behaviour.query = () => [{ qty: 3 }]
+    expect((await act(step.id, 'retry', { confirmedNotExecuted: true })).status).toBe(204)
+    await drain()
+    expect((await states()).get(a)).toMatchObject({ first: 'ERROR', latest: 'PASS', attempts: 1 })
+    // 新しい試行を始めた後は、古い試行を動かせない
+    api.behaviour.run = () => ({ status: 'failed', error: { message: 'x' } })
+    await run([a]); await drain()
+    const old = (await attempt(a)).steps[0]
+    await run([a]); await drain()
+    expect((await act(old.id, 'retry', { confirmedNotExecuted: true })).status).toBe(409)
+  })
+})
+
+describe('取消', () => {
+  it('送信前は止め、送信済みは結果を回収してから止める。後の工程は始めない', async () => {
+    const { p, run, addCases, states, attempt } = await setup({ maxConcurrency: 1 })
+    const [a, b] = await addCases(ok('A'), ok('B')) as [string, string]
+    let done = false
+    api.behaviour.run = () => (done ? { status: 'passed', data: { status: 'OK', orderId: 'O', message: '登録しました' } } : undefined)
+    const { batchId } = (await run([a, b])).body
+    await drain(2)
+    expect((await p.executor.post(`${p.base}/batches/${batchId}/cancel`)).body).toEqual({ cancelled: 2 })
+    let s = await states()
+    expect([s.get(a).status, s.get(b).status]).toEqual(['CANCELLING', 'CANCELLED'])
+    done = true
+    await drain()
+    s = await states()
+    expect(s.get(a)).toMatchObject({ status: 'CANCELLED', running: false })
+    expect((await attempt(a)).steps.map((x: { status: string }) => x.status)).toEqual(['COMPLETED', 'CANCELLED'])
+    expect(submits()).toHaveLength(1)
+    expect((await p.viewer.get(`${p.base}/batches?id=${batchId}`)).body.items[0]).toMatchObject({ total: 2, finished: 2 })
+    expect((await p.executor.post(`${p.base}/batches/${batchId}/cancel`)).status).toBe(409)
+    expect((await run([b])).status).toBe(200)
+  })
+  it('結果不明の工程を取り消すと、更新された可能性を残して終わる', async () => {
+    const { p, run, addCases, states, attempt } = await setup()
+    const [a] = await addCases(ok('A')) as [string]
+    api.behaviour.run = () => ({ status: 'interrupted' })
+    await run([a])
+    await drain()
+    await p.executor.post(`${p.base}/attempts/${(await states()).get(a).attemptId}/cancel`)
+    expect((await attempt(a)).steps[0]).toMatchObject({ status: 'CANCELLED', outcomeUncertain: true })
+    expect((await states()).get(a).status).toBe('CANCELLED')
+  })
+})

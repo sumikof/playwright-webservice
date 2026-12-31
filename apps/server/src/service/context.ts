@@ -8,6 +8,9 @@ import type { SecretBox } from './secret-box.js'
 export type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
 export type Queryable = Db | Tx
 
+/** 工程を見に行くよう Worker へ知らせる。同じトランザクションで登録する */
+export type Enqueue = (tx: Tx, stepIds: readonly string[], afterSeconds?: number) => Promise<void>
+
 /** 操作する人と経路。REST・MCP・Workerで共通に使う */
 export interface Actor {
   userId: string
@@ -21,6 +24,7 @@ export interface Settings {
   secrets?: SecretBox | undefined
   /** 接続してよい playwright-api のホスト */
   allowedHosts: readonly string[]
+  enqueue: Enqueue
 }
 
 export interface Ctx {

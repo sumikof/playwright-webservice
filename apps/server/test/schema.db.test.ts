@@ -42,9 +42,9 @@ async function seedProject() {
     await db.insert(s.runBatch).values({ projectId, environmentId: env.id, requestedBy: user.id, idempotencyKey: 'k1' }).returning(),
   )
   const execution = one(
-    await db.insert(s.execution).values({ projectId, batchId: batch.id, caseId: testCase.id, environmentId: env.id }).returning(),
+    await db.insert(s.execution).values({ projectId, caseId: testCase.id, environmentId: env.id }).returning(),
   )
-  const attemptValues = { projectId, executionId: execution.id, requestedBy: user.id, specRevisionId: revision.id, caseRevisionId: revision.id }
+  const attemptValues = { projectId, batchId: batch.id, executionId: execution.id, requestedBy: user.id, specRevisionId: revision.id, caseRevisionId: revision.id }
   const attempt = one(await db.insert(s.executionAttempt).values({ ...attemptValues, attemptNo: 1 }).returning())
   const step = one(
     await db.insert(s.stepExecution).values({ projectId, attemptId: attempt.id, stepPath: 'order', kind: 'operation', sideEffect: 'write' }).returning(),

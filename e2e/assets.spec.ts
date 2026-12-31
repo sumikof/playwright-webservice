@@ -50,6 +50,7 @@ test('仕様と列を作り、貼り付けたケースを保存すると、開�
   await page.keyboard.press('Enter')
   await save(page)
   await cell(page, 1, 'qty').click()
+  await page.getByRole('tab', { name: '変更履歴' }).click()
   await expect(page.getByRole('region', { name: '実行結果と証跡' }).getByText('数量: 10 → 25')).toBeVisible()
 })
 
@@ -59,11 +60,15 @@ test('保存していない変更があるときは、別の仕様へ移る前�
   await cell(page, 1, 'code').click()
   await page.keyboard.type('L-1')
   await page.keyboard.press('Enter')
-  page.once('dialog', (d) => void d.dismiss())
-  await page.getByRole('treeitem', { name: /受注登録/ }).click()
+  // 確認はクリックの後に開くため、開いて閉じるまで待つ
+  const leave = async (answer: 'accept' | 'dismiss'): Promise<void> => {
+    const answered = page.waitForEvent('dialog').then((d) => d[answer]())
+    await page.getByRole('treeitem', { name: /受注登録/ }).click()
+    await answered
+  }
+  await leave('dismiss')
   await expect(cell(page, 1, 'code')).toHaveText('L-1')
-  page.once('dialog', (d) => void d.accept())
-  await page.getByRole('treeitem', { name: /受注登録/ }).click()
+  await leave('accept')
   await expect(cell(page, 1, 'code')).toHaveText('Q00001')
 })
 

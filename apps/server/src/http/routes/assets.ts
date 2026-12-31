@@ -51,7 +51,7 @@ const spec = specSummary.extend({ kind: z.enum(['integration', 'scenario', 'proc
 const values = z.record(z.string(), cellValue)
 const caseText = { code: z.string().max(200), name: z.string().max(2000), note: z.string().max(20_000), tags: z.array(z.string().max(100)).max(50) }
 const caseState = z
-  .object({ id: uuid, latest: verdict, first: verdict, attempts: z.number(), running: z.boolean(), stale: z.boolean(), executedAt: z.string().nullable(), executionId: uuid.nullable(), attemptId: uuid.nullable() })
+  .object({ id: uuid, latest: verdict, first: verdict, attempts: z.number(), running: z.boolean(), status: z.string().nullable(), stale: z.boolean(), executedAt: z.string().nullable(), executionId: uuid.nullable(), attemptId: uuid.nullable() })
   .openapi('CaseState')
 const caseView = z.object({ id: uuid, version: z.number(), ...caseText, values }).openapi('Case')
 const versioned = z.object({ id: uuid, version: z.number().int() })

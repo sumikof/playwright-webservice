@@ -13,11 +13,10 @@ export interface Assets { shared: Record<string, SharedAsset>; env: Record<strin
 
 /** その環境で参照できる値。共通データの行は、環境別の値を全環境の値に重ねる */
 export async function loadAssets(db: Queryable, projectId: string, environmentId: string): Promise<Assets> {
-  const [sets, rows, values] = await Promise.all([
-    db.select().from(sharedDataSet).where(and(eq(sharedDataSet.projectId, projectId), isNull(sharedDataSet.archivedAt))),
-    db.select().from(sharedDataRow).where(and(eq(sharedDataRow.projectId, projectId), or(isNull(sharedDataRow.environmentId), eq(sharedDataRow.environmentId, environmentId)))),
-    db.select().from(environmentValue).where(eq(environmentValue.environmentId, environmentId)),
-  ])
+  // トランザクションの中からも呼ぶため、1つずつ問い合わせる
+  const sets = await db.select().from(sharedDataSet).where(and(eq(sharedDataSet.projectId, projectId), isNull(sharedDataSet.archivedAt)))
+  const rows = await db.select().from(sharedDataRow).where(and(eq(sharedDataRow.projectId, projectId), or(isNull(sharedDataRow.environmentId), eq(sharedDataRow.environmentId, environmentId))))
+  const values = await db.select().from(environmentValue).where(eq(environmentValue.environmentId, environmentId))
   const layered = (setId: string): Record<string, Values> => {
     const own = rows.filter((r) => r.setId === setId)
     return Object.fromEntries([...own.filter((r) => !r.environmentId), ...own.filter((r) => r.environmentId)].reduce((m, r) => m.set(r.key, { ...m.get(r.key), ...r.values }), new Map<string, Values>()))
@@ -87,6 +86,12 @@ export function checkCase(def: Definition, targets: ReadonlyMap<string, Target>,
       const built = buildInput(s.inputs, t.contract.inputSchema, (b) => resolveBinding(b, scope))
       for (const i of built.issues) add(i.level, s.key, `${s.name}の入力 ${i.field}: ${i.message}`)
       if (built.sensitive.length > 0 && t.endpoint && !t.endpoint.allowSensitive) add('error', s.key, `${s.name}: 機密の値（${built.sensitive.join('、')}）を送る許可が、接続先にありません`)
+    }
+    if (s.kind === 'set_variable') {
+      for (const v of s.set) {
+        const r = resolveBinding(v.value, scope)
+        if (r.state === 'ok' && r.sensitive) add('error', s.key, `${s.name}: 機密の値は変数「${v.name}」に入れられません。使う工程で直接参照してください`)
+      }
     }
     const bindings = [...(s.kind === 'set_variable' ? s.set.map((v) => v.value) : []), ...s.assertions.filter((a) => a.enabled).flatMap((a) => bindingsIn(a.rule))]
     for (const b of bindings) {

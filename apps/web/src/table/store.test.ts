@@ -52,6 +52,15 @@ describe('編集とUndo', () => {
 })
 
 describe('保存', () => {
+  it('変更を保存した行は、編集中と見なさない', () => {
+    const s = make('a')
+    set(s, 'a', 'A')
+    const edited = s.getSnapshot().rows[0]!
+    expect(edited.saved).not.toBe(edited.cells)
+    s.markSaved(s.pending(), { a: 2 })
+    const row = s.getSnapshot().rows[0]!
+    expect(row.saved).toBe(row.cells)
+  })
   it('追加・変更・削除だけを差分にし、追加行の位置を直前の行で示す', () => {
     const s = make('a', 'b', 'c')
     const [x, y] = [s.newRow({ name: text('x') }), s.newRow({ name: text('y') })]

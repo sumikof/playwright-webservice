@@ -20,7 +20,7 @@
 | 1-2 環境と操作の目録 | 実装・試験済み | `environment.db.test.ts` `client.test.ts` `environment.spec.ts`。実 playwright-api（937f3fb）との一覧・契約・送信・照会・証跡・DB照会を手動で確認 |
 | 1-3 仕様とケース表 | 実装・試験済み | `asset.db.test.ts` `assets.spec.ts` `cases.spec.ts` `layout.spec.ts`。2人の同時編集、応答を失った保存の再送、10,000件をサーバー接続で確認 |
 | 1-4 手順と検証 | 実装・試験済み | `evaluate.test.ts`（演算17×期待9×実測10の全組合せを含む）`input.test.ts` `steps.db.test.ts` `steps.spec.ts`。V-03（正規表現エンジン）を確認 |
-| 1-5 実行 | 未着手 | |
+| 1-5 実行 | 実装・試験済み | `run.db.test.ts` `worker.db.test.ts` `run.spec.ts` `verify-real-engine.ts`（実物の playwright-api 937f3fb と製品のWorker。強制終了・再起動で二重送信なし）。10,000件の開始 1.9秒。未実装: 実行単位の同時実行数、要求IDによる自動照合（既存APIの改修待ち） |
 | 1-6 結果と証跡 | 未着手 | |
 | 1-7 CSV | 未着手 | |
 | 1-8 仕上げ | 未着手 | |

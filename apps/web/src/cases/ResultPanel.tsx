@@ -1,20 +1,178 @@
-import type { ReactNode } from 'react'
-import { VerdictBadge } from '../Verdict'
+import { type AttemptStatus, type Binding, parseCell, type StepStatus, type Verdict } from '@pws/shared'
+import { type ReactNode, useCallback, useEffect, useState } from 'react'
+import { api } from '../api'
+import { ErrorNote, Form } from '../form'
 import type { TableColumn } from '../table/TableEditor'
+import { useLoad } from '../useLoad'
+import { VerdictBadge } from '../Verdict'
 import type { CaseState } from './api'
 import { type CaseRow, isStale } from './CaseWorkspace'
 import { History } from './History'
 
-export function ResultPanel({ projectId, row, columns }: { projectId: string; row: CaseRow; columns: readonly TableColumn<Omit<CaseState, 'id'>>[] }): ReactNode {
+interface Step {
+  id: string; key: string; name: string; kind: string; status: StepStatus; verdict: Verdict; reason: string | null; outcomeUncertain: boolean; sideEffect: string
+  input: unknown; output: unknown; error: { message: string; at?: string } | null; startedAt: string | null; finishedAt: string | null
+  submissions: { requestId: string; externalRunId: string | null; outcome: string; submittedAt: string; reconciliation: { comment?: string } | null; reconciledBy: string | null }[]
+  externalSteps: { name: string; status: 'passed' | 'failed'; durationMs: number; error?: { message: string } }[] | null
+  assertions: { name: string; rule: { op?: string; actual?: Binding }; expected?: unknown; actual?: unknown; verdict: Verdict; reason: string }[]
+  neededOutputs: string[]
+}
+interface Attempt {
+  id: string; attemptNo: number; status: AttemptStatus; verdict: Verdict; startedAt: string | null; finishedAt: string | null; environmentName: string; requestedBy: string; isLatest: boolean; steps: Step[]
+}
+type Summary = Omit<Attempt, 'steps' | 'isLatest'>
+
+const TABS = ['期待値・実測値', '工程と送受信', '試行履歴', '変更履歴'] as const
+const STATUS: Record<StepStatus, string> = {
+  BLOCKED: '前工程待ち', READY: '順番待ち', SUBMITTING: '送信中', RUNNING: '実行中', WAITING: '条件待ち', RECONCILE: '結果確認が必要', COMPLETED: '完了', ERROR: 'エラー', SKIPPED: '対象外', CANCELLED: '取消済み',
+}
+const OUTCOME: Record<string, string> = { pending: '応答待ち', accepted: '受付', not_accepted: '受け付けられず', rejected: '拒否', unknown: '結果不明', reconciled_done: '実行済みと確認', reconciled_not_executed: '未実行と確認' }
+const time = (s: string | null): string => (s ? new Date(s).toLocaleString('ja-JP') : '—')
+const show = (v: unknown): string => (v === undefined ? '（値なし）' : v === null ? 'NULL' : v === '' ? '（空文字）' : typeof v === 'object' ? JSON.stringify(v) : String(v))
+
+export function ResultPanel({ projectId, row, columns, canRun, tick, onChanged }: {
+  projectId: string; row: CaseRow; columns: readonly TableColumn<Omit<CaseState, 'id'>>[]; canRun: boolean; tick: number; onChanged: () => void
+}): ReactNode {
+  const [tab, setTab] = useState<(typeof TABS)[number]>(TABS[0])
+  const [chosen, setChosen] = useState<string>()
+  const { state } = row
+  // 履歴から選んだ試行は、新しい試行が始まるまで表示し続ける
+  const [latestSeen, setLatestSeen] = useState(state.attemptId)
+  if (latestSeen !== state.attemptId) { setLatestSeen(state.attemptId); setChosen(undefined) }
+  const attemptId = chosen ?? state.attemptId
+  const { data, error, reload } = useLoad(useCallback(async (signal: AbortSignal) => (attemptId ? api<Attempt>('GET', `/projects/${projectId}/attempts/${attemptId}`, { signal }) : null), [projectId, attemptId]))
+  useEffect(() => { if (tick > 0) reload() }, [tick, reload])
+  const changed = (): void => { reload(); onChanged() }
+
+  const body = (): ReactNode => {
+    if (tab === '変更履歴') return row.saved ? <History path={`/projects/${projectId}/cases/${row.id}/history`} titles={new Map(columns.map((c) => [c.key, c.title]))} reloadKey={row.saved} /> : <p className="empty">まだ保存していないケースです</p>
+    if (!attemptId) return <p className="empty">実行すると、期待値と実測値の差がここに表示されます</p>
+    if (tab === '試行履歴') return <Attempts {...{ projectId, tick }} caseId={row.id} current={attemptId} onOpen={(id) => { setChosen(id); setTab(TABS[0]) }} />
+    if (!data) return error ? <ErrorNote error={error} /> : <p className="empty">読み込んでいます…</p>
+    return tab === '期待値・実測値' ? <Checks {...{ projectId, canRun }} attempt={data} onChanged={changed} /> : <Steps attempt={data} />
+  }
   return (
     <div className="result">
       <div className="tabs" role="tablist" aria-label="結果の内容">
-        <button role="tab" aria-selected>変更履歴</button>
-        <span className="push"><VerdictBadge verdict={row.state.latest} running={row.state.running} stale={isStale(row)} /></span>
+        {TABS.map((t) => <button key={t} role="tab" aria-selected={t === tab} onClick={() => setTab(t)}>{t}</button>)}
+        <span className="push"><VerdictBadge verdict={data?.verdict ?? state.latest} status={data?.status ?? state.status} stale={isStale(row) && data?.isLatest !== false} /></span>
+        <span className="muted">
+          {data ? `${data.environmentName}　${time(data.finishedAt ?? data.startedAt)}　試行${data.attemptNo}回目${data.isLatest ? '' : '（最新ではありません）'}　${data.requestedBy}` : ''}
+        </span>
       </div>
-      <div className="result-body">
-        {row.saved ? <History path={`/projects/${projectId}/cases/${row.id}/history`} titles={new Map(columns.map((c) => [c.key, c.title]))} reloadKey={row.saved} /> : <p className="empty">まだ保存していないケースです</p>}
-      </div>
+      <div className="result-body">{body()}</div>
     </div>
+  )
+}
+
+function Checks({ projectId, attempt, canRun, onChanged }: { projectId: string; attempt: Attempt; canRun: boolean; onChanged: () => void }): ReactNode {
+  const act = { projectId, onChanged }
+  const usable = canRun && attempt.isLatest
+  return (
+    <>
+      {attempt.steps.map((s) => (
+        <section key={s.id} aria-label={`${s.name}の結果`}>
+          {s.status === 'RECONCILE' && <ReconcileBox {...act} step={s} enabled={usable} />}
+          {s.error && <ErrorBox {...act} step={s} enabled={usable && attempt.status === 'ERROR'} />}
+          {!s.error && s.status !== 'RECONCILE' && s.reason && <p className="muted">{s.name}: {s.reason}</p>}
+        </section>
+      ))}
+      {attempt.steps.some((s) => s.assertions.length > 0) ? (
+        <table>
+          <thead><tr><th>判定</th><th>工程</th><th>検証</th><th>期待値</th><th>実測値</th><th>理由</th></tr></thead>
+          <tbody>{attempt.steps.flatMap((s) => s.assertions.map((a, i) => (
+            <tr key={`${s.id}/${i}`} className={a.verdict === 'FAIL' || a.verdict === 'ERROR' ? 'bad' : ''}>
+              <td><VerdictBadge verdict={a.verdict} /></td><td>{s.name}</td><td>{a.name}</td><td className="val">{show(a.expected)}</td><td className="val">{show(a.actual)}</td><td>{a.verdict === 'PASS' ? '' : a.reason}</td>
+            </tr>
+          )))}</tbody>
+        </table>
+      ) : <p className="muted">{attempt.finishedAt ? '検証した項目はありません' : `${attempt.steps.find((s) => !s.finishedAt)?.name ?? ''}を実行しています…`}</p>}
+    </>
+  )
+}
+
+function ErrorBox({ projectId, step, enabled, onChanged }: { projectId: string; step: Step; enabled: boolean; onChanged: () => void }): ReactNode {
+  const [error, setError] = useState<unknown>()
+  const retry = async (): Promise<void> => {
+    if (step.outcomeUncertain && !confirm(`「${step.name}」は失敗しましたが、業務データが更新された可能性があります。対象のシステムで、未登録であることを確かめましたか？`)) return
+    try {
+      await api('POST', `/projects/${projectId}/step-executions/${step.id}/retry`, { body: { confirmedNotExecuted: step.outcomeUncertain } })
+      onChanged()
+    } catch (err) {
+      setError(err)
+    }
+  }
+  return (
+    <div className="errbox">
+      <b>{step.name}: 実行エラー</b>{step.error!.at && <>（{step.error!.at}）</>}
+      {enabled && <button onClick={() => void retry()}>この工程からやり直す</button>}
+      <pre>{step.error!.message}</pre>
+      {step.outcomeUncertain && <p>業務データが更新された可能性があります。やり直す前に確かめてください</p>}
+      <ErrorNote error={error} />
+    </div>
+  )
+}
+
+function ReconcileBox({ projectId, step, enabled, onChanged }: { projectId: string; step: Step; enabled: boolean; onChanged: () => void }): ReactNode {
+  const [result, setResult] = useState<'done' | 'notExecuted' | 'unknown'>()
+  return (
+    <div className="errbox review">
+      <b>{step.name}: 結果の確認が必要です</b>
+      <p>{step.reason}。二重登録を防ぐため、自動では送り直していません。対象のシステムで、次の内容が登録されたかを確かめてください</p>
+      <pre>{Object.entries((step.input ?? {}) as object).map(([k, v]) => `${k}: ${show(v)}`).join('\n')}</pre>
+      {enabled && (
+        <Form submit="確定する" className="line" onSubmit={async ({ comment = '', ...values }) => {
+          const output = Object.fromEntries(step.neededOutputs.map((p) => { const v = parseCell(values[`output.${p}`] ?? '', { type: 'text' }); return [p, v.k === 'null' ? null : v.k === 'text' ? v.v : ''] }))
+          await api('POST', `/projects/${projectId}/step-executions/${step.id}/reconcile`, { body: { result, comment, ...(result === 'done' && { output }) } })
+          onChanged()
+        }}>
+          {(issue) => <>
+            <div role="radiogroup" aria-label="確認した結果">
+              {([['done', '登録されていた（続きから進める）'], ['notExecuted', '登録されていなかった（送り直す）'], ['unknown', '確認できない（エラーで終える）']] as const).map(([v, label]) => (
+                <label key={v} className="check"><input type="radio" name="kind" required checked={result === v} onChange={() => setResult(v)} />{label}</label>
+              ))}
+            </div>
+            {result === 'done' && step.neededOutputs.map((p) => <label key={p}>{p} <input name={`output.${p}`} aria-label={`結果の ${p}`} aria-invalid={issue(`output.${p}`) !== undefined} title="後の工程と検証で使う値。NULL は NULL と入力" /></label>)}
+            <label>確認した内容 <input name="comment" required aria-invalid={issue('comment') !== undefined} placeholder="受注一覧で受注番号を確認 など" /></label>
+          </>}
+        </Form>
+      )}
+    </div>
+  )
+}
+
+function Steps({ attempt }: { attempt: Attempt }): ReactNode {
+  return (
+    <table>
+      <thead><tr><th>工程</th><th>状態</th><th>送った値</th><th>受け取った結果</th><th>操作の内訳</th><th>送信</th></tr></thead>
+      <tbody>{attempt.steps.map((s) => (
+        <tr key={s.id}>
+          <td>{s.name}<br /><code>{s.key}</code></td>
+          <td>{STATUS[s.status]}{s.startedAt && s.finishedAt && <><br /><small className="muted">{((Date.parse(s.finishedAt) - Date.parse(s.startedAt)) / 1000).toFixed(1)}秒</small></>}</td>
+          <td><Json value={s.input} /></td>
+          <td><Json value={s.output} /></td>
+          <td>{s.externalSteps?.map((x, i) => <div key={i} className={x.status === 'failed' ? 'bad' : ''}>{x.status === 'failed' ? '✕' : '✓'} {x.name} <small className="muted">{x.durationMs.toLocaleString()}ms</small></div>)}</td>
+          <td>{s.submissions.map((x) => <div key={x.requestId} title={`要求ID ${x.requestId}`}>{OUTCOME[x.outcome] ?? x.outcome}　<small className="muted">{time(x.submittedAt)}{x.externalRunId && `　${x.externalRunId}`}{x.reconciledBy && `　${x.reconciledBy}: ${x.reconciliation?.comment ?? ''}`}</small></div>)}</td>
+        </tr>
+      ))}</tbody>
+    </table>
+  )
+}
+const Json = ({ value }: { value: unknown }): ReactNode => (value === null || value === undefined ? <span className="muted">—</span> : <pre>{JSON.stringify(value, null, 1)}</pre>)
+
+function Attempts({ projectId, caseId, current, tick, onOpen }: { projectId: string; caseId: string; current: string; tick: number; onOpen: (id: string) => void }): ReactNode {
+  const { data, error, reload } = useLoad(useCallback((signal: AbortSignal) => api<{ items: Summary[] }>('GET', `/projects/${projectId}/cases/${caseId}/attempts`, { signal }), [projectId, caseId]))
+  useEffect(() => { if (tick > 0) reload() }, [tick, reload])
+  if (!data) return error ? <ErrorNote error={error} /> : <p className="empty">読み込んでいます…</p>
+  return (
+    <table>
+      <thead><tr><th>試行</th><th>判定</th><th>環境</th><th>開始</th><th>終了</th><th>実行者</th><th /></tr></thead>
+      <tbody>{data.items.map((a) => (
+        <tr key={a.id} aria-current={a.id === current}>
+          <td>{a.attemptNo}回目</td><td><VerdictBadge verdict={a.verdict} status={a.status} /></td><td>{a.environmentName}</td><td>{time(a.startedAt)}</td><td>{time(a.finishedAt)}</td><td>{a.requestedBy}</td>
+          <td><button onClick={() => onOpen(a.id)}>結果を見る</button></td>
+        </tr>
+      ))}</tbody>
+    </table>
   )
 }

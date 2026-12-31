@@ -5,7 +5,7 @@ import {
 } from '../db/schema/index.js'
 import { EngineError, isAllowedUrl, PlaywrightApiClient } from '../engine/client.js'
 import { contentHash, type ContractChange, diffContract } from '../engine/contract.js'
-import { audit, type Ctx, type Queryable, requireRole } from './context.js'
+import { audit, type Ctx, type Queryable, requireRole, type Settings } from './context.js'
 import { AppError, conflict, invalid, type Issue, notFound, uniqueOr } from './errors.js'
 import type { SecretBox } from './secret-box.js'
 
@@ -141,7 +141,7 @@ export async function putEndpoint(
 
 // ---- 秘密値 ----
 
-const requireBox = ({ settings }: Pick<Ctx, 'settings'>): SecretBox => {
+const requireBox = ({ settings }: Pick<Access, 'settings'>): SecretBox => {
   if (!settings.secrets) throw new AppError('INVALID_STATE', '秘密値の暗号鍵(SECRET_KEYS)がサーバーに設定されていません')
   return settings.secrets
 }
@@ -181,7 +181,9 @@ export async function deleteSecret({ db, actor }: Ctx, projectId: string, name: 
 }
 
 /** 復号した値を使う直前だけ呼ぶ。応答・ログ・監査に入れない */
-export async function openSecret(ctx: Pick<Ctx, 'db' | 'settings'>, projectId: string, id: string): Promise<string> {
+/** トランザクションの中からも使えるようにする */
+export interface Access { db: Queryable; settings: Pick<Settings, 'secrets' | 'allowedHosts'> }
+export async function openSecret(ctx: Access, projectId: string, id: string): Promise<string> {
   const row = one(await ctx.db.select().from(secret).where(and(eq(secret.projectId, projectId), eq(secret.id, id))))
   return requireBox(ctx).open(row, secretContext(projectId, id))
 }
@@ -234,7 +236,7 @@ async function openEndpoint(ctx: Ctx, projectId: string, environmentId: string, 
 }
 
 /** 許可一覧は登録後に変わることがあるため、使うたびに確かめる */
-export async function endpointClient(ctx: Pick<Ctx, 'db' | 'settings'>, row: { projectId: string; apiBaseUrl: string; authSecretId: string | null }): Promise<PlaywrightApiClient> {
+export async function endpointClient(ctx: Access, row: { projectId: string; apiBaseUrl: string; authSecretId: string | null }): Promise<PlaywrightApiClient> {
   if (!isAllowedUrl(row.apiBaseUrl, ctx.settings.allowedHosts)) throw new AppError('INVALID_STATE', 'この接続先のホストは、サーバーの設定で許可されていません')
   return new PlaywrightApiClient({ baseUrl: row.apiBaseUrl, token: row.authSecretId ? await openSecret(ctx, row.projectId, row.authSecretId) : undefined })
 }

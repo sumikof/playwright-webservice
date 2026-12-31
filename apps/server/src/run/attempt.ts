@@ -1,0 +1,256 @@
+import { aggregateVerdict, type Binding, type ColumnDef, type Definition, deriveAttemptStatus, type StepDef, type StepEvent, type StepStatus, transition, type Values, type Verdict } from '@pws/shared'
+import { eq, sql } from 'drizzle-orm'
+import { assertionResult, assetRevision, attemptAsset, execution, executionAttempt, runVariable, stepExecution } from '../db/schema/index.js'
+import type { Settings, Tx } from '../service/context.js'
+import { type Access, openSecret } from '../service/environments.js'
+import type { Assets } from '../service/preflight.js'
+import { bindingsIn } from '../service/steps.js'
+import { ENGINE_VERSION, evaluateRule, MASK } from '../verify/evaluate.js'
+import { resolveBinding, type Resolved, type Scope, type Value } from '../verify/scope.js'
+import { masker } from './mask.js'
+
+export type StepRow = typeof stepExecution.$inferSelect
+export type AttemptRow = typeof executionAttempt.$inferSelect
+type Patch = Partial<Pick<StepRow, 'reason' | 'nextCheckAt' | 'input' | 'output' | 'error' | 'verdict'>>
+
+/** 結果に残す行数と大きさの上限。検証は切り詰める前の結果で行う */
+const MAX_ROWS = 1000
+const MAX_BYTES = 1024 * 1024
+
+export const seconds = (n: number): Date => new Date(Date.now() + n * 1000)
+export const EVENTS_CHANNEL = 'pws_events'
+/** 進捗の変化を画面へ知らせる。業務データは載せない */
+export const notify = async (tx: Tx, projectId: string): Promise<void> => void (await tx.execute(sql`select pg_notify(${EVENTS_CHANNEL}, ${JSON.stringify({ projectId })})`))
+
+/**
+ * 1つの試行を、ロックしたトランザクションの中で進める。
+ * 工程の更新・変数・検証結果・試行の状態・ジョブの登録を、1回のコミットにまとめる。
+ */
+export class Attempt {
+  /** 接続先に空きができたか、待つ工程が増えた */
+  private readonly touched = new Set<string>()
+  private scopeCache: { scope: Scope; mask: <T>(v: T) => T } | undefined
+
+  private constructor(
+    private readonly tx: Tx,
+    private readonly settings: Settings,
+    readonly row: AttemptRow,
+    readonly environmentId: string,
+    readonly def: Definition,
+    private readonly values: Values,
+    /** 手順の順に並んだ工程 */
+    readonly steps: StepRow[],
+  ) {}
+
+  static async lock(tx: Tx, settings: Settings, attemptId: string): Promise<Attempt | undefined> {
+    const [row] = await tx.select().from(executionAttempt).where(eq(executionAttempt.id, attemptId)).for('update')
+    if (!row) return undefined
+    const [exec] = await tx.select({ environmentId: execution.environmentId }).from(execution).where(eq(execution.id, row.executionId))
+    const [spec] = await tx.select({ content: assetRevision.content }).from(assetRevision).where(eq(assetRevision.id, row.specRevisionId))
+    const [testCase] = await tx.select({ content: assetRevision.content }).from(assetRevision).where(eq(assetRevision.id, row.caseRevisionId))
+    const def = spec!.content as Definition
+    const order = new Map(def.steps.map((s, i) => [s.key, i]))
+    const steps = await tx.select().from(stepExecution).where(eq(stepExecution.attemptId, attemptId)).for('update')
+    steps.sort((a, b) => order.get(a.stepPath)! - order.get(b.stepPath)!)
+    return new Attempt(tx, settings, row, exec!.environmentId, def, (testCase!.content as { values: Values }).values, steps)
+  }
+
+  definition(step: StepRow): StepDef {
+    return this.def.steps.find((s) => s.key === step.stepPath)!
+  }
+
+  private access(): Access {
+    return { db: this.tx, settings: this.settings }
+  }
+
+  /** 固定した版から参照できる値を組み立てる。秘密値は、この試行で使うものだけを復号する */
+  private async scope(): Promise<{ scope: Scope; mask: <T>(v: T) => T }> {
+    if (this.scopeCache) return this.scopeCache
+    const frozen = await this.tx
+      .select({ type: assetRevision.assetType, content: assetRevision.content })
+      .from(attemptAsset)
+      .innerJoin(assetRevision, eq(assetRevision.id, attemptAsset.revisionId))
+      .where(eq(attemptAsset.attemptId, this.row.id))
+    const shared = Object.fromEntries(frozen.filter((f) => f.type === 'shared_data').map((f) => {
+      const { code, ...asset } = f.content as { code: string } & Assets['shared'][string]
+      return [code, asset]
+    }))
+    const env = (frozen.find((f) => f.type === 'environment')?.content ?? {}) as Assets['env']
+    const used = JSON.stringify([this.def, this.values, shared])
+    const secrets = new Map<string, string>()
+    for (const [key, entry] of Object.entries(env)) {
+      if ('secretId' in entry && used.includes(`"env.${key}"`)) secrets.set(entry.secretId, await openSecret(this.access(), this.row.projectId, entry.secretId))
+    }
+    const variables = await this.tx.select().from(runVariable).where(eq(runVariable.attemptId, this.row.id))
+    const scope: Scope = {
+      columns: this.def.columns, values: this.values, shared, env, secrets,
+      run: { ...builtins(this.row), ...Object.fromEntries(variables.map((v) => [v.name, { value: v.value as Value, sensitive: v.sensitive }])) },
+      outputs: Object.fromEntries(this.steps.filter((s) => s.status === 'COMPLETED' && s.output !== null).map((s) => [s.stepPath, s.output])),
+    }
+    this.scopeCache = { scope, mask: masker([...secrets.values(), ...sensitiveValues(this.def, scope)]) }
+    return this.scopeCache
+  }
+
+  /** 参照を値にする。伏せ字にして保存した出力は、元の値として使わせない */
+  async resolver(): Promise<(b: Binding) => Resolved> {
+    const { scope } = await this.scope()
+    return (b) => {
+      const r = resolveBinding(b, scope)
+      const masked = r.state === 'ok' && b.from === 'ref' && b.path.startsWith('steps.') && 'v' in r.value && JSON.stringify(r.value.v).includes(MASK)
+      return masked ? { state: 'missing', message: `${b.path} は機密の値を含むため、後の工程では使えません` } : r
+    }
+  }
+
+  async mask<T>(v: T): Promise<T> {
+    return (await this.scope()).mask(v)
+  }
+
+  async change(step: StepRow, event: StepEvent, patch: Patch = {}): Promise<void> {
+    const before = step.status
+    const next = transition({ status: step.status, sideEffect: step.sideEffect, outcomeUncertain: step.outcomeUncertain }, event)
+    const ended = ['COMPLETED', 'ERROR', 'CANCELLED', 'SKIPPED'].includes(next.status)
+    const now = new Date()
+    Object.assign(step, {
+      reason: null, nextCheckAt: null, ...patch, status: next.status, outcomeUncertain: next.outcomeUncertain, version: step.version + 1,
+      startedAt: step.startedAt ?? (next.status === 'BLOCKED' || next.status === 'READY' ? null : now), finishedAt: ended ? now : null,
+    })
+    const { id: _, projectId: _p, attemptId: _a, ...set } = step
+    await this.tx.update(stepExecution).set(set).where(eq(stepExecution.id, step.id))
+    if (step.endpointId && (inFlight(before) !== inFlight(step.status) || before === 'READY' || step.status === 'READY')) this.touched.add(step.endpointId)
+  }
+
+  /** 送る前に続けられないと分かった工程を、エラーにする */
+  async fail(step: StepRow, message: string): Promise<void> {
+    await this.change(step, { type: 'failedLocally' }, { error: { message: await this.mask(message) }, verdict: 'ERROR' })
+  }
+
+  /** 工程を完了させ、検証する。検証は伏せ字にする前の出力で行い、保存する値は伏せ字にする */
+  async complete(step: StepRow, event: StepEvent, output: unknown): Promise<void> {
+    const { scope, mask } = await this.scope()
+    const def = this.definition(step)
+    if (output !== undefined) scope.outputs = { ...scope.outputs, [step.stepPath]: output }
+    const checks = def.assertions.filter((a) => a.enabled)
+    const verdicts: Verdict[] = []
+    if (checks.length > 0) {
+      const base = await this.resolver()
+      // 自分の出力はまだ伏せていない。後の工程からの参照だけを制限する
+      const resolve = (b: Binding): Resolved => (b.from === 'ref' && b.path.startsWith(`steps.${step.stepPath}.`) ? resolveBinding(b, scope) : base(b))
+      await this.tx.insert(assertionResult).values(checks.map((a) => {
+        const r = evaluateRule(a.rule, resolve)
+        verdicts.push(r.verdict)
+        const { reason, expected, actual } = mask({ reason: r.reason, expected: r.expected, actual: r.actual })
+        return { stepExecutionId: step.id, name: a.name, rule: a.rule, expected, actual, verdict: r.verdict, reason, engineVersion: ENGINE_VERSION }
+      }))
+    }
+    const saved = output === undefined ? null : limit(mask(output))
+    if (saved !== null) scope.outputs = { ...scope.outputs, [step.stepPath]: saved }
+    await this.change(step, event, { output: saved, error: null, verdict: checks.length === 0 ? 'SKIP' : aggregateVerdict(verdicts) })
+  }
+
+  private async runLocally(step: StepRow): Promise<void> {
+    const def = this.definition(step)
+    if (def.kind === 'set_variable') {
+      const { scope } = await this.scope()
+      const resolve = await this.resolver()
+      for (const v of def.set) {
+        const r = resolve(v.value)
+        if (r.state !== 'ok') return this.fail(step, `${v.name}: ${r.state === 'missing' ? r.message : '値が決まりません'}`)
+        if (r.sensitive) return this.fail(step, `${v.name}: 機密の値は変数に入れられません。使う工程で直接参照してください`)
+        await this.tx.insert(runVariable).values({ attemptId: this.row.id, name: v.name, value: r.value, sourceStepId: step.id })
+        scope.run = { ...scope.run, [v.name]: { value: r.value, sensitive: false } }
+      }
+    }
+    await this.complete(step, { type: 'finishedLocally' }, undefined)
+  }
+
+  /** 次の工程を起動する。自システム内で終わる工程は、その場で最後まで進める */
+  private async advance(): Promise<void> {
+    while (this.row.intent === 'RUN') {
+      const next = this.steps.find((s) => s.status !== 'COMPLETED' && s.status !== 'SKIPPED')
+      if (next?.status === 'BLOCKED') await this.change(next, { type: 'dependenciesMet' })
+      if (next?.status !== 'READY' || next.kind === 'operation') return
+      await this.runLocally(next)
+    }
+  }
+
+  /** 工程を変更した後に必ず呼ぶ。後続の起動、試行の状態と判定、空いた接続先の割り当てを行う */
+  async commit(): Promise<void> {
+    await this.advance()
+    if (this.row.intent === 'CANCEL') {
+      for (const s of this.steps) if (['BLOCKED', 'READY', 'WAITING', 'RECONCILE'].includes(s.status)) await this.change(s, { type: 'cancel' }, { reason: '利用者が取り消しました' })
+    }
+    const status = deriveAttemptStatus(this.row.intent, this.steps.map((s) => s.status))
+    const finished = status === 'COMPLETED' || status === 'ERROR' || status === 'CANCELLED'
+    const verdict = finished ? attemptVerdict(this.steps.map((s) => s.verdict), status === 'COMPLETED') : 'PENDING'
+    await this.tx.update(executionAttempt).set({
+      status, verdict, intent: this.row.intent, finishedAt: finished ? new Date() : null, version: sql`${executionAttempt.version} + 1`,
+      startedAt: this.row.startedAt ?? (this.steps.some((s) => s.startedAt) ? new Date() : null),
+    }).where(eq(executionAttempt.id, this.row.id))
+    if (finished) {
+      await this.tx.execute(sql`update execution set latest_verdict = ${verdict}, first_verdict = case when first_verdict = 'PENDING' then ${verdict}::verdict else first_verdict end, version = version + 1 where id = ${this.row.executionId}`)
+    }
+    for (const id of this.touched) await wake(this.tx, this.settings, id)
+    this.touched.clear()
+    await notify(this.tx, this.row.projectId)
+  }
+}
+
+const inFlight = (s: StepStatus): boolean => s === 'SUBMITTING' || s === 'RUNNING'
+
+/** 検証が1件もなければ合否を決められないため、人の確認を求める */
+export const attemptVerdict = (steps: readonly Verdict[], completed: boolean): Verdict => {
+  const v = aggregateVerdict(steps)
+  return completed && v === 'SKIP' ? 'REVIEW' : v
+}
+
+export const builtins = (a: Pick<AttemptRow, 'id' | 'createdAt'>): NonNullable<Scope['run']> => ({
+  id: { value: { k: 'text', v: a.id.slice(0, 8) }, sensitive: false },
+  date: { value: { k: 'date', v: new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo' }).format(a.createdAt) }, sensitive: false },
+})
+
+/** 手順が使う機密の値と、機密の列の値 */
+function sensitiveValues(def: Definition, scope: Scope): string[] {
+  const columns = def.columns.filter((c: ColumnDef) => c.sensitive).map((c): Binding => ({ from: 'ref', path: `input.${c.key}` }))
+  const used = def.steps.flatMap((s) => [
+    ...(s.kind === 'operation' ? Object.values(s.inputs) : s.kind === 'set_variable' ? s.set.map((v) => v.value) : []), ...s.assertions.flatMap((a) => bindingsIn(a.rule)),
+  ])
+  return [...columns, ...used].flatMap((b) => {
+    const r = resolveBinding(b, scope)
+    return r.state === 'ok' && r.sensitive && 'v' in r.value ? [typeof r.value.v === 'object' ? JSON.stringify(r.value.v) : String(r.value.v)] : []
+  })
+}
+
+function limit(output: unknown): unknown {
+  const o = output as { rows?: unknown[]; rowCount?: number }
+  if (!Array.isArray(o.rows)) return output
+  let rows = o.rows.slice(0, MAX_ROWS)
+  while (rows.length > 0 && Buffer.byteLength(JSON.stringify(rows)) > MAX_BYTES) rows = rows.slice(0, Math.floor(rows.length / 2))
+  return rows.length < o.rows.length ? { ...o, rows, truncated: true } : output
+}
+
+/**
+ * 接続先の空きの数だけ、待っている工程を順番にWorkerへ渡す。
+ * 接続先が受け付けられず間隔を空けている間は、ほかの工程も送らない。
+ */
+export async function wake(tx: Tx, settings: Pick<Settings, 'enqueue'>, endpointId: string): Promise<void> {
+  const { rows } = await tx.execute<{ id: string }>(sql`
+    select s.id from step_execution s join execution_attempt a on a.id = s.attempt_id
+    where s.endpoint_id = ${endpointId} and s.status = 'READY' and a.intent = 'RUN'
+      and not exists (select 1 from step_execution d where d.endpoint_id = ${endpointId} and d.status = 'READY' and d.next_check_at > now())
+    order by a.queue_no
+    limit greatest(0, (select e.max_concurrency from system_endpoint e where e.id = ${endpointId})
+      - (select count(*) from step_execution f where f.endpoint_id = ${endpointId} and f.status in ('SUBMITTING', 'RUNNING')))`)
+  await settings.enqueue(tx, rows.map((r) => r.id))
+}
+
+/** 人が入力した出力。"order.id" のような経路を入れ子にする */
+export function nest(flat: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [path, value] of Object.entries(flat)) {
+    const keys = path.split('.')
+    let at = out
+    for (const k of keys.slice(0, -1)) at = (Object.hasOwn(at, k) ? at[k] : (at[k] = {})) as Record<string, unknown>
+    at[keys.at(-1)!] = value
+  }
+  return out
+}

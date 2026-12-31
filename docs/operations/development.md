@@ -44,7 +44,7 @@ npm run dev:server
 npm run dev:worker
 ```
 
-Worker は起動と停止だけで、処理は登録されていない（Phase 1）。
+Worker がないと、実行は「順番待ち」のまま進まない。複数起動してもよい。接続先への同時実行数は、画面の「環境・設定」で決める。秘密値を使うには、API と Worker に同じ `SECRET_KEYS` を渡す。
 
 ## 検査
 
@@ -54,6 +54,12 @@ Worker は起動と停止だけで、処理は登録されていない（Phase 1
 | `npm test` | 単体試験 | なし |
 | `npm run test:db` | 実DBでの制約試験。専用DBを作り、終了時に消す | PostgreSQL（DB作成権限） |
 | `npm run test:e2e` | 画面試験。専用DB `pws_e2e` を作り直し、実サーバーに接続する。先に `npm run build` が必要 | Chromium、PostgreSQL |
+
+実物の playwright-api と製品の Worker で通しの確認をする（約45秒。専用DB `pws_real` を作り直す）。先に `npm run build` と、playwright-api 側の `npm ci` が必要。
+
+```bash
+PLAYWRIGHT_API_DIR=../playwright-api DATABASE_URL=postgres://pws:pws@localhost:5432/pws_dev npx tsx --conditions=development apps/server/scripts/verify-real-engine.ts
+```
 
 Chromium は `npx playwright install chromium` で入れる。導入済みのものを使う場合は `PW_CHROMIUM` に実行ファイルのパスを指定する。DBの接続先を変える場合は `DATABASE_URL` を指定する。
 
@@ -80,6 +86,7 @@ Chromium は `npx playwright install chromium` で入れる。導入済みのも
 
 | 症状 | 確認すること |
 |---|---|
+| 実行が「順番待ち」のまま | Worker の起動、接続先の同時実行数、接続先が 503 を返していないか（混雑時は最大5分の間隔で送り直す） |
 | `/readyz` が 503 | DBの起動、`DATABASE_URL`、`npm run db:migrate` |
 | 画面試験でブラウザが見つからない | `npx playwright install chromium` または `PW_CHROMIUM` |
 | 画面の列やペインが初期状態と違う | 個人設定がブラウザに残っている。「列…」の初期化、またはサイトデータの削除 |

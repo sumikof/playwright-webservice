@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import type { CellValue, ColumnDef, Values } from '@pws/shared'
+import type { Ctx } from '../src/service/context.js'
+import { listOperations } from '../src/service/environments.js'
 import type { Db } from '../src/db/client.js'
-import { applyCaseBatch } from '../src/service/cases.js'
-import { definitionHash } from '../src/service/specs.js'
+import { applyCaseBatch, updateCases } from '../src/service/cases.js'
+import { createSpec, definitionHash, saveDefinition } from '../src/service/specs.js'
 import * as s from '../src/db/schema/index.js'
 
 /** 画面の確認と性能測定に使う架空のデータ */
@@ -68,4 +70,27 @@ export async function seedOrders(db: Db, projectId: string, userId: string, coun
   })
   await db.transaction((tx) => applyCaseBatch(tx, { actor: { userId, isSystemAdmin: false, channel: 'cli' } }, projectId, spec!.id, { creates, updates: [], deletes: [] }))
   return spec!.id
+}
+
+/** 偽の受注システムに対して実行できる仕様。3件に1件は数量の期待値が違い、得意先 CRASH は異常終了する */
+export async function seedRunnable(ctx: Ctx, projectId: string): Promise<void> {
+  const operations = await listOperations(ctx, projectId)
+  const op = (id: string): string => operations.find((o) => o.externalId === id)!.id
+  const ref = (path: string) => ({ from: 'ref' as const, path })
+  const eq = (name: string, actual: string, expected: string) => ({ name, enabled: true, rule: { op: 'eq' as const, actual: ref(actual), expected: ref(expected) } })
+  const { id } = await createSpec(ctx, projectId, { kind: 'integration', folderId: null, code: 'IT-RUN', name: '受注の実行' })
+  await saveDefinition(ctx, projectId, id, 1, {
+    columns: [col('customer', '得意先', 'text', 'input', { required: true }), col('qty', '数量', 'number', 'input'), col('expMessage', '期待メッセージ', 'text', 'expected'), col('expQty', '期待DB数量', 'number', 'expected')],
+    steps: [
+      { key: 'order', name: '受注登録', kind: 'operation', operationId: op('order-create'), inputs: { customer: ref('input.customer'), qty: ref('input.qty') }, assertions: [eq('画面メッセージ', 'steps.order.message', 'expected.expMessage')] },
+      { key: 'db', name: 'DB確認', kind: 'operation', operationId: op('orders'), inputs: { orderId: ref('steps.order.orderId') }, assertions: [eq('登録された数量', 'steps.db.rows.0.qty', 'expected.expQty')] },
+    ],
+  })
+  let afterId: string | null = null
+  const creates = Array.from({ length: 30 }, (_, i) => {
+    const row = { id: randomUUID(), afterId, code: `R${String(i + 1).padStart(3, '0')}`, values: { customer: t(i === 29 ? 'CRASH' : `C${i + 1}`), qty: n(i + 1), expMessage: t('登録しました'), expQty: n(i % 3 === 2 ? 999 : i + 1) } }
+    afterId = row.id
+    return row
+  })
+  await updateCases(ctx, projectId, id, randomUUID(), { creates, updates: [], deletes: [] })
 }

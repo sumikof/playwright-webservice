@@ -138,6 +138,9 @@ describe('実行前検査', () => {
     expect(JSON.stringify(r)).not.toContain('hidden-pw')
     await setEndpoint(1, { allowSensitive: true })
     expect((await check(id)).runnable).toBe(1)
+    // 変数は後から見られるため、機密を入れる手順は実行前に止める
+    await save({ steps: [{ key: 'v', name: '控え', kind: 'set_variable', set: [{ name: 'pw', value: ref('input.password') }], assertions: [] }, ...steps] }, 2)
+    expect((await check(id)).cases[0].findings[0].message).toContain('変数「pw」に入れられません')
   })
   it('手順・接続先・操作の問題は、全ケースの問題として示す', async () => {
     const { p, save, steps, addCase, check, setEndpoint, base } = await setup()

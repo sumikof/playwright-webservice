@@ -18,6 +18,11 @@ export async function startFakeEngine(port = 0) {
   const received: Received[] = []
   /** 応答を差し替える。true を返すと既定の応答をしない */
   const hooks: { handle?: ((req: Received, res: ServerResponse) => boolean | Promise<boolean>) | undefined } = {}
+  /** 実行の結果を決める。undefined の間は実行中 */
+  const behaviour: { run: (id: string, params: any) => object | undefined; query: (id: string, params: any) => object[] } = { // eslint-disable-line @typescript-eslint/no-explicit-any
+    run: () => ({ status: 'passed', data: null }), query: () => [],
+  }
+  const runs = new Map<string, { id: string; params: unknown }>()
   const doc = (): unknown => ({
     openapi: '3.0.0',
     paths: Object.fromEntries([
@@ -41,11 +46,29 @@ export async function startFakeEngine(port = 0) {
     if (r.path === '/scenarios') return send(200, list(scenarios))
     if (r.path === '/queries') return send(200, list(queries))
     if (r.path === '/doc') return send(200, doc())
+    const submit = /^\/scenarios\/([^/]+)\/runs$/.exec(r.path)
+    if (submit && r.method === 'POST' && scenarios.has(submit[1]!)) {
+      const runId = `run-${runs.size + 1}`
+      runs.set(runId, { id: submit[1]!, params: r.body })
+      return send(202, { runId, status: 'queued' })
+    }
+    const lookup = /^\/scenarios\/([^/]+)\/runs\/([^/]+)$/.exec(r.path)
+    const run = lookup && runs.get(lookup[2]!)
+    if (run) {
+      const now = new Date().toISOString()
+      const base = { runId: lookup[2], startedAt: now, finishedAt: null, steps: [], data: null, error: null, artifacts: [], params: run.params }
+      return send(200, { ...base, status: 'running', ...behaviour.run(run.id, run.params) })
+    }
+    const query = /^\/queries\/([^/]+)$/.exec(r.path)
+    if (query && queries.has(query[1]!)) {
+      const rows = behaviour.query(query[1]!, r.body)
+      return send(200, { rows, rowCount: rows.length })
+    }
     return send(404, { error: { message: 'not found' } })
   })
   await new Promise<void>((ok) => server.listen(port, '127.0.0.1', ok))
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
-  return { url, scenarios, queries, received, hooks, close: () => new Promise<void>((ok) => { server.closeAllConnections(); server.close(() => ok()) }) }
+  return { url, scenarios, queries, received, hooks, behaviour, runs, close: () => new Promise<void>((ok) => { server.closeAllConnections(); server.close(() => ok()) }) }
 }
 export type FakeEngine = Awaited<ReturnType<typeof startFakeEngine>>
 
@@ -60,4 +83,14 @@ export function addOrderOperations(engine: FakeEngine): void {
     summary: '受注を照会する', input: { type: 'object', properties: { orderId: { type: 'string' } }, required: ['orderId'] },
     data: { type: 'array', items: { type: 'object', properties: { qty: { type: 'number' }, customer: { type: 'string' } } } },
   })
+  // 得意先が X なら業務エラー、CRASH なら異常終了。それ以外は登録し、照会で見つかる
+  const orders = new Map<string, { customer: string; qty: number }>()
+  engine.behaviour.run = (_id, p: { customer: string; qty?: string; password?: string }) => {
+    if (p.customer === 'CRASH') return { status: 'failed', error: { message: `画面が見つかりません ${p.password ?? ''}` }, steps: [{ name: '受注画面を開く', status: 'failed', durationMs: 12, error: { message: 'timeout' } }] }
+    if (p.customer === 'X') return { status: 'passed', data: { status: 'NG', orderId: null, message: '得意先が登録されていません' } }
+    const orderId = `O-${p.customer}`
+    orders.set(orderId, { customer: p.customer, qty: Number(p.qty ?? 0) })
+    return { status: 'passed', steps: [{ name: '登録', status: 'passed', durationMs: 34 }], data: { status: 'OK', orderId, message: '登録しました' } }
+  }
+  engine.behaviour.query = (_id, p: { orderId: string }) => [orders.get(p.orderId)].filter((o) => o !== undefined)
 }

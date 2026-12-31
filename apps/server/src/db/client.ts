@@ -6,8 +6,8 @@ import * as schema from './schema/index.js'
 
 export type Db = NodePgDatabase<typeof schema>
 
-export function createDb(connectionString: string): { db: Db; pool: pg.Pool } {
-  const pool = new pg.Pool({ connectionString, max: 10, connectionTimeoutMillis: 5000 })
+export function createDb(connectionString: string, max = 10): { db: Db; pool: pg.Pool } {
+  const pool = new pg.Pool({ connectionString, max, connectionTimeoutMillis: 5000 })
   return { db: drizzle(pool, { schema }), pool }
 }
 

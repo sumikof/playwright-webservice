@@ -14,6 +14,8 @@ import { VERDICT_TEXT, VerdictBadge } from '../Verdict'
 import { Panes, Workspace } from '../workspace/Workspace'
 import { type Case, caseColumns, type CaseState, getCases, NO_RESULT, queryStates, saveCases, type Spec, toCells } from './api'
 import { ResultPanel } from './ResultPanel'
+import { RunControls } from './RunControls'
+import { useRunEvents } from './runEvents'
 import { SpecTree } from './SpecTree'
 import { Steps } from './Steps'
 
@@ -44,7 +46,7 @@ export function CaseWorkspace({ projectId, role, rowHeight, specId, onSelect }: 
       </div>
     )
     if (tab !== 'cases') return <Panes center={<>{tabs}<DefinitionEditor key={`${spec.id}/${spec.version}`} {...{ projectId, spec, canEdit, tab }} onSaved={reload} /></>} />
-    return <SpecCases key={`${spec.id}/${spec.version}`} {...{ projectId, spec, rowHeight, canEdit, tabs }} onChanged={() => setRefresh((n) => n + 1)} />
+    return <SpecCases key={`${spec.id}/${spec.version}`} {...{ projectId, spec, rowHeight, canEdit, tabs }} canRun={hasRole(role, 'executor')} onChanged={() => setRefresh((n) => n + 1)} />
   }
   return <Workspace storageKey="integration" left={<SpecTree {...{ projectId, canEdit, refresh, onSelect }} kind="integration" selected={specId} />}>{content()}</Workspace>
 }
@@ -92,17 +94,21 @@ function DefinitionEditor({ projectId, spec, canEdit, tab, onSaved }: { projectI
 }
 
 const RESULT_COLUMNS: TableColumn<State>[] = [
-  { key: 'latest', title: '最新結果', width: 106, frozen: true, rule: { type: 'text' }, text: (r) => VERDICT_TEXT(r.state.latest), render: (r) => <VerdictBadge verdict={r.state.latest} running={r.state.running} stale={isStale(r)} /> },
+  { key: 'latest', title: '最新結果', width: 106, frozen: true, rule: { type: 'text' }, text: (r) => VERDICT_TEXT(r.state.latest), render: (r) => <VerdictBadge verdict={r.state.latest} status={r.state.status} stale={isStale(r)} /> },
   { key: 'first', title: '初回', width: 74, rule: { type: 'text' }, text: (r) => VERDICT_TEXT(r.state.first), render: (r) => <VerdictBadge verdict={r.state.first} /> },
 ]
-const FILTERS = (['FAIL', 'ERROR', 'PASS', 'PENDING'] as const).map((v) => ({ key: v, label: VERDICT_TEXT(v), match: (r: CaseRow) => r.state.latest === v }))
+const FILTERS = [
+  ...(['FAIL', 'ERROR', 'PASS', 'PENDING'] as const).map((v) => ({ key: v, label: VERDICT_TEXT(v), match: (r: CaseRow) => r.state.latest === v })),
+  // 結果が不明、または合否を人が決める必要のあるもの
+  { key: 'REVIEW', label: '要確認', match: (r: CaseRow) => r.state.latest === 'REVIEW' || r.state.status === 'RECONCILE' },
+]
 const readConflicts = (current: unknown): RowConflict[] =>
   (current as { id: string; current: Case | null }[]).map((c) => ({ id: c.id, current: c.current && { version: c.current.version, cells: toCells(c.current) } }))
 const copyCells = (cells: Cells): Cells => ({ ...cells, code: { k: 'text', v: `${cells.code?.k === 'text' ? cells.code.v : ''}-複製` } })
 const CHUNK = 1000
 
-function SpecCases({ projectId, spec, rowHeight, canEdit, tabs, onChanged }: {
-  projectId: string; spec: Spec; rowHeight: number; canEdit: boolean; tabs: ReactNode; onChanged: () => void
+function SpecCases({ projectId, spec, rowHeight, canEdit, canRun, tabs, onChanged }: {
+  projectId: string; spec: Spec; rowHeight: number; canEdit: boolean; canRun: boolean; tabs: ReactNode; onChanged: () => void
 }): ReactNode {
   const base = `/projects/${projectId}/specs/${spec.id}`
   const [store, setStore] = useState(() => new TableStore<State>(NO_RESULT))
@@ -141,6 +147,8 @@ function SpecCases({ projectId, spec, rowHeight, canEdit, tabs, onChanged }: {
     const states = await queryStates(base)
     store.setStates(new Map(states.map(({ id, ...s }) => [id, s])))
   }, [base, store])
+  // 実行の変化が届くたびに、結果の列と下の詳細を取り直す
+  const tick = useRunEvents(projectId, refreshStates)
   const { rows } = useSyncExternalStore(store.subscribe, store.getSnapshot)
   const active = rows.find((r) => r.id === activeId)
   const none = <p className="empty">ケースを選択してください</p>
@@ -155,10 +163,11 @@ function SpecCases({ projectId, spec, rowHeight, canEdit, tabs, onChanged }: {
           loading={progress ? `読み込み中 ${progress.done.toLocaleString()} / ${progress.total.toLocaleString()}件` : undefined}
           empty={canEdit ? '「行追加」か、Excelからの貼り付けでケースを追加できます' : 'ケースがまだありません'}
           onSave={(pending, key) => saveCases(base, pending, key)} onSaved={() => { onChanged(); void refreshStates().catch(() => {}) }} onActive={setActiveId}
+          actions={(a) => canRun && <RunControls {...{ projectId, rows, tick }} specId={spec.id} actions={a} busy={progress !== null} />}
         />
       </>}
       right={active ? <CaseDetail projectId={projectId} columns={columns} row={active} canEdit={canEdit} onEdit={(col, value) => store.edit('セルの編集', [{ id: active.id, col, value }])} /> : none}
-      bottom={active ? <ResultPanel key={active.id} projectId={projectId} row={active} columns={columns} /> : none}
+      bottom={active ? <ResultPanel key={active.id} projectId={projectId} row={active} columns={columns} {...{ canRun, tick }} onChanged={() => void refreshStates().catch(() => {})} /> : none}
     />
   )
 }
@@ -207,7 +216,7 @@ function CaseDetail({ projectId, columns, row, canEdit, onEdit }: { projectId: s
       <header>
         <b>{formatCell(row.cells.code ?? UNSET, { type: 'text', plain: true }) || '（ID未設定）'}</b>
         <label className="check"><input type="checkbox" checked={!showEmpty} onChange={(e) => setShowEmpty(!e.target.checked)} />未設定を隠す</label>
-        <VerdictBadge verdict={row.state.latest} running={row.state.running} stale={isStale(row)} />
+        <VerdictBadge verdict={row.state.latest} status={row.state.status} stale={isStale(row)} />
       </header>
       {group('ケース', undefined)}
       {group('入力値', 'input')}

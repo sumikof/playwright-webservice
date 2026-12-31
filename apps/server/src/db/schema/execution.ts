@@ -45,7 +45,6 @@ export const execution = pgTable(
   {
     id: id(),
     projectId: uuid('project_id').notNull(),
-    batchId: uuid('batch_id').notNull(),
     planItemId: uuid('plan_item_id'),
     caseId: uuid('case_id').notNull(),
     environmentId: uuid('environment_id').notNull(),
@@ -59,9 +58,7 @@ export const execution = pgTable(
   (t) => [
     unique().on(t.projectId, t.id),
     index().on(t.caseId, t.createdAt.desc()),
-    index().on(t.batchId),
     index().on(t.planItemId),
-    foreignKey({ columns: [t.projectId, t.batchId], foreignColumns: [runBatch.projectId, runBatch.id] }),
     foreignKey({ columns: [t.projectId, t.planItemId], foreignColumns: [planItem.projectId, planItem.id] }),
     foreignKey({ columns: [t.projectId, t.caseId], foreignColumns: [testCase.projectId, testCase.id] }),
     foreignKey({ columns: [t.projectId, t.environmentId], foreignColumns: [environment.projectId, environment.id] }),
@@ -74,6 +71,10 @@ export const executionAttempt = pgTable(
     id: id(),
     projectId: uuid('project_id').notNull(),
     executionId: uuid('execution_id').notNull(),
+    /** この試行を作った実行操作。再実行では、初回とは別の操作になる */
+    batchId: uuid('batch_id').notNull(),
+    /** 接続先が空くのを待つ順番 */
+    queueNo: bigint('queue_no', { mode: 'number' }).generatedAlwaysAsIdentity(),
     attemptNo: integer('attempt_no').notNull(),
     requestedBy: uuid('requested_by').notNull().references(() => appUser.id),
     specRevisionId: uuid('spec_revision_id').notNull(),
@@ -93,6 +94,8 @@ export const executionAttempt = pgTable(
     /** 同じ実行の試行を同時に二つ動かさない */
     uniqueIndex('execution_attempt_active').on(t.executionId).where(sql`${t.finishedAt} is null`),
     index().on(t.projectId, t.status),
+    index().on(t.batchId),
+    foreignKey({ columns: [t.projectId, t.batchId], foreignColumns: [runBatch.projectId, runBatch.id] }),
     foreignKey({ columns: [t.projectId, t.executionId], foreignColumns: [execution.projectId, execution.id] }),
     foreignKey({ columns: [t.projectId, t.specRevisionId], foreignColumns: [assetRevision.projectId, assetRevision.id] }),
     foreignKey({ columns: [t.projectId, t.caseRevisionId], foreignColumns: [assetRevision.projectId, assetRevision.id] }),
@@ -149,6 +152,7 @@ export const stepExecution = pgTable(
     unique().on(t.projectId, t.id),
     index('step_execution_due').on(t.nextCheckAt).where(sql`${t.nextCheckAt} is not null`),
     index('step_execution_in_flight').on(t.endpointId).where(sql`${t.status} in ('SUBMITTING', 'RUNNING')`),
+    index('step_execution_queue').on(t.endpointId).where(sql`${t.status} = 'READY'`),
     foreignKey({ columns: [t.projectId, t.endpointId], foreignColumns: [systemEndpoint.projectId, systemEndpoint.id] }),
     foreignKey({ columns: [t.projectId, t.attemptId], foreignColumns: [executionAttempt.projectId, executionAttempt.id] }),
   ],
@@ -168,11 +172,15 @@ export const stepSubmission = pgTable(
     apiBaseUrl: text('api_base_url').notNull(),
     apiBuild: text('api_build'),
     externalRunId: text('external_run_id'),
+    /** 既存APIが返した、シナリオ内の手順ごとの結果 */
+    externalSteps: json('external_steps'),
     outcome: submissionOutcome('outcome').notNull().default('pending'),
     /** 照合の根拠: 業務キー、照会結果、確認者 */
     reconciliation: json('reconciliation'),
     reconciledBy: uuid('reconciled_by').references(() => appUser.id),
     submittedAt: at('submitted_at').notNull().defaultNow(),
+    /** これを過ぎても応答が記録されなければ、送信したWorkerが止まったとみなす */
+    deadlineAt: at('deadline_at').notNull(),
     settledAt: at('settled_at'),
   },
   (t) => [unique().on(t.stepExecutionId, t.submissionNo)],

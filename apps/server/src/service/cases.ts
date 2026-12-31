@@ -1,4 +1,4 @@
-import type { CellValue, Values, Verdict } from '@pws/shared'
+import type { AttemptStatus, CellValue, Values, Verdict } from '@pws/shared'
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { specColumn, testCase, testSpec } from '../db/schema/index.js'
 import { audit, type Ctx, type Queryable, requireRole, type Tx } from './context.js'
@@ -7,7 +7,7 @@ import { once } from './idempotency.js'
 import { caseHash, recordChange, writeCases } from './specs.js'
 
 export type CaseState = {
-  id: string; latest: Verdict; first: Verdict; attempts: number; running: boolean; executedAt: string | null
+  id: string; latest: Verdict; first: Verdict; attempts: number; running: boolean; status: AttemptStatus | null; executedAt: string | null
   /** 最新結果が、現在の内容ではなく編集前の内容に対するもの */
   stale: boolean
   executionId: string | null; attemptId: string | null
@@ -25,7 +25,7 @@ export async function selectCaseStates(db: Queryable, specId: string, { q, verdi
   const like = q ? `%${q.replace(/[\\%_]/g, '\\$&')}%` : undefined
   const { rows } = await db.execute<CaseState>(sql`
     select c.id, coalesce(e.latest_verdict, 'PENDING') as latest, coalesce(e.first_verdict, 'PENDING') as first, coalesce(e.attempt_count, 0) as attempts,
-      a.id is not null and a.finished_at is null as running, a.finished_at as "executedAt", e.id as "executionId", a.id as "attemptId",
+      a.id is not null and a.finished_at is null as running, a.status, a.finished_at as "executedAt", e.id as "executionId", a.id as "attemptId",
       coalesce(cr.content_hash <> c.content_hash or sr.content_hash <> s.content_hash, false) as stale
     from test_case c
     join test_spec s on s.id = c.spec_id
