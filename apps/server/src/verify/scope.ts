@@ -80,6 +80,8 @@ export function resolvePath(path: string, scope: Scope, depth = 0): Resolved {
       if (!entry) return missing(`環境別の値 ${rest.join('.')} がこの環境にありません`)
       if ('value' in entry) return cell(entry.value, false)
       const secret = scope.secrets?.get(entry.secretId)
+      // 実行時に復号していない秘密値を、空文字として送らない
+      if (scope.secrets && secret === undefined) return missing(`環境別の値 ${rest.join('.')} の秘密値を用意できませんでした`)
       return { state: 'ok', value: { k: 'text', v: secret ?? '' }, sensitive: true, secret: true }
     }
     case 'run': {
@@ -100,6 +102,22 @@ export function resolvePath(path: string, scope: Scope, depth = 0): Resolved {
 
 export const resolveBinding = (b: Binding, scope: Scope): Resolved =>
   b.from === 'ref' ? resolvePath(b.path, scope) : b.value.k === 'ref' ? resolvePath(b.value.path, scope) : { state: 'ok', value: b.value, sensitive: false }
+
+/** 手順や値が使う共通データと環境別の値。その中の参照も、最後までたどる */
+export function referencedAssets(roots: readonly unknown[], { shared, env }: Pick<Scope, 'shared' | 'env'>): { shared: Set<string>; env: Set<string> } {
+  const seen = { shared: new Set<string>(), env: new Set<string>() }
+  const scan = (data: unknown): void => {
+    for (const [, head, rest] of JSON.stringify(data).matchAll(/"path":"(shared|env)\.([^"]+)"/g)) {
+      const key = head === 'env' ? rest! : rest!.split('.')[0]!
+      const [found, target] = head === 'env' ? [seen.env, own(env, key)] : [seen.shared, own(shared, key)]
+      if (!target || found.has(key)) continue
+      found.add(key)
+      scan(target)
+    }
+  }
+  for (const r of roots) scan(r)
+  return seen
+}
 
 /** 参照の書式と、参照先の工程・列が定義にあるかを調べる。共通データと環境は環境ごとに違うため、実行前検査で調べる */
 export function checkReference(path: string, def: Definition, steps: ReadonlySet<string>, variables: ReadonlySet<string>): string | undefined {

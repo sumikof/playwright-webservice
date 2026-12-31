@@ -241,6 +241,14 @@ describe('CSV', () => {
     expect(saved.values).toMatchObject({ name1: text('東京'), pw: text('himitsu') })
     expect(await x.codes()).toBe('C1,C2,C3')
   })
+  it('編集していない入力エラーの値を、正しい値に変えない', async () => {
+    const x = await csvSetup()
+    for (const raw of ['1E5', '=1+1', '12:30', '-5x', '1/5', '十個']) {
+      const version = (await x.get(x.a)).version
+      expect((await x.save({ updates: [{ id: x.a, version, values: { qty: { k: 'invalid', raw, reason: 'number' } } }] })).status).toBe(200)
+      expect((await x.plan((await x.exported()).body)).body, raw).toMatchObject({ unchanged: 2, updates: [] })
+    }
+  })
   it('出力した後に変更された行を示す', async () => {
     const x = await csvSetup()
     const csv = (await x.exported()).body.replace("'0012", '東京')

@@ -1,9 +1,11 @@
 import { type AttemptStatus, type CellValue, hasRole, type ProjectRole, type Values, type Verdict } from '@pws/shared'
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
-import { specColumn, testCase, testSpec } from '../db/schema/index.js'
+import { sharedDataSet, specColumn, testCase, testSpec } from '../db/schema/index.js'
+import { contentHash } from '../engine/contract.js'
 import { audit, type Ctx, hideUnless, type Queryable, requireRole, type Tx } from './context.js'
 import { AppError, type Issue, notFound, uniqueOr } from './errors.js'
 import { once } from './idempotency.js'
+import { loadAssets, pickEnv } from './preflight.js'
 import { caseHash, recordChange, writeCases } from './specs.js'
 
 export type CaseState = {
@@ -11,6 +13,8 @@ export type CaseState = {
   /** 最新結果が、現在の内容ではなく編集前の内容に対するもの */
   stale: boolean
   executionId: string | null; attemptId: string | null
+  /** 最新結果の環境。環境を替えて実行しても、最後に始めた試行を最新とする */
+  environment: string | null
 }
 export interface CaseFilter { q?: string | undefined; verdicts?: Verdict[] | undefined; caseIds?: string[] | undefined }
 
@@ -29,21 +33,50 @@ export async function selectCaseStates(db: Queryable, specId: string, { q, verdi
   const visible = q && !hasRole(role, 'designer') ? [...await visibleColumns(db, specId)] : undefined
   const like = q ? `%${q.replace(/[\\%_]/g, '\\$&')}%` : undefined
   const { rows } = await db.execute<CaseState>(sql`
-    select c.id, coalesce(e.latest_verdict, 'PENDING') as latest, coalesce(e.first_verdict, 'PENDING') as first, coalesce(e.attempt_count, 0) as attempts,
-      a.id is not null and a.finished_at is null as running, a.status, a.finished_at as "executedAt", e.id as "executionId", a.id as "attemptId",
+    select c.id, coalesce(a.latest_verdict, 'PENDING') as latest, coalesce(a.first_verdict, 'PENDING') as first, coalesce(a.attempt_count, 0) as attempts,
+      a.id is not null and a.finished_at is null as running, a.status, a.finished_at as "executedAt", a.execution_id as "executionId", a.id as "attemptId", n.name as environment,
       coalesce(cr.content_hash <> c.content_hash or sr.content_hash <> s.content_hash, false) as stale
     from test_case c
     join test_spec s on s.id = c.spec_id
-    left join lateral (select * from execution where case_id = c.id order by created_at desc limit 1) e on true
-    left join lateral (select * from execution_attempt where execution_id = e.id order by attempt_no desc limit 1) a on true
+    left join lateral (
+      select t.*, e.latest_verdict, e.first_verdict, e.attempt_count, e.environment_id from execution e join execution_attempt t on t.execution_id = e.id
+      where e.case_id = c.id order by t.queue_no desc limit 1) a on true
+    left join environment n on n.id = a.environment_id
     left join asset_revision cr on cr.id = a.case_revision_id
     left join asset_revision sr on sr.id = a.spec_revision_id
     where c.spec_id = ${specId} and c.deleted_at is null
       ${like ? sql`and (c.code ilike ${like} or c.name ilike ${like} or c.note ilike ${like} or exists (select 1 from jsonb_each(c."values") v where ${visible ? sql`v.key = any(${sql.param(visible)}::text[]) and` : sql``} coalesce(v.value->>'v', v.value->>'raw', v.value->>'path') ilike ${like}))` : sql``}
-      ${verdicts ? sql`and coalesce(e.latest_verdict, 'PENDING')::text = any(${sql.param(verdicts)}::text[])` : sql``}
+      ${verdicts ? sql`and coalesce(a.latest_verdict, 'PENDING')::text = any(${sql.param(verdicts)}::text[])` : sql``}
       ${caseIds ? sql`and c.id = any(${sql.param(caseIds)}::uuid[])` : sql``}
     order by c.position, c.id`)
-  return rows
+  const outdated = await withOldAssets(db, rows.flatMap((r) => (r.attemptId && !r.stale ? [r.attemptId] : [])))
+  return outdated.size === 0 ? rows : rows.map((r) => (r.attemptId && outdated.has(r.attemptId) ? { ...r, stale: true } : r))
+}
+
+/** 使った共通データか環境別の値が、その後に変わった試行。共通データは、行ではなく1つの表の単位で比べる */
+async function withOldAssets(db: Queryable, attemptIds: string[]): Promise<Set<string>> {
+  if (attemptIds.length === 0) return new Set()
+  const ids = sql`${sql.param(attemptIds)}::uuid[]`
+  const { rows: used } = await db.execute<{ id: string; projectId: string; environmentId: string; type: string; assetId: string; hash: string; content: unknown }>(sql`
+    select r.id, r.project_id as "projectId", u.environment_id as "environmentId", r.asset_type as type, r.asset_id as "assetId", r.content_hash as hash, case when r.asset_type = 'environment' then r.content end as content
+    from (select distinct aa.revision_id, e.environment_id from attempt_asset aa join execution_attempt t on t.id = aa.attempt_id join execution e on e.id = t.execution_id where aa.attempt_id = any(${ids})) u
+    join asset_revision r on r.id = u.revision_id`)
+  const old: { id: string; environmentId: string }[] = []
+  for (const [environmentId, list] of Map.groupBy(used, (u) => u.environmentId)) {
+    const assets = await loadAssets(db, list[0]!.projectId, environmentId)
+    const codes = new Map((await db.select({ id: sharedDataSet.id, code: sharedDataSet.code }).from(sharedDataSet).where(eq(sharedDataSet.projectId, list[0]!.projectId))).map((s) => [s.id, s.code]))
+    for (const u of list) {
+      const code = codes.get(u.assetId) ?? ''
+      const now = u.type === 'environment' ? pickEnv(assets.env, Object.keys(u.content as object)) : Object.hasOwn(assets.shared, code) ? { code, ...assets.shared[code]! } : null
+      if (contentHash(now) !== u.hash) old.push({ id: u.id, environmentId })
+    }
+  }
+  if (old.length === 0) return new Set()
+  const { rows } = await db.execute<{ id: string }>(sql`
+    select distinct aa.attempt_id as id from attempt_asset aa join execution_attempt t on t.id = aa.attempt_id join execution e on e.id = t.execution_id
+    join jsonb_to_recordset(${JSON.stringify(old)}::jsonb) as o(id uuid, "environmentId" uuid) on o.id = aa.revision_id and o."environmentId" = e.environment_id
+    where aa.attempt_id = any(${ids})`)
+  return new Set(rows.map((r) => r.id))
 }
 
 export async function requireSpec(db: Queryable, projectId: string, specId: string): Promise<void> {

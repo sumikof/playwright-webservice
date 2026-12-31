@@ -39,9 +39,16 @@ const forTraceViewer = secureHeaders({ contentSecurityPolicy: { ...POLICY, fontS
 const forArtifact = secureHeaders({ contentSecurityPolicy: { defaultSrc: ["'none'"], sandbox: [], frameAncestors: ["'none'"] } })
 const ARTIFACT_PATH = /\/artifacts\/[^/]+\/content$/
 
-/** NUL 文字は PostgreSQL に保存できない。「\\u0000」という文字の並びは値として使えるため、区別する */
+/** NUL と、対になっていないサロゲート（途中で切れた絵文字など）は PostgreSQL に保存できない。「\\u0000」という文字の並びは値として使えるため、区別する */
+const hasLoneSurrogate = (json: string): boolean => {
+  // 対になっていないものだけが、書き出すときに \\udXXX の形になる
+  try { return /(?<!\\)(?:\\\\)*\\ud[89a-f]/.test(JSON.stringify(JSON.parse(json))) } catch { return false }
+}
 const rejectNul: MiddlewareHandler = async (c, next) => {
-  if (c.req.header('content-type')?.includes('json') && /(?<!\\)(?:\\\\)*\\u0000/.test(await c.req.text())) throw new AppError('VALIDATION_FAILED', '保存できない制御文字（NUL）が含まれています')
+  if (c.req.header('content-type')?.includes('json')) {
+    const text = await c.req.text()
+    if (/(?<!\\)(?:\\\\)*\\u0000/.test(text) || (/\\ud[89a-f]/i.test(text) && hasLoneSurrogate(text))) throw new AppError('VALIDATION_FAILED', '保存できない文字（NUL か、途中で切れた文字）が含まれています')
+  }
   await next()
 }
 

@@ -23,7 +23,10 @@ export const TIMING = {
   backoffMin: 10, backoffMax: 300,
   /** 予定時刻をこれだけ過ぎた工程は、ジョブが失われたとみなす */
   sweepGrace: 3,
+  /** 内部エラーの後、やり直すまで */
+  postponeDelay: 30,
 }
+const INTERNAL = '処理中に内部エラーが起きました。自動でやり直します'
 export interface EngineDeps { db: Db; settings: Settings; timing?: Partial<typeof TIMING> }
 
 type Submission = typeof stepSubmission.$inferSelect
@@ -65,7 +68,11 @@ export class Engine {
   }
 
   private async next(tx: Tx, a: Attempt, step: StepRow): Promise<Send | Poll | undefined> {
-    if (step.kind !== 'operation' || !step.endpointId) return undefined
+    if (step.kind !== 'operation') {
+      if (step.status === 'READY') await a.commit()
+      return undefined
+    }
+    if (!step.endpointId) return undefined
     if (step.status === 'READY') return this.claim(tx, a, step, step.endpointId)
     const sub = await lastSubmission(tx, step.id)
     if (step.status === 'SUBMITTING' && sub && sub.deadlineAt < new Date()) {
@@ -128,6 +135,7 @@ export class Engine {
     } catch (err) {
       // 秘密値を復号できない、接続先が許可されていないなど、設定を直さないと進めない
       if (!(err instanceof AppError)) throw err
+      // まだ何も送っていないため、エラーにしてよい。待たせると、同じ接続先のほかの工程まで止まる
       await a.change(step, { type: 'failedLocally' }, { error: { message: err.code === 'NOT_FOUND' ? '手順が使う秘密値が削除されています' : err.message }, verdict: 'ERROR' })
       await a.commit()
       return undefined
@@ -223,7 +231,7 @@ export class Engine {
     const due = await db.transaction(async (tx) => {
       const rows = await tx.select({ id: stepExecution.id }).from(stepExecution).where(lt(stepExecution.nextCheckAt, seconds(-this.timing.sweepGrace))).orderBy(stepExecution.nextCheckAt).limit(500).for('update', { skipLocked: true })
       if (rows.length === 0) return 0
-      await tx.update(stepExecution).set({ nextCheckAt: seconds(this.timing.submitDeadline) }).where(inArray(stepExecution.id, rows.map((r) => r.id)))
+      await tx.update(stepExecution).set({ nextCheckAt: sql`case when ${stepExecution.status} = 'READY' and ${stepExecution.endpointId} is not null then null else ${seconds(this.timing.submitDeadline).toISOString()}::timestamptz end` }).where(inArray(stepExecution.id, rows.map((r) => r.id)))
       await settings.enqueue(tx, rows.map((r) => r.id))
       return rows.length
     })
@@ -232,11 +240,18 @@ export class Engine {
     return due
   }
 
-  /** 想定外の例外。工程を放置せず、理由を示して少し後にやり直す */
+  /** 想定外の例外。工程を放置せず、理由を示して少し後にやり直す。同じ失敗を繰り返すときは、接続先を占有し続けないよう終わらせる */
   async postpone(stepId: string): Promise<void> {
-    await this.deps.db.update(stepExecution)
-      .set({ reason: '処理中に内部エラーが起きました。自動でやり直します', nextCheckAt: seconds(30) })
-      .where(and(eq(stepExecution.id, stepId), inArray(stepExecution.status, ['READY', 'RUNNING'])))
+    await this.locked(stepId, async (tx, a, step) => {
+      if (step.status !== 'READY' && step.status !== 'RUNNING') return
+      if (step.status === 'READY' && step.reason === INTERNAL) {
+        await a.change(step, { type: 'failedLocally' }, { error: { message: '内部エラーのため、送信していません。管理者に連絡してください' }, verdict: 'ERROR' })
+        return a.commit()
+      }
+      const sub = step.status === 'RUNNING' ? await lastSubmission(tx, stepId) : undefined
+      if (sub && Date.now() - sub.submittedAt.getTime() > this.timing.externalLimit * 1000) return this.lost(tx, a, step, { type: 'externalUnknown' }, '接続先の結果を、内部エラーのため記録できませんでした')
+      await tx.update(stepExecution).set({ reason: INTERNAL, nextCheckAt: seconds(this.timing.postponeDelay) }).where(eq(stepExecution.id, stepId))
+    })
   }
 }
 

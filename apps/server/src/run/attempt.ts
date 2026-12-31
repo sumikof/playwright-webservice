@@ -7,8 +7,8 @@ import { type Access, openSecret } from '../service/environments.js'
 import type { Assets } from '../service/preflight.js'
 import { bindingsIn } from '../service/steps.js'
 import { ENGINE_VERSION, evaluateRule, MASK } from '../verify/evaluate.js'
-import { resolveBinding, type Resolved, type Scope, type Value } from '../verify/scope.js'
-import { masker } from './mask.js'
+import { referencedAssets, resolveBinding, type Resolved, type Scope, type Value } from '../verify/scope.js'
+import { maskAll, masker } from './mask.js'
 
 export type StepRow = typeof stepExecution.$inferSelect
 export type AttemptRow = typeof executionAttempt.$inferSelect
@@ -77,10 +77,10 @@ export class Attempt {
       return [code, asset]
     }))
     const env = (frozen.find((f) => f.type === 'environment')?.content ?? {}) as Assets['env']
-    const used = JSON.stringify([this.def, this.values, shared])
+    const used = referencedAssets([this.def, this.values], { shared, env }).env
     const secrets = new Map<string, string>()
     for (const [key, entry] of Object.entries(env)) {
-      if ('secretId' in entry && used.includes(`"env.${key}"`)) secrets.set(entry.secretId, await openSecret(this.access(), this.row.projectId, entry.secretId))
+      if ('secretId' in entry && used.has(key)) secrets.set(entry.secretId, await openSecret(this.access(), this.row.projectId, entry.secretId))
     }
     // 接続先が認証の情報をそのまま返しても、結果に残さない
     const endpoints = this.steps.flatMap((s) => (s.endpointId ? [s.endpointId] : []))
@@ -113,7 +113,13 @@ export class Attempt {
   }
 
   async mask<T>(v: T): Promise<T> {
-    return (await this.scope()).mask(v)
+    try {
+      return (await this.scope()).mask(v)
+    } catch (err) {
+      // 鍵の設定が失われても、工程を終わらせられるようにする
+      if (err instanceof AppError) return maskAll(v)
+      throw err
+    }
   }
 
   async change(step: StepRow, event: StepEvent, patch: Patch = {}): Promise<void> {
@@ -163,13 +169,16 @@ export class Attempt {
     if (def.kind === 'set_variable') {
       const { scope } = await this.scope()
       const resolve = await this.resolver()
+      const rows: (typeof runVariable.$inferInsert)[] = []
       for (const v of def.set) {
         const r = resolve(v.value)
         if (r.state !== 'ok') return this.fail(step, `${v.name}: ${r.state === 'missing' ? r.message : '値が決まりません'}`)
         if (r.sensitive) return this.fail(step, `${v.name}: 機密の値は変数に入れられません。使う工程で直接参照してください`)
-        await this.tx.insert(runVariable).values({ attemptId: this.row.id, name: v.name, value: r.value, sourceStepId: step.id })
         scope.run = { ...scope.run, [v.name]: { value: r.value, sensitive: false } }
+        rows.push({ attemptId: this.row.id, name: v.name, value: r.value, sourceStepId: step.id })
       }
+      // 途中で失敗したときに一部だけ残ると、やり直せなくなる
+      if (rows.length > 0) await this.tx.insert(runVariable).values(rows)
     }
     await this.complete(step, { type: 'finishedLocally' }, undefined)
   }

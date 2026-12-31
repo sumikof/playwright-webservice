@@ -357,7 +357,7 @@ describe('障害', () => {
     api.hooks.handle = (r, res) => {
       if (!isSubmit(r) || refused >= 2) return false
       refused++
-      res.writeHead(503).end('{}')
+      res.writeHead(503).end('{"error":{"message":"Queue is full"}}')
       return true
     }
     await run([a])
@@ -551,5 +551,140 @@ describe('証跡', () => {
     expect(items.map((i: { caseId: string; verdict: string }) => [i.caseId, i.verdict])).toEqual([[ids[0], 'PASS'], [ids[1], 'FAIL']])
     expect((await s.p.viewer.get(`${s.p.base}/batches`)).body.items).toMatchObject([{ id: batchId, specId: s.specId, specName: '受注' }])
     expect((await s.p.outsider.get(`${s.p.base}/batches/${batchId}/attempts`)).status).toBe(404)
+  })
+})
+
+/** 独立レビュー(Phase 1)で見つかった誤りが、戻らないことを確かめる */
+describe('レビューで見つかった誤り', () => {
+  const one = (op: (id: string) => string) => ({ key: 'order', name: '登録', kind: 'operation', operationId: op('order-create'), inputs: { customer: ref('input.customer') }, assertions: [eq('文言', 'steps.order.message', ref('expected.message'))] })
+  const addEnvironment = async (s: Awaited<ReturnType<typeof setup>>, name: string): Promise<string> => {
+    const id = (await s.p.admin.post(`${s.p.base}/environments`, { name })).body.id as string
+    const e = `${s.p.base}/environments/${id}/endpoints/${s.systemId}`
+    await s.p.admin.put(e, { apiBaseUrl: api.url, maxConcurrency: 2, allowSensitive: true, enabled: true }, 0)
+    expect((await s.p.designer.post(`${e}/sync`)).status).toBe(200)
+    return id
+  }
+  /** Worker と同じく、想定外の例外では postpone する */
+  const drainLikeWorker = async (using: Engine, max = 60): Promise<void> => {
+    for (let n = 0; n < max; n++) {
+      if (jobs.length === 0) { await new Promise((r) => setTimeout(r, 15)); await using.sweep(); if (jobs.length === 0) continue }
+      const j = jobs.shift()!
+      await new Promise((r) => setTimeout(r, Math.max(0, j.at - Date.now())))
+      await using.handle(j.id).catch(() => using.postpone(j.id))
+    }
+  }
+  const impatient = (more = {}) => new Engine({ db: t.db, settings, timing: { ...FAST, sweepGrace: 0, postponeDelay: 0.01, ...more } })
+
+  it('環境を替えて実行しても、最後に始めた試行の結果を表に示す', async () => {
+    const s = await setup({ steps: (op) => [one(op)] })
+    const [a] = await s.addCases(ok('A')) as [string]
+    const other = await addEnvironment(s, 'IT環境')
+    await s.run([a])
+    await drain()
+    await s.run([a], { environmentId: other })
+    await drain()
+    expect((await s.states()).get(a)).toMatchObject({ latest: 'PASS', environment: 'IT環境' })
+    api.behaviour.run = () => ({ status: 'passed', data: { message: '違う文言' } })
+    await s.run([a])
+    await drain()
+    expect((await s.states()).get(a)).toMatchObject({ latest: 'FAIL', environment: 'ST', attempts: 2 })
+  })
+  it('結果の確定で、入力していない項目を空文字とみなさない。配列の中の項目も入力できる', async () => {
+    const s = await setup({ steps: (op) => [{ ...one(op), assertions: [{ name: 'a', enabled: true, rule: { op: 'isBlank', actual: ref('steps.order.message') } }, eq('明細', 'steps.order.items.0.code', { from: 'const', value: text('X1') })] }] })
+    const [a] = await s.addCases(ok('A')) as [string]
+    api.behaviour.run = () => ({ status: 'interrupted' })
+    await s.run([a])
+    await drain()
+    const step = (await s.attempt(a)).steps[0]
+    expect(step).toMatchObject({ status: 'RECONCILE', neededOutputs: ['message', 'items.0.code'] })
+    const refused = await s.act(step.id, 'reconcile', { result: 'done', comment: '確認', output: { 'items.0.code': 'X1' } })
+    expect(refused.body.error.issues).toEqual([{ path: 'output.message', message: expect.stringContaining('入力してください') }])
+    expect((await s.act(step.id, 'reconcile', { result: 'done', comment: '確認', output: { message: '登録', 'items.0.code': 'X1' } })).status).toBe(204)
+    expect((await s.attempt(a)).steps[0].assertions.map((x: { verdict: string }) => x.verdict)).toEqual(['FAIL', 'PASS'])
+  })
+  it('途中で切れた文字を含む結果も保存し、接続先を占有し続けない', async () => {
+    const s = await setup({ maxConcurrency: 1, steps: (op) => [one(op)] })
+    const [a, b] = await s.addCases(ok('A'), ok('B')) as [string, string]
+    api.behaviour.run = () => ({ status: 'passed', data: { message: '登録\ud83d', '\ud83d': 1 } })
+    await s.run([a, b])
+    await drain()
+    for (const id of [a, b]) expect((await s.attempt(id)).steps[0]).toMatchObject({ status: 'COMPLETED', output: { message: '登録\ufffd' } })
+  })
+  it('鍵を失っても、照会は期限で終わり、送る前の工程はエラーになって後続を止めない', async () => {
+    const s = await setup({ maxConcurrency: 1, allowSensitive: true, steps: (op) => [{ ...one(op), inputs: { customer: ref('input.customer'), password: ref('input.password') } }] })
+    await s.p.admin.put(`${s.p.base}/secrets/pw`, { value: 'himitsu-1' })
+    expect((await s.p.admin.put(`${s.p.base}/environments/${s.envId}/values/pw`, { secretName: 'pw' }, 0)).status).toBe(204)
+    const usesSecret = { ...ok('A'), password: { k: 'ref', path: 'env.pw' } }
+    const [a, b, c] = await s.addCases(usesSecret, usesSecret, ok('C')) as [string, string, string]
+    api.behaviour.run = (_id, input) => (input.customer === 'A' ? undefined : { status: 'passed', data: { message: '登録しました' } })
+    await s.run([a, b, c])
+    await drain(1)
+    expect((await s.attempt(a)).steps[0].status).toBe('RUNNING')
+    await sql(`update secret set key_id = 'lost' where project_id = $1`, [s.p.id])
+    await drainLikeWorker(impatient({ externalLimit: 0.2 }), 40)
+    expect((await s.attempt(a)).steps[0].status).toBe('RECONCILE')
+    expect((await s.attempt(b)).steps[0]).toMatchObject({ status: 'ERROR', error: { message: expect.stringContaining('復号できません') } })
+    expect((await s.states()).get(c).latest).toBe('PASS')
+  })
+  it('環境別の値から参照した秘密値と共通データも、正しく送る', async () => {
+    const s = await setup({ allowSensitive: true, steps: (op) => [{ ...one(op), inputs: { customer: ref('env.who'), password: ref('env.pw2') } }] })
+    const put = (key: string, body: object) => s.p.admin.put(`${s.p.base}/environments/${s.envId}/values/${key}`, body, 0)
+    await s.p.admin.put(`${s.p.base}/secrets/pw`, { value: 'himitsu-1' })
+    const id = (await s.p.designer.post(`${s.p.base}/shared-data`, { code: 'cust', name: '得意先' })).body.id
+    const { role: _r, ...code } = column('code')
+    await s.p.designer.patch(`${s.p.base}/shared-data/${id}`, 1, { columns: [code] })
+    const row = randomUUID()
+    expect((await s.p.designer.batch(`${s.p.base}/shared-data/${id}/rows/batchUpdate`, { creates: [{ id: row, key: 'A', environmentId: null, values: { code: text('001') } }] })).status).toBe(200)
+    for (const [k, v] of [['pw', { secretName: 'pw' }], ['pw2', { value: { k: 'ref', path: 'env.pw' } }], ['who', { value: { k: 'ref', path: 'shared.cust.A.code' } }], ['other', { value: text('1') }]] as const) expect((await put(k, v)).status).toBe(204)
+    const [a] = await s.addCases(ok('A')) as [string]
+    await s.run([a])
+    await drain()
+    expect(submits()[0]!.body).toMatchObject({ customer: '001', password: 'himitsu-1' })
+    // 使っていない値を変えても編集前にせず、使った共通データを変えたら編集前にする
+    expect((await s.p.admin.put(`${s.p.base}/environments/${s.envId}/values/other`, { value: text('2') }, 1)).status).toBe(204)
+    expect((await s.states()).get(a)).toMatchObject({ latest: 'PASS', stale: false })
+    expect((await s.p.designer.batch(`${s.p.base}/shared-data/${id}/rows/batchUpdate`, { updates: [{ id: row, version: 1, values: { code: text('002') } }] })).status).toBe(200)
+    expect((await s.states()).get(a)).toMatchObject({ latest: 'PASS', stale: true })
+  })
+  it('空文字の期待値で「含む」などを使うと、実行前に知らせる', async () => {
+    const s = await setup({ steps: (op) => [{ ...one(op), assertions: [{ name: 'a', enabled: true, rule: { op: 'contains', actual: ref('steps.order.message'), expected: ref('expected.message') } }] }] })
+    const [a, b] = await s.addCases(ok('A', '1', ''), { customer: text('B') }) as [string, string]
+    const checked = (await s.p.viewer.post(`${s.base}/check`, { environmentId: s.envId, caseIds: [a, b] })).body
+    expect(checked).toMatchObject({ runnable: 1, cases: [{ id: a, findings: [{ level: 'error', message: expect.stringContaining('空文字') }] }] })
+  })
+  it('値の設定が途中で失敗しても、やり直せる', async () => {
+    const s = await setup({ steps: (op) => [one(op), { key: 'v', name: '値', kind: 'set_variable', assertions: [], set: [{ name: 'x', value: ref('run.id') }, { name: 'y', value: ref('steps.order.nothing') }] }] })
+    const [a] = await s.addCases(ok('A')) as [string]
+    await s.run([a])
+    await drain()
+    const step = (await s.attempt(a)).steps[1]
+    expect(step.status).toBe('ERROR')
+    expect((await s.act(step.id, 'retry', { confirmedNotExecuted: false })).status).toBe(204)
+    expect((await s.attempt(a))).toMatchObject({ status: 'ERROR', variables: [] })
+  })
+  it('新しい実行があるケースでは、古い実行の工程をやり直せない', async () => {
+    const s = await setup({ steps: (op) => [one(op)] })
+    const [a] = await s.addCases(ok('CRASH')) as [string]
+    await s.run([a])
+    await drain()
+    const old = (await s.attempt(a)).steps[0]
+    expect(old.status).toBe('ERROR')
+    expect((await s.run([a], { fresh: true })).body.started).toBe(1)
+    expect((await s.act(old.id, 'retry', { confirmedNotExecuted: true })).body.error.message).toContain('より新しい実行')
+  })
+  it('自システム内の工程から始まる実行は Worker が進め、ジョブが失われても回復する', async () => {
+    const s = await setup({ steps: (op) => [{ key: 'v', name: '値', kind: 'set_variable', assertions: [], set: [{ name: 'x', value: ref('run.id') }] }, one(op)] })
+    const ids = await s.addCases(...Array.from({ length: 1000 }, (_, i) => ok(`C${i}`)))
+    const started = performance.now()
+    const { batchId } = (await s.run(ids)).body
+    expect(performance.now() - started).toBeLessThan(3000)
+    expect(jobs).toHaveLength(1000)
+    expect((await s.p.executor.post(`${s.p.base}/batches/${batchId}/cancel`)).status).toBe(200)
+    await s.run([ids[0]!])
+    jobs.length = 0
+    await sql(`update step_execution set next_check_at = now() - interval '10 seconds' where status = 'READY' and project_id = $1`, [s.p.id])
+    await engine.sweep()
+    await drain()
+    expect((await s.states()).get(ids[0]!).latest).toBe('PASS')
   })
 })

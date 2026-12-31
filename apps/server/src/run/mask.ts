@@ -17,13 +17,22 @@ export function masker(values: Iterable<string>): <T>(data: T) => T {
   // 長いものから置き換え、短い値が長い値の一部だけを隠すのを防ぐ
   const secrets = [...new Set([...values].flatMap(variants))].filter((v) => v.length >= MIN_LENGTH).sort((a, b) => b.length - a.length)
   const numbers = new Set(secrets.filter((v) => /^-?\d+(\.\d+)?$/.test(v)).map(Number))
-  const text = (s: string): string => secrets.reduce((acc, v) => acc.replaceAll(v, MASK), s).replaceAll('\u0000', '')
-  const walk = (v: unknown): unknown => {
-    if (typeof v === 'string') return text(v)
-    if (typeof v === 'number') return numbers.has(v) ? MASK : v
-    if (Array.isArray(v)) return v.map(walk)
-    if (typeof v === 'object' && v !== null) return Object.fromEntries(Object.entries(v).map(([k, x]) => [text(k), walk(x)]))
-    return v
-  }
-  return <T>(data: T) => walk(data) as T
+  const text = (s: string): string => secrets.reduce((acc, v) => acc.replaceAll(v, MASK), s).replaceAll('\u0000', '').toWellFormed()
+  return <T>(data: T) => walk(data, text, (n) => (numbers.has(n) ? MASK : n)) as T
+}
+
+function walk(v: unknown, text: (s: string) => string, number: (n: number) => unknown): unknown {
+  if (typeof v === 'string') return text(v)
+  if (typeof v === 'number') return number(v)
+  if (Array.isArray(v)) return v.map((x) => walk(x, text, number))
+  if (typeof v === 'object' && v !== null) return Object.fromEntries(Object.entries(v).map(([k, x]) => [text(k), walk(x, text, number)]))
+  return v
+}
+
+/** 何を伏せるべきか分からないときは、項目名のほかをすべて伏せる */
+export const maskAll = <T>(data: T): T => {
+  if (typeof data === 'string') return '（秘密値を復号できないため、内容を表示できません）' as T
+  if (Array.isArray(data)) return data.map(maskAll) as T
+  if (typeof data === 'object' && data !== null) return Object.fromEntries(Object.entries(data).map(([k, v]) => [k, maskAll(v)])) as T
+  return (typeof data === 'number' ? 0 : data) as T
 }

@@ -36,6 +36,8 @@ export async function startWorker(boss: PgBoss, engine: Engine, logger: Logger, 
   return async () => {
     stopped = true
     clearTimeout(timer)
+    // 新しい工程を受け取るのを先にやめる。止まる直前に送ると、応答を記録できず結果不明になる
+    await boss.offWork(STEP_QUEUE, { wait: false })
     await running
     await collecting
   }

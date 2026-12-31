@@ -43,7 +43,7 @@ export function ResultPanel({ projectId, row, columns, role, tick, onChanged }: 
   if (latestSeen !== state.attemptId) { setLatestSeen(state.attemptId); setChosen(undefined) }
   const attemptId = chosen ?? state.attemptId
   return (
-    <AttemptResult {...{ projectId, attemptId, role, tick, onChanged }} stale={isStale(row)} badge={<VerdictBadge verdict={state.latest} status={state.status} stale={isStale(row)} />}
+    <AttemptResult {...{ projectId, attemptId, role, tick, onChanged }} stale={isStale(row)} badge={<VerdictBadge verdict={state.latest} status={state.status} stale={isStale(row)} environment={state.environment} />}
       more={[
         { name: '試行履歴', body: (open) => (attemptId ? <Attempts {...{ projectId, tick }} caseId={row.id} current={attemptId} onOpen={(id) => { setChosen(id); open() }} /> : NOT_RUN) },
         { name: '変更履歴', body: () => (row.saved ? <History path={`/projects/${projectId}/cases/${row.id}/history`} titles={new Map(columns.map((c) => [c.key, c.title]))} reloadKey={row.saved} /> : <p className="empty">まだ保存していないケースです</p>) },
@@ -141,7 +141,8 @@ function ReconcileBox({ projectId, step, enabled, onChanged }: { projectId: stri
       <pre>{Object.entries((step.input ?? {}) as object).map(([k, v]) => `${k}: ${show(v)}`).join('\n')}</pre>
       {enabled && (
         <Form submit="確定する" className="line" onSubmit={async ({ comment = '', ...values }) => {
-          const output = Object.fromEntries(step.neededOutputs.map((p) => { const v = parseCell(values[`output.${p}`] ?? '', { type: 'text' }); return [p, v.k === 'null' ? null : v.k === 'text' ? v.v : ''] }))
+          // 空欄は送らず、サーバーに入力を求めさせる。空文字にすると、確かめていないのに検証が合格することがある
+          const output = Object.fromEntries(step.neededOutputs.flatMap((p): [string, string | null][] => { const v = parseCell(values[`output.${p}`] ?? '', { type: 'text' }); return v.k === 'null' ? [[p, null]] : v.k === 'text' ? [[p, v.v]] : v.k === 'ref' ? [[p, values[`output.${p}`] ?? '']] : [] }))
           await api('POST', `/projects/${projectId}/step-executions/${step.id}/reconcile`, { body: { result, comment, ...(result === 'done' && { output }) } })
           onChanged()
         }}>
@@ -151,7 +152,7 @@ function ReconcileBox({ projectId, step, enabled, onChanged }: { projectId: stri
                 <label key={v} className="check"><input type="radio" name="kind" required checked={result === v} onChange={() => setResult(v)} />{label}</label>
               ))}
             </div>
-            {result === 'done' && step.neededOutputs.map((p) => <label key={p}>{p} <input name={`output.${p}`} aria-label={`結果の ${p}`} aria-invalid={issue(`output.${p}`) !== undefined} title="後の工程と検証で使う値。NULL は NULL と入力" /></label>)}
+            {result === 'done' && step.neededOutputs.map((p) => <label key={p}>{p} <input name={`output.${p}`} aria-label={`結果の ${p}`} aria-invalid={issue(`output.${p}`) !== undefined} title="後の工程と検証で使う値。NULL は NULL、空文字は &quot;&quot; と入力" /></label>)}
             <label>確認した内容 <input name="comment" required aria-invalid={issue('comment') !== undefined} placeholder="受注一覧で受注番号を確認 など" /></label>
           </>}
         </Form>

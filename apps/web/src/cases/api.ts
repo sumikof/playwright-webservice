@@ -6,10 +6,10 @@ import type { TableColumn } from '../table/TableEditor'
 export interface Folder { id: string; parentId: string | null; name: string; version: number }
 export interface SpecSummary { id: string; folderId: string | null; code: string; name: string; caseCount: number; version: number }
 export interface Spec extends Definition { id: string; kind: string; folderId: string | null; code: string; name: string; version: number }
-export interface CaseState { id: string; latest: Verdict; first: Verdict; attempts: number; running: boolean; status: AttemptStatus | null; stale: boolean; executedAt: string | null; executionId: string | null; attemptId: string | null }
+export interface CaseState { id: string; latest: Verdict; first: Verdict; attempts: number; running: boolean; status: AttemptStatus | null; stale: boolean; executedAt: string | null; executionId: string | null; attemptId: string | null; environment: string | null }
 export interface Case { id: string; version: number; code: string; name: string; note: string; tags: string[]; values: Values }
 
-export const NO_RESULT: Omit<CaseState, 'id'> = { latest: 'PENDING', first: 'PENDING', attempts: 0, running: false, status: null, stale: false, executedAt: null, executionId: null, attemptId: null }
+export const NO_RESULT: Omit<CaseState, 'id'> = { latest: 'PENDING', first: 'PENDING', attempts: 0, running: false, status: null, stale: false, executedAt: null, executionId: null, attemptId: null, environment: null }
 
 const plain = { type: 'text', plain: true } as const
 /** どの仕様にもある列。値はケースの項目として保存する */

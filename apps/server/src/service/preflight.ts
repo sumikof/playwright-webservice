@@ -1,13 +1,13 @@
 import { type CellValue, type Definition, ruleOf, type SideEffect, UNSET, validateCell, type Values } from '@pws/shared'
 import { and, eq, inArray, isNull, or } from 'drizzle-orm'
 import { endpointOperation, environment, environmentValue, operation, operationContract, sharedDataRow, sharedDataSet, systemEndpoint, targetSystem, testCase } from '../db/schema/index.js'
-import { SECRET_IN_CHECK } from '../verify/evaluate.js'
+import { EMPTY_EXPECTED, isMeaningless, SECRET_IN_CHECK } from '../verify/evaluate.js'
 import { buildInput } from '../verify/input.js'
 import { type EnvEntry, resolveBinding, type Scope, type SharedAsset } from '../verify/scope.js'
 import { type Ctx, type Queryable, requireRole } from './context.js'
 import { notFound } from './errors.js'
 import { loadDefinition } from './specs.js'
-import { bindingsIn } from './steps.js'
+import { bindingsIn, checksIn } from './steps.js'
 
 export interface Finding { level: 'error' | 'warning'; /** 工程の参照名、または列の参照名 */ at: string; message: string }
 export interface Assets { shared: Record<string, SharedAsset>; env: Record<string, EnvEntry> }
@@ -27,6 +27,9 @@ export async function loadAssets(db: Queryable, projectId: string, environmentId
     env: Object.fromEntries(values.map((v) => [v.key, v.secretId ? { secretId: v.secretId } : { value: v.value as CellValue }])),
   }
 }
+
+/** 試行に残すのは、使う値だけ。ほかの値の変更で「編集前」にしない */
+export const pickEnv = (env: Assets['env'], keys: Iterable<string>): Assets['env'] => Object.fromEntries([...keys].sort().flatMap((k) => (Object.hasOwn(env, k) ? [[k, env[k]!]] : [])))
 
 export interface Target {
   operationId: string; kind: 'scenario' | 'query'; externalId: string; name: string; sideEffect: SideEffect; systemName: string
@@ -96,6 +99,10 @@ export function checkCase(def: Definition, targets: ReadonlyMap<string, Target>,
     }
     const checks = s.assertions.filter((a) => a.enabled).flatMap((a) => bindingsIn(a.rule))
     if (checks.map((b) => resolveBinding(b, scope)).some((r) => r.state === 'ok' && r.secret)) add('error', s.key, `${s.name}: ${SECRET_IN_CHECK}`)
+    for (const c of s.assertions.filter((a) => a.enabled).flatMap((a) => checksIn(a.rule))) {
+      const sides = [c.expected, c.to].flatMap((b) => (b ? [resolveBinding(b, scope)] : []))
+      if (sides.some((r) => r.state === 'ok' && isMeaningless(c, r.value))) add('error', s.key, `${s.name}: ${EMPTY_EXPECTED}`)
+    }
     for (const b of [...(s.kind === 'set_variable' ? s.set.map((v) => v.value) : []), ...checks]) {
       const r = resolveBinding(b, scope)
       if (r.state === 'missing') add('error', s.key, `${s.name}: ${r.message}`)

@@ -185,7 +185,12 @@ export async function deleteSecret({ db, actor }: Ctx, projectId: string, name: 
 export interface Access { db: Queryable; settings: Pick<Settings, 'secrets' | 'allowedHosts'> }
 export async function openSecret(ctx: Access, projectId: string, id: string): Promise<string> {
   const row = one(await ctx.db.select().from(secret).where(and(eq(secret.projectId, projectId), eq(secret.id, id))))
-  return requireBox(ctx).open(row, secretContext(projectId, id))
+  const box = requireBox(ctx)
+  try {
+    return box.open(row, secretContext(projectId, id))
+  } catch {
+    throw new AppError('INVALID_STATE', '秘密値を復号できません。サーバーの暗号鍵の設定を、管理者に確認してください')
+  }
 }
 
 // ---- 環境別の値 ----

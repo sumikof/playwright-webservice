@@ -4,7 +4,7 @@ import { compareDecimal, type Decimal, distance, formatDecimal, parseDecimal, ro
 import type { Resolved, Value } from './scope.js'
 
 /** 規則を変えたら上げる。結果に保存し、後から同じ条件で説明できるようにする */
-export const ENGINE_VERSION = 1
+export const ENGINE_VERSION = 2
 
 export interface Outcome {
   verdict: Extract<Verdict, 'PASS' | 'FAIL' | 'ERROR' | 'SKIP'>
@@ -73,6 +73,11 @@ const ORDER = {
   gt: [(c: number) => c > 0, 'より大きくありません'], gte: [(c: number) => c >= 0, '以上ではありません'],
 } as const
 
+export const EMPTY_EXPECTED = '期待値が空文字です。空文字は一致・不一致だけに使えます（検証しないときは未設定にします）'
+/** 空文字は、どの文字にも含まれ、どの文字よりも小さい。含む・以上などに使うと、実測によらず合格してしまう */
+export const isMeaningless = (check: Check, expected: Value): boolean =>
+  !UNARY_OPS.has(check.op) && check.op !== 'eq' && check.op !== 'ne' && expected.k === 'text' && (check.options?.trim ? expected.v.trim() : expected.v) === ''
+
 function evaluateCheck(check: Check, resolve: Resolve): Outcome {
   const o = check.options ?? {}
   const sides = { actual: resolve(check.actual), expected: check.expected && resolve(check.expected), to: check.to && resolve(check.to) }
@@ -104,6 +109,7 @@ function evaluateCheck(check: Check, resolve: Resolve): Outcome {
 
   const expected = sides.expected?.state === 'ok' ? sides.expected.value : undefined
   if (!expected || expected.k === 'invalid' || expected.k === 'unset') return done('ERROR', '期待値が指定されていません')
+  if (isMeaningless(check, expected) || (sides.to?.state === 'ok' && isMeaningless(check, sides.to.value))) return done('ERROR', EMPTY_EXPECTED)
   if (expected.k === 'null') {
     if (check.op !== 'eq' && check.op !== 'ne') return done('ERROR', 'NULL とは一致・不一致だけを比べられます')
     const same = actual.k === 'null' || (!!o.emptyEqualsNull && actual.k === 'text' && actual.v === '')

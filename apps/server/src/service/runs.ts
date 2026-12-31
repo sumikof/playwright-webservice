@@ -3,14 +3,15 @@ import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { appUser, artifact, assertionResult, assetRevision, attemptAsset, environment, execution, executionAttempt, operationContract, runBatch, runVariable, stepExecution, stepSubmission, testCase, testSpec } from '../db/schema/index.js'
 import { contentHash } from '../engine/contract.js'
-import { Attempt, nest, notify, wake } from '../run/attempt.js'
+import { Attempt, nest, notify, seconds, wake } from '../run/attempt.js'
 import { MASK } from '../verify/evaluate.js'
 import { inputFields } from '../verify/input.js'
+import { referencedAssets } from '../verify/scope.js'
 import { type CaseFilter, selectCaseStates } from './cases.js'
 import { audit, type Ctx, requireRole, type Tx } from './context.js'
 import { AppError, invalid, notFound } from './errors.js'
 import { once } from './idempotency.js'
-import { type Assets, checkCase, checkSetup, type Finding, loadAssets, loadTargets } from './preflight.js'
+import { checkCase, checkSetup, type Finding, loadAssets, loadTargets, pickEnv } from './preflight.js'
 import { freeze, lockRevisions } from './revisions.js'
 import { definitionHash, loadDefinition } from './specs.js'
 
@@ -59,6 +60,8 @@ async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole, projec
   const setup = errors(checkSetup(def, targets))
   if (setup.length > 0) throw new AppError('VALIDATION_FAILED', `実行できません。${setup.join('。')}`)
 
+  // 工程のやり直しと同時に始めて、同じケースを二重に動かさないようにする
+  await tx.execute(sql`select id from execution where environment_id = ${environmentId} and case_id = any(${sql.param(ids)}::uuid[]) order by id for update`)
   // 環境が違う結果は、別の実行として扱う
   const previous = new Map((await tx.execute<{ case_id: string; id: string; attempt_count: number; active: boolean }>(sql`
     select distinct on (e.case_id) e.case_id, e.id, e.attempt_count, exists (select 1 from execution_attempt a where a.execution_id = e.id and a.finished_at is null) as active
@@ -74,11 +77,12 @@ async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole, projec
   const { userId } = actor
   const specRevisionId = (await freeze(tx, projectId, userId, 'spec', [{ assetId: specId, hash: definitionHash(def), content: def }])).get(specId)!
   const caseRevisions = await freeze(tx, projectId, userId, 'case', runnable.map((c) => ({ assetId: c.id, hash: c.hash, content: { values: c.values } })))
-  const { shared, usesEnv } = referenced(def, runnable.map((c) => c.values), assets)
-  const setIds = await tx.execute<{ id: string; code: string }>(sql`select id, code from shared_data_set where project_id = ${projectId} and archived_at is null and code = any(${sql.param(shared)}::text[])`)
+  const used = referencedAssets([def, ...runnable.map((c) => c.values)], assets)
+  const usedEnv = pickEnv(assets.env, used.env)
+  const setIds = await tx.execute<{ id: string; code: string }>(sql`select id, code from shared_data_set where project_id = ${projectId} and archived_at is null and code = any(${sql.param([...used.shared])}::text[])`)
   const frozenAssets = [
     ...(await freeze(tx, projectId, userId, 'shared_data', setIds.rows.map((s) => ({ assetId: s.id, content: { code: s.code, ...assets.shared[s.code]! }, hash: contentHash({ code: s.code, ...assets.shared[s.code]! }) })))).values(),
-    ...(usesEnv ? (await freeze(tx, projectId, userId, 'environment', [{ assetId: environmentId, content: assets.env, hash: contentHash(assets.env) }])).values() : []),
+    ...(used.env.size > 0 ? (await freeze(tx, projectId, userId, 'environment', [{ assetId: environmentId, content: usedEnv, hash: contentHash(usedEnv) }])).values() : []),
   ]
 
   const [batch] = await tx.insert(runBatch).values({ projectId, environmentId, requestedBy: userId, idempotencyKey: `${userId}:${key}` }).returning({ id: runBatch.id })
@@ -91,10 +95,9 @@ async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole, projec
   }
   if (rerun.length > 0) await tx.update(execution).set({ attemptCount: sql`${execution.attemptCount} + 1`, version: sql`${execution.version} + 1` }).where(sql`${execution.id} = any(${sql.param(rerun.map((c) => executions.get(c.id)!.id))}::uuid[])`)
 
-  // 先頭の操作工程だけを起動可能にする。自システム内で終わる工程から始まる手順は、下で進める
+  // 先頭の工程だけを起動可能にする。自システム内で終わる工程も、件数が多いと時間がかかるため Worker が進める
   const first = def.steps[0]!
   const startsWithOperation = first.kind === 'operation'
-  const local: string[] = []
   for (const chunk of chunks(runnable)) {
     const attempts = await tx.insert(executionAttempt).values(chunk.map((c) => {
       const e = executions.get(c.id)!
@@ -104,15 +107,18 @@ async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole, projec
       const target = s.kind === 'operation' ? targets.get(s.operationId)! : undefined
       return {
         projectId, attemptId: a.id, stepPath: s.key, kind: s.kind, endpointId: target?.endpoint!.id, sideEffect: target?.sideEffect ?? 'read',
-        status: s === first && startsWithOperation ? 'READY' as const : 'BLOCKED' as const,
+        status: s === first ? 'READY' as const : 'BLOCKED' as const,
+        // 操作の工程は wake が渡す。それ以外はジョブが失われても掃引が拾えるよう、期限を付ける
+        nextCheckAt: s === first && !startsWithOperation ? seconds(60) : null,
       }
     }))
-    for (const part of chunks(steps)) await tx.insert(stepExecution).values(part)
+    for (const part of chunks(steps)) {
+      const saved = await tx.insert(stepExecution).values(part).returning({ id: stepExecution.id, path: stepExecution.stepPath })
+      if (!startsWithOperation) await settings.enqueue(tx, saved.filter((s) => s.path === first.key).map((s) => s.id))
+    }
     const links = attempts.flatMap((a) => frozenAssets.map((revisionId) => ({ projectId, attemptId: a.id, revisionId })))
     for (const part of chunks(links)) await tx.insert(attemptAsset).values(part)
-    if (!startsWithOperation) local.push(...attempts.map((a) => a.id))
   }
-  for (const id of local) await (await Attempt.lock(tx, settings, id))!.commit()
   if (startsWithOperation) await wake(tx, settings, targets.get(first.operationId)!.endpoint!.id)
   await audit(tx, actor, { action: 'run.start', projectId, targetType: 'batch', targetId: batchId, detail: { specId, environmentId, cases: runnable.length, skipped: skipped.length } })
   await notify(tx, projectId)
@@ -120,24 +126,6 @@ async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole, projec
 }
 
 const chunks = <T>(list: readonly T[], size = 2000): T[][] => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size))
-
-/** 手順とケースが使う共通データ。共通データから共通データへの参照もたどる */
-function referenced(def: Definition, values: readonly Values[], assets: Assets): { shared: string[]; usesEnv: boolean } {
-  const seen = new Set<string>()
-  let usesEnv = false
-  const scan = (data: unknown): void => {
-    for (const [, head, code] of JSON.stringify(data).matchAll(/"path":"(shared|env)\.([^."]+)/g)) {
-      if (head === 'env') usesEnv = true
-      else if (!seen.has(code!) && Object.hasOwn(assets.shared, code!)) {
-        seen.add(code!)
-        scan(assets.shared[code!])
-      }
-    }
-  }
-  scan(def)
-  scan(values)
-  return { shared: [...seen], usesEnv }
-}
 
 // ---- 進捗と一覧 ----
 
@@ -295,9 +283,15 @@ export type Reconcile =
   | { result: 'unknown'; comment: string }
 
 /** 画面は文字で送るため、契約の型に読み替える。読めないものは文字のまま残し、検証で違いを示す */
+const typeAt = (schema: unknown, path: string): unknown => {
+  let at = schema as { type?: unknown; properties?: Record<string, unknown>; items?: unknown } | undefined
+  for (const k of path.split('.')) at = (at?.properties && Object.hasOwn(at.properties, k) ? at.properties[k] : /^\d+$/.test(k) ? at?.items : undefined) as typeof at
+  return at?.type
+}
 const typed = (v: string | number | boolean | null, type: unknown): string | number | boolean | null => {
   if (typeof v !== 'string') return v
-  if ((type === 'number' || type === 'integer') && v.trim() !== '' && Number.isFinite(Number(v))) return Number(v)
+  // 桁が多いと倍精度では値が変わる。文字のままでも、検証では数値として正確に比べられる
+  if ((type === 'number' || type === 'integer') && /^[+-]?\d+(\.\d+)?$/.test(v.trim()) && v.replace(/\D/g, '').length <= 15) return Number(v)
   return type === 'boolean' && (v === 'true' || v === 'false') ? v === 'true' : v
 }
 
@@ -309,14 +303,16 @@ export async function reconcile(ctx: Ctx, projectId: string, stepId: string, inp
     const [sub] = await tx.select().from(stepSubmission).where(eq(stepSubmission.stepExecutionId, stepId)).orderBy(desc(stepSubmission.submissionNo)).limit(1)
     if (input.result === 'done') {
       const [contract] = sub?.contractId ? await tx.select({ outputSchema: operationContract.outputSchema }).from(operationContract).where(eq(operationContract.id, sub.contractId)) : []
-      const fields = new Map(inputFields(contract?.outputSchema).map((f) => [f.path, f.schema.type]))
-      const known = new Set(fields.keys())
+      const fields = inputFields(contract?.outputSchema)
+      // 配列の中の項目（items.0.code）は、契約の一覧に出ない
+      const inContract = (p: string): boolean => fields.some((f) => f.path === p || (f.schema.type === 'array' && p.startsWith(`${f.path}.`)))
+      const needed = neededOutputs(a.def, step.stepPath)
       const issues = [
-        ...Object.keys(input.output).filter((p) => !known.has(p)).map((p) => ({ path: `output.${p}`, message: 'この操作の出力にない項目です' })),
-        ...neededOutputs(a.def, step.stepPath).filter((p) => known.has(p) && !Object.hasOwn(input.output, p)).map((p) => ({ path: `output.${p}`, message: '後の工程か検証で使うため、入力してください' })),
+        ...Object.keys(input.output).filter((p) => !inContract(p) && !needed.includes(p)).map((p) => ({ path: `output.${p}`, message: 'この操作の出力にない項目です' })),
+        ...needed.filter((p) => inContract(p) && !Object.hasOwn(input.output, p)).map((p) => ({ path: `output.${p}`, message: '後の工程か検証で使うため、入力してください' })),
       ]
       if (issues.length > 0) throw new AppError('VALIDATION_FAILED', '確認した結果に不足があります', { issues })
-      await a.complete(step, { type: 'reconciledDone' }, nest(Object.fromEntries(Object.entries(input.output).map(([p, v]) => [p, typed(v, fields.get(p))]))))
+      await a.complete(step, { type: 'reconciledDone' }, nest(Object.fromEntries(Object.entries(input.output).map(([p, v]) => [p, typed(v, typeAt(contract?.outputSchema, p))]))))
     } else if (input.result === 'notExecuted') {
       await a.change(step, { type: 'reconciledNotExecuted' })
     } else {
@@ -336,6 +332,11 @@ export async function retryStep(ctx: Ctx, projectId: string, stepId: string, inp
     const { a, step } = await lockStep(tx, ctx, projectId, stepId)
     if (step.status !== 'ERROR' || a.row.intent !== 'RUN') throw new AppError('INVALID_STATE', 'やり直せるのは、エラーになった工程だけです')
     if (step.outcomeUncertain && !input.confirmedNotExecuted) throw invalid('confirmedNotExecuted', '業務データが更新された可能性があります。未登録であることを確かめてください')
+    // lockStep が実行をロックした後に調べる。同時に始まった新しい実行も見つかる
+    const { rows: newer } = await tx.execute(sql`
+      select 1 from execution mine join execution e on e.case_id = mine.case_id and e.environment_id = mine.environment_id and e.id <> mine.id
+      where mine.id = ${a.row.executionId} and (e.created_at > mine.created_at or exists (select 1 from execution_attempt t where t.execution_id = e.id and t.finished_at is null)) limit 1`)
+    if (newer.length > 0) throw new AppError('INVALID_STATE', 'このケースには、同じ環境でのより新しい実行があります。最新の実行で操作してください')
     await a.change(step, { type: 'retry', confirmedNotExecuted: input.confirmedNotExecuted }, { error: null, verdict: 'PENDING' })
     await a.commit()
     await audit(tx, ctx.actor, { action: 'run.retry_step', projectId, targetType: 'step_execution', targetId: stepId, detail: input })

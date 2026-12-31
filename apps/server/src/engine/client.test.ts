@@ -18,7 +18,8 @@ describe('送信結果の判別', () => {
     expect(engine.received.at(-1)).toMatchObject({ path: '/scenarios/login/runs', body: { a: '1' }, headers: { authorization: 'Bearer tok', 'x-client-request-id': 'req-1' } })
   })
   it.each([
-    [503, { error: { message: 'Queue full' } }, 'notAccepted'],
+    [503, { error: { message: 'Queue is full' } }, 'notAccepted'],
+    [503, 'upstream connect error or disconnect/reset before headers', 'unknown'],
     [400, { error: { message: '[]' } }, 'rejected'],
     [404, {}, 'rejected'],
     [401, {}, 'rejected'],

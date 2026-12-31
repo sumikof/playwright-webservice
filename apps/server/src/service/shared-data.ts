@@ -37,6 +37,7 @@ export async function updateSharedSet({ db, actor }: Ctx, projectId: string, id:
   await requireRole(db, actor, projectId, 'designer')
   const keys = patch.columns?.map((c) => c.key) ?? []
   if (new Set(keys).size !== keys.length) throw new AppError('VALIDATION_FAILED', '列の参照名が重複しています')
+  if (keys.includes('key')) throw new AppError('VALIDATION_FAILED', '列の参照名 key は、行の名前に使っています。別の名前にしてください')
   return db.transaction(async (tx) => {
     const [before] = await tx.select().from(sharedDataSet).where(and(eq(sharedDataSet.projectId, projectId), eq(sharedDataSet.id, id))).for('update')
     if (!before) throw notFound()

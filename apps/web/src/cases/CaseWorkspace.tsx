@@ -1,5 +1,5 @@
 import { type CellValue, type ColumnDef, type Definition, formatCell, hasRole, parseCell, type ProjectRole, UNSET, validateCell } from '@pws/shared'
-import { type FocusEvent, type FormEvent, type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { type FocusEvent, type FormEvent, type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { api, ApiError } from '../api'
 import { ErrorNote } from '../form'
 import { canLeave, useUnsaved } from '../leave'
@@ -95,7 +95,7 @@ function DefinitionEditor({ projectId, spec, canEdit, tab, onSaved }: { projectI
 }
 
 const RESULT_COLUMNS: TableColumn<State>[] = [
-  { key: 'latest', title: '最新結果', width: 106, frozen: true, rule: { type: 'text' }, text: (r) => VERDICT_TEXT(r.state.latest), render: (r) => <VerdictBadge verdict={r.state.latest} status={r.state.status} stale={isStale(r)} /> },
+  { key: 'latest', title: '最新結果', width: 106, frozen: true, rule: { type: 'text' }, text: (r) => VERDICT_TEXT(r.state.latest), render: (r) => <VerdictBadge verdict={r.state.latest} status={r.state.status} stale={isStale(r)} environment={r.state.environment} /> },
   { key: 'first', title: '初回', width: 74, rule: { type: 'text' }, text: (r) => VERDICT_TEXT(r.state.first), render: (r) => <VerdictBadge verdict={r.state.first} /> },
 ]
 const FILTERS = [
@@ -144,8 +144,12 @@ function SpecCases({ projectId, spec, rowHeight, canEdit, role, tabs, onChanged 
     return () => abort.abort()
   }, [base, round])
 
+  const asked = useRef(0)
   const refreshStates = useCallback(async () => {
+    const no = ++asked.current
     const states = await queryStates(base)
+    // 後から始めた取得が先に終わっていたら、古い状態で上書きしない
+    if (no < asked.current) return
     store.setStates(new Map(states.map(({ id, ...s }) => [id, s])))
   }, [base, store])
   // 実行の変化が届くたびに、結果の列と下の詳細を取り直す

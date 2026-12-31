@@ -1,6 +1,6 @@
 import type { Verdict } from '@pws/shared'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
-import { api, messageOf } from '../api'
+import { api, ApiError, messageOf } from '../api'
 import { usePersisted } from '../persist'
 import type { TableActions } from '../table/TableEditor'
 import { useLoad } from '../useLoad'
@@ -28,8 +28,18 @@ export function RunControls({ projectId, specId, rows, tick, actions: { targets,
   const failed = rows.filter((r) => (r.state.latest === 'FAIL' || r.state.latest === 'ERROR') && !r.state.running)
   const executed = new Set(rows.filter((r) => r.state.attempts > 0).map((r) => r.id))
 
+  // 応答を失っても、同じ内容をもう一度押したときは同じ要求として扱い、二重に実行しない
+  const lost = useRef<{ body: string; key: string }>(undefined)
   const start = async (ids: string[], fresh: boolean): Promise<void> => {
-    const r = await api<{ started: number; skipped: { id: string; reason: string }[] }>('POST', `/projects/${projectId}/batches`, { headers: { 'idempotency-key': crypto.randomUUID() }, body: { specId, environmentId: env!.id, caseIds: ids, fresh } })
+    const body = { specId, environmentId: env!.id, caseIds: ids, fresh }
+    const text = JSON.stringify(body)
+    const key = lost.current?.body === text ? lost.current.key : crypto.randomUUID()
+    lost.current = { body: text, key }
+    const r = await api<{ started: number; skipped: { id: string; reason: string }[] }>('POST', `/projects/${projectId}/batches`, { headers: { 'idempotency-key': key }, body }).catch((err: unknown) => {
+      if (err instanceof ApiError && err.status > 0 && err.status < 500) lost.current = undefined
+      throw err
+    })
+    lost.current = undefined
     const skipped = r.skipped.length > 0 ? `。${r.skipped.length.toLocaleString()}件は実行していません（${r.skipped[0]!.reason}）` : ''
     notify({ text: `${env!.name} で${r.started.toLocaleString()}件の実行を始めました${skipped}`, tone: skipped ? 'warn' : 'info', ...(skipped && { errors: r.skipped.map((s) => ({ id: s.id, col: 'code' })) }) })
   }

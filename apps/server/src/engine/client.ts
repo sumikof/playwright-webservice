@@ -123,7 +123,8 @@ export class PlaywrightApiClient {
         return { outcome: 'unknown', message: '受け付けられましたが、実行IDを読み取れませんでした' }
       }
     }
-    if (res.status === 503) return { outcome: 'notAccepted', message: '実行待ちが満杯か、停止処理中です' }
+    // 途中の中継装置も503を返す。送信後に切れた場合があるため、playwright-api 自身の応答だけを未実行とみなす
+    if (res.status === 503 && text.includes('Queue is full')) return { outcome: 'notAccepted', message: '接続先の実行待ちが満杯です' }
     if (res.status === 400) return { outcome: 'rejected', message: REJECTED }
     if (res.status === 404) return { outcome: 'rejected', message: 'この操作は接続先に存在しません。操作の同期を行ってください' }
     if (res.status === 401 || res.status === 403) return { outcome: 'rejected', message: `接続先の認証に失敗しました(HTTP ${res.status})` }

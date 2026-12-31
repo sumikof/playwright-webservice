@@ -190,7 +190,7 @@ export function TableEditor<S>(props: TableEditorProps<S>): ReactNode {
           const all = readConflicts(err.current)
           const mine = new Map(store.getSnapshot().rows.map((r) => [r.id, r.cells]))
           const same = all.filter((c) => (c.current && mine.has(c.id) ? sameCells(c.current.cells, mine.get(c.id)!) : !c.current && !mine.has(c.id)))
-          store.rebase(same.map((c) => ({ ...c, cells: c.current?.cells ?? null })))
+          if (same.length > 0) store.rebase(same.map((c) => ({ ...c, cells: c.current?.cells ?? null })))
           const real = all.filter((c) => !same.includes(c))
           if (real.length === 0 && round < 3) continue
           setConflicts(real)
@@ -207,6 +207,7 @@ export function TableEditor<S>(props: TableEditorProps<S>): ReactNode {
     }
   }
 
+  const many = targets.size > 1 ? `（${targets.size.toLocaleString()}行）` : ''
   const jump = (id: string, col: string): void => {
     const row = view.findIndex((r) => r.id === id)
     const c = columns.findIndex((x) => x.key === col)
@@ -243,8 +244,8 @@ export function TableEditor<S>(props: TableEditorProps<S>): ReactNode {
         {props.actions?.({ targets, save, notify: setNotice })}
         {canEdit && <>
           <button onClick={addRow} disabled={!!loading}>行追加</button>
-          <button onClick={duplicate} disabled={noTarget}>複製</button>
-          <button onClick={() => { store.remove(targets); setChecked(new Set()) }} disabled={noTarget}>削除</button>
+          <button onClick={duplicate} disabled={noTarget}>複製{many}</button>
+          <button onClick={() => { store.remove(targets); setChecked(new Set()) }} disabled={noTarget}>削除{many}</button>
           <span className="sep" />
           <button onClick={() => store.undo()} disabled={!undo} title={undo ? `元に戻す: ${undo}` : '元に戻す'} aria-label="元に戻す">↶</button>
           <button onClick={() => store.redo()} disabled={!redo} title={redo ? `やり直す: ${redo}` : 'やり直す'} aria-label="やり直す">↷</button>
