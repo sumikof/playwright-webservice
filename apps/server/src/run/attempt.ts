@@ -33,7 +33,7 @@ export class Attempt {
 
   private constructor(
     private readonly tx: Tx,
-    private readonly settings: Settings,
+    readonly settings: Settings,
     readonly row: AttemptRow,
     readonly environmentId: string,
     readonly def: Definition,

@@ -698,7 +698,7 @@ erDiagram
 | step_execution_id | uuid | ○ | → step_execution |
 | kind | artifact_kind（screenshot / trace / log / query_result / attachment） | ○ |  |
 | name | text | ○ |  |
-| status | artifact_status（available / unavailable / withheld / expired） | ○ |  |
+| status | artifact_status（pending / available / unavailable / withheld / expired） | ○ |  |
 | status_reason | text |  |  |
 | storage_key | text |  | UNIQUE |
 | content_type | text |  |  |
@@ -707,6 +707,8 @@ erDiagram
 | restricted | boolean | ○ |  |
 | expires_at | timestamp with time zone |  |  |
 | created_at | timestamp with time zone | ○ |  |
+| fetch_attempts | smallint | ○ |  |
+| fetch_after | timestamp with time zone |  |  |
 
 検査制約: `artifact_available_has_file`、`artifact_reason`
 

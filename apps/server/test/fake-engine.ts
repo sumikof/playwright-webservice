@@ -22,6 +22,8 @@ export async function startFakeEngine(port = 0) {
   const behaviour: { run: (id: string, params: any) => object | undefined; query: (id: string, params: any) => object[] } = { // eslint-disable-line @typescript-eslint/no-explicit-any
     run: () => ({ status: 'passed', data: null }), query: () => [],
   }
+  /** 証跡の中身。名前だけで引く */
+  const files = new Map<string, Buffer>()
   const runs = new Map<string, { id: string; params: unknown }>()
   const doc = (): unknown => ({
     openapi: '3.0.0',
@@ -59,6 +61,9 @@ export async function startFakeEngine(port = 0) {
       const base = { runId: lookup[2], startedAt: now, finishedAt: null, steps: [], data: null, error: null, artifacts: [], params: run.params }
       return send(200, { ...base, status: 'running', ...behaviour.run(run.id, run.params) })
     }
+    const file = /^\/runs\/[^/]+\/artifacts\/([^/]+)$/.exec(r.path)
+    const content = file && files.get(decodeURIComponent(file[1]!))
+    if (content) return res.writeHead(200, { 'content-type': 'text/html' }).end(content)
     const query = /^\/queries\/([^/]+)$/.exec(r.path)
     if (query && queries.has(query[1]!)) {
       const rows = behaviour.query(query[1]!, r.body)
@@ -68,7 +73,7 @@ export async function startFakeEngine(port = 0) {
   })
   await new Promise<void>((ok) => server.listen(port, '127.0.0.1', ok))
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
-  return { url, scenarios, queries, received, hooks, behaviour, runs, close: () => new Promise<void>((ok) => { server.closeAllConnections(); server.close(() => ok()) }) }
+  return { url, scenarios, queries, received, hooks, behaviour, runs, files, close: () => new Promise<void>((ok) => { server.closeAllConnections(); server.close(() => ok()) }) }
 }
 export type FakeEngine = Awaited<ReturnType<typeof startFakeEngine>>
 
@@ -86,7 +91,7 @@ export function addOrderOperations(engine: FakeEngine): void {
   // 得意先が X なら業務エラー、CRASH なら異常終了。それ以外は登録し、照会で見つかる
   const orders = new Map<string, { customer: string; qty: number }>()
   engine.behaviour.run = (_id, p: { customer: string; qty?: string; password?: string }) => {
-    if (p.customer === 'CRASH') return { status: 'failed', error: { message: `画面が見つかりません ${p.password ?? ''}` }, steps: [{ name: '受注画面を開く', status: 'failed', durationMs: 12, error: { message: 'timeout' } }] }
+    if (p.customer === 'CRASH') return { status: 'failed', error: { message: `画面が見つかりません ${p.password ?? ''}` }, steps: [{ name: '受注画面を開く', status: 'failed', durationMs: 12, error: { message: 'timeout' } }], artifacts: [{ kind: 'screenshot', name: 'failure.png' }, { kind: 'trace', name: 'trace.zip' }] }
     if (p.customer === 'X') return { status: 'passed', data: { status: 'NG', orderId: null, message: '得意先が登録されていません' } }
     const orderId = `O-${p.customer}`
     orders.set(orderId, { customer: p.customer, qty: Number(p.qty ?? 0) })

@@ -9,6 +9,7 @@ import { CaseWorkspace } from './cases/CaseWorkspace'
 import { ErrorNote } from './form'
 import { canLeave } from './leave'
 import { initPreferences, usePersisted } from './persist'
+import { Results } from './results/Results'
 import { SharedData } from './shared-data/SharedData'
 import { ScenarioWorkspace } from './scenario/ScenarioWorkspace'
 
@@ -17,7 +18,7 @@ const MENU = [['home', 'ホーム'], ['integration', '結合テスト'], ['scena
 type Page = (typeof MENU)[number][0]
 /** 模擬データで動く試作。サーバーに接続した画面へ順次置き換える */
 const MOCK = new Set<Page>(['scenario'])
-const READY = new Set<Page>([...MOCK, 'integration', 'asset', 'settings', 'system'])
+const READY = new Set<Page>([...MOCK, 'integration', 'result', 'asset', 'settings', 'system'])
 /** #画面/対象のID。URLを渡せば同じ対象を開ける */
 interface Route { page: Page; id: string | undefined }
 const route = (): Route => {
@@ -89,6 +90,7 @@ export function App(): ReactNode {
     if (!project) return <main className="page"><p className="empty">所属するプロジェクトがありません。管理者に追加を依頼してください</p></main>
     const common = { key: project.id, projectId: project.id, role: project.role, rowHeight: DENSITY[density] }
     if (page === 'integration') return <CaseWorkspace {...common} specId={id} onSelect={open} />
+    if (page === 'result') return <Results {...common} batchId={id} onSelect={open} />
     if (page === 'asset') return <SharedData {...common} />
     return (
       <main className="page">

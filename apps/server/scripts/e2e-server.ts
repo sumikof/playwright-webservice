@@ -1,7 +1,11 @@
 import { serve } from '@hono/node-server'
+import { mkdtempSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import pg from 'pg'
+import { FileArtifactStore } from '../src/artifact-store.js'
 import { createDb, createReadyCheck, migrationsFolder } from '../src/db/client.js'
 import * as s from '../src/db/schema/index.js'
 import { createApp } from '../src/http/app.js'
@@ -46,10 +50,11 @@ const queueUrl = Object.assign(new URL(adminUrl), { pathname: '/pws_e2e' }).href
 await migrateQueue(queueUrl)
 const boss = createQueue(queueUrl)
 await boss.start()
-const settings = { enqueue: enqueueWith(boss), secrets: SecretBox.parse(`e2e:${Buffer.alloc(32, 1).toString('base64')}`), allowedHosts: ['localhost', '127.0.0.1'] }
+const settings = { enqueue: enqueueWith(boss), secrets: SecretBox.parse(`e2e:${Buffer.alloc(32, 1).toString('base64')}`), allowedHosts: ['localhost', '127.0.0.1'], artifacts: new FileArtifactStore(mkdtempSync(join(tmpdir(), 'pws-e2e-'))) }
 await startFakeEngine(port + 1)
 const orders = await startFakeEngine(port + 2)
 addOrderOperations(orders)
+for (const name of ['failure.png', 'trace.zip']) orders.files.set(name, readFileSync(new URL(`../../../e2e/fixtures/${name}`, import.meta.url)))
 // 得意先 LOST は、受け付けた直後に応答が消える
 orders.hooks.handle = (r, res) => {
   if (r.method !== 'POST' || r.body?.customer !== 'LOST') return false

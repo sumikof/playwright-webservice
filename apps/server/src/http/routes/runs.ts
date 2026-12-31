@@ -19,9 +19,10 @@ const start = z.object({
   fresh: z.boolean().default(false).openapi({ description: 'true は新しい実行。false は再実行とし、初回の結果を残す' }),
 }).refine((v) => (v.caseIds === undefined) !== (v.filter === undefined), { message: 'caseIds か filter のどちらか一方を指定してください', path: ['caseIds'] }).openapi('RunStart')
 const batch = z.object({
-  id: uuid, environmentName: z.string(), requestedBy: z.string(), createdAt: timestamp, total: z.number(), finished: z.number(), needsAttention: z.number(), verdicts: z.partialRecord(verdict, z.number()),
+  id: uuid, specId: uuid, specName: z.string(), environmentName: z.string(), requestedBy: z.string(), createdAt: timestamp, total: z.number(), finished: z.number(), needsAttention: z.number(), verdicts: z.partialRecord(verdict, z.number()),
 }).openapi('RunBatch')
 const summary = z.object({ id: uuid, attemptNo: z.number(), status: attemptStatus, verdict, startedAt: time, finishedAt: time, requestedBy: z.string(), environmentName: z.string() }).openapi('AttemptSummary')
+const batchAttempt = z.object({ id: uuid, caseId: uuid, caseCode: z.string(), caseName: z.string(), attemptNo: z.number(), status: attemptStatus, verdict, startedAt: time, finishedAt: time }).openapi('BatchAttempt')
 const json = z.unknown().openapi({ type: 'object' })
 const step = z.object({
   id: uuid, key: z.string(), name: z.string(), kind: z.string(), status: stepStatus, verdict, reason: z.string().nullable(), outcomeUncertain: z.boolean(), sideEffect: z.string(),
@@ -50,6 +51,10 @@ export function runRoutes(app: App, events: Events): void {
   app.openapi(createRoute({
     method: 'get', path: `${P}/batches`, summary: '実行の一覧と進捗', request: { params: projectParam, query: z.object({ specId: uuid.optional(), id: uuid.optional(), limit: z.coerce.number().int().min(1).max(100).default(20) }) }, responses: ok(listOf(batch)),
   }), async (c) => c.json({ items: await runs.listBatches(ctxOf(c), c.req.valid('param').pid, c.req.valid('query')) }, 200))
+  app.openapi(createRoute({ method: 'get', path: `${P}/batches/{id}/attempts`, summary: '実行したケースと結果', request: { params: param }, responses: ok(listOf(batchAttempt)) }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    return c.json({ items: await runs.listBatchAttempts(ctxOf(c), pid, id) }, 200)
+  })
   app.openapi(createRoute({ method: 'post', path: `${P}/batches/{id}/cancel`, summary: '実行全体を取り消す', request: { params: param }, responses: ok(cancelled) }), async (c) => {
     const { pid, id } = c.req.valid('param')
     return c.json(await runs.cancel(ctxOf(c), pid, { batchId: id }), 200)
@@ -77,6 +82,17 @@ export function runRoutes(app: App, events: Events): void {
     return c.body(null, 204)
   })
 
+  app.openapi(createRoute({
+    method: 'get', path: `${P}/artifacts/{id}/content`, summary: '証跡の本文。制限付き(Trace)は設計者以上', request: { params: param },
+    responses: { 200: { description: '画像、または保存用のファイル', content: { 'application/octet-stream': { schema: z.string().openapi({ format: 'binary' }) } } } },
+  }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    const f = await runs.openArtifact(ctxOf(c), pid, id)
+    return c.body(f.body, 200, {
+      'content-type': f.contentType, 'content-length': String(f.sizeBytes), 'cache-control': 'private, no-store',
+      'content-disposition': `${f.contentType.startsWith('image/') ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.name)}`,
+    }) as never
+  })
   app.openapi(createRoute({ method: 'get', path: `${P}/events`, summary: '実行の変化の通知(SSE)。内容は含まず、画面は各APIで取り直す', request: { params: projectParam }, responses: { 200: { description: 'change イベント', content: { 'text/event-stream': { schema: z.string() } } } } }), async (c) => {
     const { pid } = c.req.valid('param')
     const ctx = ctxOf(c)

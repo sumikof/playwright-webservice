@@ -1,5 +1,6 @@
 import { hasRole, type ProjectRole, strongestRole } from '@pws/shared'
 import { and, eq, isNull } from 'drizzle-orm'
+import type { ArtifactStore } from '../artifact-store.js'
 import type { Db } from '../db/client.js'
 import { auditLog, project, projectMember } from '../db/schema/index.js'
 import { AppError, notFound } from './errors.js'
@@ -25,6 +26,8 @@ export interface Settings {
   /** 接続してよい playwright-api のホスト */
   allowedHosts: readonly string[]
   enqueue: Enqueue
+  /** 未設定なら証跡を保存しない */
+  artifacts?: ArtifactStore | undefined
 }
 
 export interface Ctx {

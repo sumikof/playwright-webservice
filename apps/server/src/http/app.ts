@@ -31,18 +31,19 @@ export interface AppDeps {
 const statusSchema = z.object({ status: z.literal('ok') }).openapi('Status')
 const MB = 1024 * 1024
 
+const POLICY = { defaultSrc: ["'self'"], styleSrc: ["'self'", "'unsafe-inline'"], imgSrc: ["'self'", 'data:', 'blob:'], objectSrc: ["'none'"], baseUri: ["'none'"], formAction: ["'self'"] }
+const forApp = secureHeaders({ contentSecurityPolicy: { ...POLICY, frameAncestors: ["'none'"] } })
+/** 同梱した Trace 表示ツール。画面の中に開くため、自分のサイトからの埋め込みだけを許す */
+const forTraceViewer = secureHeaders({ contentSecurityPolicy: { ...POLICY, fontSrc: ["'self'", 'data:'], frameAncestors: ["'self'"] } })
+/** 証跡は外部から来た内容なので、直接開かれても何も動かないようにする */
+const forArtifact = secureHeaders({ contentSecurityPolicy: { defaultSrc: ["'none'"], sandbox: [], frameAncestors: ["'none'"] } })
+const ARTIFACT_PATH = /\/artifacts\/[^/]+\/content$/
+
 export function createApp({ logger, db, settings, events, checkReady, webRoot }: AppDeps): App {
   const app = newRouter()
 
   app.use(requestId())
-  app.use(
-    secureHeaders({
-      contentSecurityPolicy: {
-        defaultSrc: ["'self'"], styleSrc: ["'self'", "'unsafe-inline'"], imgSrc: ["'self'", 'data:', 'blob:'],
-        objectSrc: ["'none'"], baseUri: ["'none'"], formAction: ["'self'"], frameAncestors: ["'none'"],
-      },
-    }),
-  )
+  app.use((c, next) => (ARTIFACT_PATH.test(c.req.path) ? forArtifact : c.req.path.startsWith('/trace/') ? forTraceViewer : forApp)(c, next))
   app.use(async (c, next) => {
     c.set('db', db)
     c.set('settings', settings)

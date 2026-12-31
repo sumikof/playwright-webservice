@@ -290,7 +290,7 @@ export function TableEditor<S>(props: TableEditorProps<S>): ReactNode {
         {loading ? <span role="progressbar">{loading}</span> : <span>{filtered ? `${view.length.toLocaleString()} / ${rows.length.toLocaleString()}件を表示` : `${rows.length.toLocaleString()}件`}</span>}
         {outdated && <button onClick={() => setRefilter((n) => n + 1)} title="編集や実行の結果、条件に合わなくなった行・合うようになった行があります">絞り込みを更新</button>}
         <span>{existing.size > 0 ? `チェック ${existing.size.toLocaleString()}件${hiddenTargets ? `（うち${hiddenTargets.toLocaleString()}件は絞り込みで非表示）` : ''}` : `選択 ${rect.bottom - rect.top + 1}行 × ${rect.right - rect.left + 1}列`}</span>
-        <span className="push hint">F2 編集　Ctrl+Enter 範囲入力　Ctrl+D 下へコピー　Shift+Space 行チェック</span>
+        {canEdit && <span className="push hint">F2 編集　Ctrl+Enter 範囲入力　Ctrl+D 下へコピー　Shift+Space 行チェック</span>}
       </div>
       {conflicts && (
         <ConflictDialog

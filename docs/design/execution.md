@@ -3,7 +3,7 @@
 - 対象: A04、F01、F03、F07 / 作成: Phase 0
 - 状態機械の実装: [execution-state.ts](../../packages/shared/src/execution-state.ts)（純粋関数・単体テスト済み）
 - 実証: [spikes/durable](../../spikes/durable)（実 playwright-api・実PostgreSQL・プロセス強制終了で9件確認）
-- 製品の実装: [apps/server/src/run](../../apps/server/src/run)。結合テスト（並び順の工程、操作・検証・変数設定）が対象。**未実装**: 待機、分岐・並列、中断・再開、手動工程、計画（Phase 2）、証跡の取込（単位1-6）、照合の自動化（8章）
+- 製品の実装: [apps/server/src/run](../../apps/server/src/run)。結合テスト（並び順の工程、操作・検証・変数設定）が対象。**未実装**: 待機、分岐・並列、中断・再開、手動工程、計画（Phase 2）、照合の自動化（8章）
 - 製品での確認: `run.db.test.ts`（障害と権限）、`worker.db.test.ts`（Workerの強制終了）、[verify-real-engine.ts](../../apps/server/scripts/verify-real-engine.ts)（実物の playwright-api と製品のWorker）
 
 ## 1. 原則
@@ -98,14 +98,15 @@ sequenceDiagram
     W->>P: GET run
     P-->>W: running / passed
   end
-  W->>P: 証跡を取得
-  W->>D: 出力・変数・証跡・判定、COMPLETED、後工程READY、ジョブ登録
+  W->>D: 出力・変数・判定・取り込む証跡の一覧、COMPLETED、後工程READY、ジョブ登録
+  W->>P: 証跡を取得（工程の処理とは別）
+  W->>D: 証跡の保存結果
 ```
 
 - 外部通信はトランザクションの外で行う。通信中にDBの行ロックを持たない。
 - 結果の反映、変数、試行状態、後続ジョブの登録は**1トランザクション**。このため Outbox 表は置かない（[ADR-0002](../adr/0002-job-queue.md)）。
 - 行を取り直したとき状態が進んでいれば、自分の結果は捨てる。重複配信されても遷移は一度だけ成立する。
-- 証跡の取得に失敗しても工程は完了させ、`artifact.status='unavailable'` と理由を残す。
+- 証跡は工程の完了と同じトランザクションで `artifact`（`pending`）に記録し、Worker が別に取り込む。判定と後工程は待たない。失敗したら間隔を空けて3回まで試し、だめなら `unavailable` と理由を残す。取り込み中に Worker が止まったら、3分後に別の Worker が引き継ぐ。
 
 ### 4.1 名前付きクエリ
 

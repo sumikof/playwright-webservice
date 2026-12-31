@@ -1,7 +1,7 @@
 # REST API 設計
 
 - 対象: A05、F12 / 作成: Phase 0
-- **実装済み: 認証、利用者、プロジェクト、所属、個人設定**、環境、接続先、環境別の値、秘密値、操作の目録と同期、フォルダ、テスト仕様、列の定義、ケース、共通データ、変更履歴、手順と検証、実行前検査、実行・取消・結果の確定・通知（Phase 1 の単位 1-1〜1-5）。一覧の他のAPIは設計で、各単位で実装する。
+- **実装済み: 認証、利用者、プロジェクト、所属、個人設定**、環境、接続先、環境別の値、秘密値、操作の目録と同期、フォルダ、テスト仕様、列の定義、ケース、共通データ、変更履歴、手順と検証、実行前検査、実行・取消・結果の確定・通知・証跡（Phase 1 の単位 1-1〜1-6）。一覧の他のAPIは設計で、各単位で実装する。
 - 契約の正本は、実装後は Zod 定義から生成する OpenAPI（`/api/openapi.json`）とする。
 
 ## 1. 共通規約
@@ -97,11 +97,12 @@
 | GET | `…/specs/{id}/history` `…/cases/{id}/history` `…/shared-data/{id}/history` | V | 変更履歴（項目ごとの前後） |
 | POST | `…/batches` | E | 実行開始（ケースIDの配列、または検索条件＋件数）。`fresh=true` で新しい実行として数え直す。失敗のみの再実行は、対象のケースIDか `verdicts` の条件で指定する |
 | GET | `…/batches` | V | 実行のまとまりと進捗。`specId` `id` で絞る |
+| GET | `…/batches/{id}/attempts` | V | 実行のまとまりに含まれるケースと結果 |
 | GET | `…/cases/{id}/attempts` | V | ケースの試行の一覧 |
-| GET | `…/attempts/{id}` | V | 工程・検証結果・送信の記録（変数は未収録。証跡は単位1-6） |
+| GET | `…/attempts/{id}` | V | 工程・検証結果・変数・送信の記録・証跡の一覧 |
 | POST | `…/batches/{id}/cancel` `…/attempts/{id}/cancel` | E | 取消 |
 | POST | `…/step-executions/{id}/reconcile` `/retry` | E | 結果不明の確定、工程の再試行 |
-| GET | `…/artifacts/{id}/content` | V（制限付きは D） | 証跡 |
+| GET | `…/artifacts/{id}/content` | V（制限付きは D） | 証跡の本文。画像以外は保存用に返す。Trace の閲覧は監査に残す |
 | GET | `…/events` | V | SSE |
 
 `POST …/batches` で検索条件を指定する場合は、画面に表示した件数を `expectedCount` で送る。サーバーの件数と違えば 409 とし、意図しない全件実行を防ぐ。

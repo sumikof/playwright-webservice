@@ -19,6 +19,8 @@ const schema = z.object({
   }),
   /** 接続を許す playwright-api のホスト。コンマ区切り(host、host:port、*.example.internal) */
   ENGINE_ALLOWED_HOSTS: z.string().default('').transform((v) => v.split(',').map((s) => s.trim()).filter((s) => s !== '')),
+  /** 証跡の保存先。Web と Worker が同じ場所を読み書きする(PVC) */
+  ARTIFACT_DIR: z.string().min(1).optional(),
   /** Workerが同時に処理する工程数。接続先への同時実行数は、接続先ごとの設定で決まる */
   WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(50).default(8),
   /** 外部の実行を待つ上限(分)。過ぎたら結果確認を求める */

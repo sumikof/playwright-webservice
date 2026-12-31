@@ -50,7 +50,7 @@ const startApi = async (): Promise<ChildProcess> => {
   }
 }
 const keys = `v:${Buffer.alloc(32, 7).toString('base64')}`
-const startWorker = (): ChildProcess => start([fileURLToPath(new URL('../dist/worker.js', import.meta.url))], { DATABASE_URL: url, SECRET_KEYS: keys, ENGINE_ALLOWED_HOSTS: 'localhost', WORKER_CONCURRENCY: '4' })
+const startWorker = (): ChildProcess => start([fileURLToPath(new URL('../dist/worker.js', import.meta.url))], { DATABASE_URL: url, ARTIFACT_DIR: join(workDir, 'artifacts'), SECRET_KEYS: keys, ENGINE_ALLOWED_HOSTS: 'localhost', WORKER_CONCURRENCY: '4' })
 const kill = (c: ChildProcess): void => { c.kill('SIGKILL'); children.delete(c) }
 
 let failures = 0
@@ -125,6 +125,11 @@ try {
   check('正常に終わり、期待どおりなら PASS', pass!.verdict === 'PASS', pass!.steps.map((x) => [x.name, x.output]))
   check('件数の期待が違えば FAIL', fail!.verdict === 'FAIL', fail!.steps[1]!.assertions[0]!.reason)
   check('ログインに失敗したら ERROR', error!.verdict === 'ERROR', error!.steps[0]!.error)
+  await until('証跡の取り込み', async () => (await pool.query(`select 1 from artifact where status = 'pending'`)).rowCount === 0)
+  const shown = (x: typeof pass) => x!.steps.flatMap((y) => y.artifacts.map((f) => [f.kind, f.name, f.status, f.contentType, f.sizeBytes]))
+  const [ok, ng] = [shown(await latest(first[0]!)), shown(await latest(first[2]!))]
+  check('成功時の画像を取り込む', ok.length === 1 && ok[0]![3] === 'image/png', ok)
+  check('失敗時の画像を取り込み、機密を入力した操作の Trace は取り込まない', ng.some((f) => f[3] === 'image/png') && ng.some((f) => f[0] === 'trace' && f[2] === 'withheld'), ng)
   const dump = JSON.stringify([pass, fail, error]) + JSON.stringify((await pool.query('select * from step_execution')).rows) + JSON.stringify((await pool.query('select * from step_submission')).rows)
   check('パスワードを平文で残さない', !dump.includes('correct-password'))
 

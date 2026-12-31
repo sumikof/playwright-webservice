@@ -1,3 +1,4 @@
+import { recordArtifacts } from './artifacts.js'
 import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm'
 import type { Db } from '../db/client.js'
 import { appUser, stepExecution, stepSubmission, systemEndpoint } from '../db/schema/index.js'
@@ -31,7 +32,7 @@ interface Poll { kind: 'poll'; client: PlaywrightApiClient; externalId: string; 
 
 export class Engine {
   private readonly timing: typeof TIMING
-  constructor(private readonly deps: EngineDeps) {
+  constructor(readonly deps: EngineDeps) {
     this.timing = { ...TIMING, ...deps.timing }
   }
 
@@ -200,6 +201,7 @@ export class Engine {
     if (!found.found) return this.lost(tx, a, step, { type: 'externalUnknown' }, '接続先に実行の記録がありません。実行されたかどうかは分かりません')
     const { run } = found
     await settle(tx, work.requestId, { externalSteps: await a.mask(run.steps) })
+    await recordArtifacts(tx, a, step, run.artifacts)
     if (run.status === 'interrupted') return this.lost(tx, a, step, { type: 'externalUnknown' }, '接続先が再起動し、実行が中断しました')
     if (run.status === 'passed') await a.complete(step, { type: 'externalSucceeded' }, run.data ?? {})
     else await a.change(step, { type: 'externalFailed' }, { error: await a.mask(failure(run)), verdict: 'ERROR' })

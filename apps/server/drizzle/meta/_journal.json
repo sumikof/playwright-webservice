@@ -36,6 +36,13 @@
       "when": 1798724438886,
       "tag": "0004_attempt_batch",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798725526118,
+      "tag": "0005_artifact_fetch",
+      "breakpoints": true
     }
   ]
 }

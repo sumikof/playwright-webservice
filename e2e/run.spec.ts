@@ -121,3 +121,36 @@ test('応答が消えた更新操作は送り直さず、確認した内容を�
   await result(page).getByRole('tab', { name: '工程と送受信' }).click()
   await expect(result(page)).toContainText('受注一覧で確認')
 })
+
+test('失敗したときの画面と Trace を、外部へ通信せずに画面の中で開く', async ({ page }) => {
+  const outside: string[] = []
+  page.context().on('request', (r) => { if (!/^(http:\/\/localhost|data:|blob:)/.test(r.url())) outside.push(r.url()) })
+  await page.getByLabel('受注の実行を検索').fill('R030')
+  await cell(page, 1, 'code').click()
+  await result(page).getByRole('tab', { name: '証跡（2）' }).click()
+  await result(page).getByRole('button', { name: 'failure.png を拡大する' }).click()
+  const image = page.getByRole('dialog', { name: 'failure.png' })
+  await expect.poll(() => image.getByRole('img').evaluate((e) => (e as HTMLImageElement).naturalWidth)).toBe(800)
+  await image.getByRole('button', { name: '閉じる' }).click()
+
+  await result(page).getByRole('button', { name: 'Trace を開く' }).click()
+  const viewer = page.getByRole('dialog', { name: 'trace.zip' }).frameLocator('iframe')
+  await viewer.getByText('Click', { exact: false }).first().click()
+  // 操作した時点の画面を再現できる
+  await expect(viewer.frameLocator('iframe.snapshot-visible').getByRole('heading', { name: '受注登録' })).toBeVisible()
+  if (process.env.SHOT3) await page.screenshot({ path: process.env.SHOT3 })
+  expect(outside).toEqual([])
+})
+
+test('実行結果の画面で、実行ごとに結果をまとめて見る', async ({ page }) => {
+  await page.getByRole('link', { name: '実行結果' }).click()
+  const list = page.getByRole('navigation', { name: '実行の一覧' })
+  await list.getByRole('button', { name: /30件/ }).click()
+  await filter(page, 'ERROR')
+  await expect(cell(page, 1, 'code')).toHaveText('R030')
+  await cell(page, 1, 'code').click()
+  await expect(result(page)).toContainText('画面が見つかりません')
+  if (process.env.SHOT4) await page.screenshot({ path: process.env.SHOT4 })
+  await page.getByRole('link', { name: 'テスト仕様を開く' }).click()
+  await expect(cell(page, 1, 'code')).toHaveText('R001')
+})

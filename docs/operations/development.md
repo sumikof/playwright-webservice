@@ -44,6 +44,8 @@ npm run dev:server
 npm run dev:worker
 ```
 
+画像と Trace は `ARTIFACT_DIR`（既定の見本は `.data/artifacts`）に保存する。API と Worker に同じ場所を指定する。指定しないと、取り込まずに理由だけを残す。
+
 Worker がないと、実行は「順番待ち」のまま進まない。複数起動してもよい。接続先への同時実行数は、画面の「環境・設定」で決める。秘密値を使うには、API と Worker に同じ `SECRET_KEYS` を渡す。
 
 ## 検査

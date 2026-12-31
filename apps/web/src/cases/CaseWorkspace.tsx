@@ -46,7 +46,7 @@ export function CaseWorkspace({ projectId, role, rowHeight, specId, onSelect }: 
       </div>
     )
     if (tab !== 'cases') return <Panes center={<>{tabs}<DefinitionEditor key={`${spec.id}/${spec.version}`} {...{ projectId, spec, canEdit, tab }} onSaved={reload} /></>} />
-    return <SpecCases key={`${spec.id}/${spec.version}`} {...{ projectId, spec, rowHeight, canEdit, tabs }} canRun={hasRole(role, 'executor')} onChanged={() => setRefresh((n) => n + 1)} />
+    return <SpecCases key={`${spec.id}/${spec.version}`} {...{ projectId, spec, rowHeight, canEdit, tabs }} role={role} onChanged={() => setRefresh((n) => n + 1)} />
   }
   return <Workspace storageKey="integration" left={<SpecTree {...{ projectId, canEdit, refresh, onSelect }} kind="integration" selected={specId} />}>{content()}</Workspace>
 }
@@ -107,8 +107,8 @@ const readConflicts = (current: unknown): RowConflict[] =>
 const copyCells = (cells: Cells): Cells => ({ ...cells, code: { k: 'text', v: `${cells.code?.k === 'text' ? cells.code.v : ''}-複製` } })
 const CHUNK = 1000
 
-function SpecCases({ projectId, spec, rowHeight, canEdit, canRun, tabs, onChanged }: {
-  projectId: string; spec: Spec; rowHeight: number; canEdit: boolean; canRun: boolean; tabs: ReactNode; onChanged: () => void
+function SpecCases({ projectId, spec, rowHeight, canEdit, role, tabs, onChanged }: {
+  projectId: string; spec: Spec; rowHeight: number; canEdit: boolean; role: ProjectRole; tabs: ReactNode; onChanged: () => void
 }): ReactNode {
   const base = `/projects/${projectId}/specs/${spec.id}`
   const [store, setStore] = useState(() => new TableStore<State>(NO_RESULT))
@@ -163,11 +163,11 @@ function SpecCases({ projectId, spec, rowHeight, canEdit, canRun, tabs, onChange
           loading={progress ? `読み込み中 ${progress.done.toLocaleString()} / ${progress.total.toLocaleString()}件` : undefined}
           empty={canEdit ? '「行追加」か、Excelからの貼り付けでケースを追加できます' : 'ケースがまだありません'}
           onSave={(pending, key) => saveCases(base, pending, key)} onSaved={() => { onChanged(); void refreshStates().catch(() => {}) }} onActive={setActiveId}
-          actions={(a) => canRun && <RunControls {...{ projectId, rows, tick }} specId={spec.id} actions={a} busy={progress !== null} />}
+          actions={(a) => hasRole(role, 'executor') && <RunControls {...{ projectId, rows, tick }} specId={spec.id} actions={a} busy={progress !== null} />}
         />
       </>}
       right={active ? <CaseDetail projectId={projectId} columns={columns} row={active} canEdit={canEdit} onEdit={(col, value) => store.edit('セルの編集', [{ id: active.id, col, value }])} /> : none}
-      bottom={active ? <ResultPanel key={active.id} projectId={projectId} row={active} columns={columns} {...{ canRun, tick }} onChanged={() => void refreshStates().catch(() => {})} /> : none}
+      bottom={active ? <ResultPanel key={active.id} projectId={projectId} row={active} columns={columns} {...{ role, tick }} onChanged={() => void refreshStates().catch(() => {})} /> : none}
     />
   )
 }

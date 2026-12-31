@@ -21,7 +21,7 @@
 | F05 資産と版 | 設計・基盤（DB） | [database](design/database.md) 2章 | 確定版の変更拒否を試験。旧版の復元・利用箇所は [api](design/api.md) に設計 | 1、2、3 |
 | F06 設計・網羅性 | 設計・基盤（DB） | [database-tables](design/database-tables.md) | `case_generation` `coverage_link` | 3 |
 | F07 環境・日付 | 試作・設計・基盤（DB） | [execution](design/execution.md) 6・10章 | `environment_observation` | 1、2 |
-| F08 結果・証跡 | 試作・設計・基盤（DB） | [screens](design/screens.md) 5章、[security](design/security.md) 4章 | 証跡の理由必須、手動判定の追記を試験 | 1、3 |
+| F08 結果・証跡 | 結果・画像・Trace・試行履歴を実装。手動判定と原因は Phase 3 | [screens](design/screens.md) 5章、[security](design/security.md) 4章 | 証跡の理由必須、手動判定の追記を試験 | 1、3 |
 | F09 計画・進捗 | 設計・基盤（DB） | [api](design/api.md) 3章 | `test_plan` `plan_item` | 2、3 |
 | F10 入出力 | 設計 | [api](design/api.md)、[security](design/security.md) 5章 | `import_job` | 1、3 |
 | F11 権限・認証 | 設計・実証・基盤（DB） | [security](design/security.md) | `spikes/auth`、プロジェクト分離の試験 | 1、4 |

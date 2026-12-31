@@ -142,23 +142,40 @@ function referenced(def: Definition, values: readonly Values[], assets: Assets):
 // ---- 進捗と一覧 ----
 
 export type BatchView = {
-  id: string; environmentName: string; requestedBy: string; createdAt: Date
+  id: string; /** 1回の実行操作の対象は、1つのテスト仕様のケース */ specId: string; specName: string; environmentName: string; requestedBy: string; createdAt: Date
   total: number; finished: number; needsAttention: number; verdicts: Partial<Record<Verdict, number>>
 }
 export async function listBatches({ db, actor }: Ctx, projectId: string, q: { specId?: string | undefined; id?: string | undefined; limit: number }): Promise<BatchView[]> {
   await requireRole(db, actor, projectId, 'viewer')
   const { rows } = await db.execute<Omit<BatchView, 'createdAt'> & { createdAt: string }>(sql`
-    select b.id, e.name as "environmentName", u.display_name as "requestedBy", b.created_at as "createdAt", t.total, t.finished, t.attention as "needsAttention", t.verdicts
+    select b.id, s.id as "specId", s.name as "specName", e.name as "environmentName", u.display_name as "requestedBy", b.created_at as "createdAt", t.total, t.finished, t.attention as "needsAttention", t.verdicts
     from run_batch b join environment e on e.id = b.environment_id join app_user u on u.id = b.requested_by
+    join lateral (select c.spec_id from execution_attempt a join execution x on x.id = a.execution_id join test_case c on c.id = x.case_id where a.batch_id = b.id limit 1) k on true
+    join test_spec s on s.id = k.spec_id
     cross join lateral (
       select coalesce(sum(n), 0)::int as total, coalesce(sum(n) filter (where done), 0)::int as finished, coalesce(sum(n) filter (where attention), 0)::int as attention,
         coalesce(jsonb_object_agg(verdict, n) filter (where done), '{}') as verdicts
       from (select a.verdict, a.finished_at is not null as done, a.status = 'RECONCILE' as attention, count(*)::int as n from execution_attempt a where a.batch_id = b.id group by 1, 2, 3) g) t
     where b.project_id = ${projectId}
       ${q.id ? sql`and b.id = ${q.id}` : sql``}
-      ${q.specId ? sql`and exists (select 1 from execution_attempt a join execution x on x.id = a.execution_id join test_case c on c.id = x.case_id where a.batch_id = b.id and c.spec_id = ${q.specId})` : sql``}
+      ${q.specId ? sql`and k.spec_id = ${q.specId}` : sql``}
     order by b.created_at desc limit ${q.limit}`)
   return rows.map((r) => ({ ...r, createdAt: new Date(r.createdAt) }))
+}
+
+export type BatchAttempt = { id: string; caseId: string; caseCode: string; caseName: string; attemptNo: number; status: AttemptStatus; verdict: Verdict; startedAt: Date | null; finishedAt: Date | null }
+/** 1回の実行操作で動かした試行 */
+export async function listBatchAttempts({ db, actor }: Ctx, projectId: string, batchId: string): Promise<BatchAttempt[]> {
+  await requireRole(db, actor, projectId, 'viewer')
+  const [batch] = await db.select({ id: runBatch.id }).from(runBatch).where(and(eq(runBatch.projectId, projectId), eq(runBatch.id, batchId)))
+  if (!batch) throw notFound()
+  return db
+    .select({ id: executionAttempt.id, caseId: execution.caseId, caseCode: testCase.code, caseName: testCase.name, attemptNo: executionAttempt.attemptNo, status: executionAttempt.status, verdict: executionAttempt.verdict, startedAt: executionAttempt.startedAt, finishedAt: executionAttempt.finishedAt })
+    .from(executionAttempt)
+    .innerJoin(execution, eq(execution.id, executionAttempt.executionId))
+    .innerJoin(testCase, eq(testCase.id, execution.caseId))
+    .where(eq(executionAttempt.batchId, batchId))
+    .orderBy(asc(executionAttempt.queueNo))
 }
 
 export type AttemptSummary = { id: string; attemptNo: number; status: AttemptStatus; verdict: Verdict; startedAt: Date | null; finishedAt: Date | null; requestedBy: string; environmentName: string }
@@ -213,7 +230,7 @@ export async function getAttempt({ db, actor }: Ctx, projectId: string, id: stri
   const [submissions, assertions, artifacts, variables] = await Promise.all([
     db.select({ s: stepSubmission, by: appUser.displayName }).from(stepSubmission).leftJoin(appUser, eq(appUser.id, stepSubmission.reconciledBy)).where(inArray(stepSubmission.stepExecutionId, stepIds)).orderBy(asc(stepSubmission.submissionNo)),
     db.select().from(assertionResult).where(inArray(assertionResult.stepExecutionId, stepIds)),
-    db.select().from(artifact).where(inArray(artifact.stepExecutionId, stepIds)),
+    db.select().from(artifact).where(inArray(artifact.stepExecutionId, stepIds)).orderBy(asc(artifact.kind), asc(artifact.name)),
     db.select().from(runVariable).where(eq(runVariable.attemptId, id)),
   ])
   return {
@@ -240,6 +257,22 @@ const neededOutputs = (def: Definition, key: string): string[] => {
   const from = def.steps.findIndex((s) => s.key === key)
   const found = [...JSON.stringify(def.steps.slice(from)).matchAll(/"path":"steps\.([\w-]+)\.([^"]+)"/g)]
   return [...new Set(found.filter((m) => m[1] === key).map((m) => m[2]!))]
+}
+
+export interface ArtifactFile { name: string; contentType: string; sizeBytes: number; sha256: string; body: ReadableStream<Uint8Array> }
+/** 証跡の本文。制限付きの証跡は設計者以上だけが開け、開いたことを監査に残す */
+export async function openArtifact(ctx: Ctx, projectId: string, id: string): Promise<ArtifactFile> {
+  await requireRole(ctx.db, ctx.actor, projectId, 'viewer')
+  const [row] = await ctx.db.select().from(artifact).where(and(eq(artifact.projectId, projectId), eq(artifact.id, id)))
+  if (!row) throw notFound()
+  if (row.restricted) {
+    await requireRole(ctx.db, ctx.actor, projectId, 'designer')
+    await audit(ctx.db, ctx.actor, { action: 'artifact.view_restricted', projectId, targetType: 'artifact', targetId: id, detail: { name: row.name } })
+  }
+  if (row.status !== 'available') throw new AppError('INVALID_STATE', `この証跡は開けません。${row.statusReason}`)
+  const body = await ctx.settings.artifacts?.open(row.storageKey!)
+  if (!body) throw new AppError('INVALID_STATE', '証跡のファイルが保存先に見つかりません。管理者に連絡してください')
+  return { name: row.name, contentType: row.contentType!, sizeBytes: row.sizeBytes!, sha256: row.sha256!, body }
 }
 
 // ---- 利用者の操作 ----

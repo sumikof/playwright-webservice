@@ -1,6 +1,6 @@
 import type { AttemptStatus, ControlIntent, StepStatus, Verdict } from '@pws/shared'
 import { sql } from 'drizzle-orm'
-import { bigint, boolean, check, date, foreignKey, index, integer, pgEnum, pgTable, primaryKey, text, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import { bigint, boolean, check, date, foreignKey, index, integer, pgEnum, pgTable, primaryKey, smallint, text, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
 import { assetRevision, planItem, stepKind, testCase, testPlan } from './asset.js'
 import { at, createdAt, emptyObject, id, json, version } from './common.js'
 import { environment, operationContract, sideEffect, systemEndpoint } from './environment.js'
@@ -259,7 +259,7 @@ export const assertionResult = pgTable(
 )
 
 export const artifactKind = pgEnum('artifact_kind', ['screenshot', 'trace', 'log', 'query_result', 'attachment'])
-export const artifactStatus = pgEnum('artifact_status', ['available', 'unavailable', 'withheld', 'expired'])
+export const artifactStatus = pgEnum('artifact_status', ['pending', 'available', 'unavailable', 'withheld', 'expired'])
 
 /** 取得できなかった証跡も行を残し、理由を示す */
 export const artifact = pgTable(
@@ -280,9 +280,13 @@ export const artifact = pgTable(
     restricted: boolean('restricted').notNull().default(false),
     expiresAt: at('expires_at'),
     createdAt: createdAt(),
+    /** 取り込みに失敗した回数と、次に試す時刻(取得中だけ) */
+    fetchAttempts: smallint('fetch_attempts').notNull().default(0),
+    fetchAfter: at('fetch_after'),
   },
   (t) => [
     index().on(t.stepExecutionId),
+    index('artifact_fetch_queue').on(t.fetchAfter).where(sql`${t.fetchAfter} is not null`),
     index().on(t.expiresAt),
     foreignKey({ columns: [t.projectId, t.stepExecutionId], foreignColumns: [stepExecution.projectId, stepExecution.id] }),
     check('artifact_available_has_file', sql`${t.status} <> 'available' or (${t.storageKey} is not null and ${t.sha256} is not null)`),

@@ -21,7 +21,7 @@
 | 1-3 仕様とケース表 | 実装・試験済み | `asset.db.test.ts` `assets.spec.ts` `cases.spec.ts` `layout.spec.ts`。2人の同時編集、応答を失った保存の再送、10,000件をサーバー接続で確認 |
 | 1-4 手順と検証 | 実装・試験済み | `evaluate.test.ts`（演算17×期待9×実測10の全組合せを含む）`input.test.ts` `steps.db.test.ts` `steps.spec.ts`。V-03（正規表現エンジン）を確認 |
 | 1-5 実行 | 実装・試験済み | `run.db.test.ts` `worker.db.test.ts` `run.spec.ts` `verify-real-engine.ts`（実物の playwright-api 937f3fb と製品のWorker。強制終了・再起動で二重送信なし）。10,000件の開始 1.9秒。未実装: 実行単位の同時実行数、要求IDによる自動照合（既存APIの改修待ち） |
-| 1-6 結果と証跡 | 未着手 | |
+| 1-6 結果と証跡 | 実装・試験済み | `run.db.test.ts`「証跡」、`run.spec.ts`。実物の playwright-api の画像・Trace でも確認。V-04（閉域での Trace 表示）を確認。残り: 保持期間（E-06 の決定待ち、Phase 4）、複数 Pod での PVC 共有（E-01） |
 | 1-7 CSV | 未着手 | |
 | 1-8 仕上げ | 未着手 | |
 

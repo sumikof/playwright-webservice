@@ -1,5 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { FileArtifactStore } from '../src/artifact-store.js'
+import { createLogger } from '../src/logger.js'
+import { fetchArtifacts } from '../src/run/artifacts.js'
 import { Engine } from '../src/run/engine.js'
 import { addOrderOperations, type FakeEngine, startFakeEngine } from './fake-engine.js'
 import { createHarness, createTestDb, type Harness, jobs, settings, type TestDb } from './harness.js'
@@ -459,5 +465,91 @@ describe('取消', () => {
     await p.executor.post(`${p.base}/attempts/${(await states()).get(a).attemptId}/cancel`)
     expect((await attempt(a)).steps[0]).toMatchObject({ status: 'CANCELLED', outcomeUncertain: true })
     expect((await states()).get(a).status).toBe('CANCELLED')
+  })
+})
+
+describe('証跡', () => {
+  const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('image')])
+  const ZIP = Buffer.from('PK\u0003\u0004trace', 'latin1')
+  let dir: string
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'pws-artifact-'))
+    settings.artifacts = new FileArtifactStore(dir)
+    return async () => { settings.artifacts = undefined; await rm(dir, { recursive: true }) }
+  })
+  const collect = () => fetchArtifacts({ db: t.db, settings }, createLogger('silent', 'test'))
+  const setupCrash = async (o = {}) => {
+    const s = await setup(o)
+    const [a] = await s.addCases({ customer: text('CRASH'), password: text('himitsu-pw') }) as [string]
+    await s.run([a])
+    await drain()
+    const artifacts = async () => (await s.attempt(a)).steps[0].artifacts as { id: string; kind: string; status: string; statusReason: string; contentType: string; sizeBytes: number }[]
+    return { ...s, artifacts, url: async (i: number) => `${s.p.base}/artifacts/${(await artifacts())[i]!.id}/content` }
+  }
+
+  it('取り込んだ画像は閲覧者も、Trace は設計者以上だけが開け、監査に残る', async () => {
+    api.files.set('failure.png', PNG).set('trace.zip', ZIP)
+    const s = await setupCrash()
+    expect((await s.artifacts()).map((x) => x.status)).toEqual(['pending', 'pending'])
+    expect((await s.p.viewer.get(await s.url(0))).status).toBe(409)
+    await collect()
+    expect(await s.artifacts()).toMatchObject([{ kind: 'screenshot', status: 'available', contentType: 'image/png', sizeBytes: PNG.length }, { kind: 'trace', status: 'available', contentType: 'application/zip' }])
+    const image = await s.p.viewer.get(await s.url(0))
+    expect(image.status).toBe(200)
+    expect(image.headers.get('content-disposition')).toMatch(/^inline/)
+    expect(image.headers.get('content-security-policy')).toContain('sandbox')
+    expect(image.headers.get('x-content-type-options')).toBe('nosniff')
+    expect((await s.p.executor.get(await s.url(1))).status).toBe(403)
+    const trace = await s.p.designer.get(await s.url(1))
+    expect(trace.status).toBe(200)
+    expect(trace.headers.get('content-disposition')).toMatch(/^attachment/)
+    expect(await sql(`select actor_id from audit_log where action = 'artifact.view_restricted' and project_id = $1`, [s.p.id])).toEqual([{ actor_id: s.p.designer.userId }])
+    expect((await s.p.outsider.get(await s.url(0))).status).toBe(404)
+    const other = await h.project()
+    expect((await other.admin.get((await s.url(0)).replace(s.p.id, other.id))).status).toBe(404)
+  })
+  it('機密を送った操作の Trace は取り込まない', async () => {
+    api.files.set('failure.png', PNG).set('trace.zip', ZIP)
+    const s = await setupCrash({ allowSensitive: true, steps: (op: (id: string) => string) => [{ key: 'order', name: '登録', kind: 'operation', operationId: op('order-create'), inputs: { customer: ref('input.customer'), password: ref('input.password') }, assertions: [] }] })
+    await collect()
+    expect(await s.artifacts()).toMatchObject([{ status: 'available' }, { status: 'withheld', statusReason: expect.stringContaining('機密') }])
+    expect(api.received.some((r) => r.path.endsWith('trace.zip'))).toBe(false)
+  })
+  it('取り込めなければ間隔を空けて試し、3回だめなら理由を残す。途中のファイルは残さない', async () => {
+    api.files.set('trace.zip', Buffer.from('<script>alert(1)</script>'))
+    const s = await setupCrash()
+    for (let i = 0; i < 3; i++) {
+      await collect()
+      expect((await s.artifacts())[0]!.status).toBe(i < 2 ? 'pending' : 'unavailable')
+      await sql(`update artifact set fetch_after = now() where fetch_after is not null and project_id = $1`, [s.p.id])
+    }
+    // 接続先が HTML と名乗っても、表示できる種類としては扱わない
+    expect(await s.artifacts()).toMatchObject([{ statusReason: '接続先から取り込めませんでした' }, { status: 'available', contentType: 'application/octet-stream' }])
+    expect(await readdir(join(dir, s.p.id))).toHaveLength(1)
+    // 判定は証跡の有無に左右されない
+    expect([...(await s.states()).values()][0]).toMatchObject({ latest: 'ERROR' })
+  })
+  it('保存先のファイルが失われていれば、その旨を示す', async () => {
+    api.files.set('failure.png', PNG).set('trace.zip', ZIP)
+    const s = await setupCrash()
+    await collect()
+    await rm(join(dir, s.p.id), { recursive: true })
+    const r = await s.p.viewer.get(await s.url(0))
+    expect(r.status).toBe(409)
+    expect(r.body.error.message).toContain('見つかりません')
+  })
+  it('保存先の設定がなければ、取り込まない理由を残す', async () => {
+    settings.artifacts = undefined
+    expect(await (await setupCrash()).artifacts()).toMatchObject([{ status: 'unavailable', statusReason: '証跡の保存先が設定されていません' }, { status: 'unavailable' }])
+  })
+  it('実行のまとまりごとに、対象のケースと結果を返す', async () => {
+    const s = await setup()
+    const ids = await s.addCases(ok('A'), ok('B', '3', '違う文言'))
+    const { batchId } = (await s.run(ids)).body
+    await drain()
+    const { items } = (await s.p.viewer.get(`${s.p.base}/batches/${batchId}/attempts`)).body
+    expect(items.map((i: { caseId: string; verdict: string }) => [i.caseId, i.verdict])).toEqual([[ids[0], 'PASS'], [ids[1], 'FAIL']])
+    expect((await s.p.viewer.get(`${s.p.base}/batches`)).body.items).toMatchObject([{ id: batchId, specId: s.specId, specName: '受注' }])
+    expect((await s.p.outsider.get(`${s.p.base}/batches/${batchId}/attempts`)).status).toBe(404)
   })
 })

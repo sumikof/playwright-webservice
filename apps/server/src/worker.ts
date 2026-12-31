@@ -1,5 +1,6 @@
 import { loadConfig } from './config.js'
 import { createDb } from './db/client.js'
+import { FileArtifactStore } from './artifact-store.js'
 import { createLogger } from './logger.js'
 import { createQueue, enqueueWith } from './queue.js'
 import { Engine } from './run/engine.js'
@@ -13,8 +14,9 @@ const boss = createQueue(config.DATABASE_URL)
 boss.on('error', (err) => logger.error({ err }, 'queue error'))
 await boss.start()
 const engine = new Engine({
-  db, settings: { secrets: config.SECRET_KEYS, allowedHosts: config.ENGINE_ALLOWED_HOSTS, enqueue: enqueueWith(boss) }, timing: { externalLimit: config.EXTERNAL_RUN_LIMIT_MINUTES * 60 },
+  db, settings: { secrets: config.SECRET_KEYS, allowedHosts: config.ENGINE_ALLOWED_HOSTS, enqueue: enqueueWith(boss), artifacts: config.ARTIFACT_DIR ? new FileArtifactStore(config.ARTIFACT_DIR) : undefined }, timing: { externalLimit: config.EXTERNAL_RUN_LIMIT_MINUTES * 60 },
 })
+if (!config.ARTIFACT_DIR) logger.warn('ARTIFACT_DIR is not set; screenshots and traces will not be saved')
 const stop = await startWorker(boss, engine, logger, { concurrency: config.WORKER_CONCURRENCY })
 logger.info({ concurrency: config.WORKER_CONCURRENCY }, 'worker started')
 
