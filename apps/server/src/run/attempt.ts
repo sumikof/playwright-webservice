@@ -1,7 +1,8 @@
 import { aggregateVerdict, type Binding, type ColumnDef, type Definition, deriveAttemptStatus, type StepDef, type StepEvent, type StepStatus, transition, type Values, type Verdict } from '@pws/shared'
-import { eq, sql } from 'drizzle-orm'
-import { assertionResult, assetRevision, attemptAsset, execution, executionAttempt, runVariable, stepExecution } from '../db/schema/index.js'
+import { eq, inArray, sql } from 'drizzle-orm'
+import { assertionResult, assetRevision, attemptAsset, execution, executionAttempt, runVariable, stepExecution, stepSubmission, systemEndpoint } from '../db/schema/index.js'
 import type { Settings, Tx } from '../service/context.js'
+import { AppError } from '../service/errors.js'
 import { type Access, openSecret } from '../service/environments.js'
 import type { Assets } from '../service/preflight.js'
 import { bindingsIn } from '../service/steps.js'
@@ -81,13 +82,23 @@ export class Attempt {
     for (const [key, entry] of Object.entries(env)) {
       if ('secretId' in entry && used.includes(`"env.${key}"`)) secrets.set(entry.secretId, await openSecret(this.access(), this.row.projectId, entry.secretId))
     }
+    // 接続先が認証の情報をそのまま返しても、結果に残さない
+    const endpoints = this.steps.flatMap((s) => (s.endpointId ? [s.endpointId] : []))
+    const auth = endpoints.length === 0 ? [] : await this.tx.selectDistinct({ id: systemEndpoint.authSecretId }).from(systemEndpoint).where(inArray(systemEndpoint.id, endpoints))
+    const sent = endpoints.length === 0 ? [] : await this.tx.selectDistinct({ id: stepSubmission.authSecretId }).from(stepSubmission).where(inArray(stepSubmission.stepExecutionId, this.steps.map((s) => s.id)))
+    const tokens: string[] = []
+    for (const id of new Set([...auth, ...sent].flatMap((r) => (r.id ? [r.id] : [])))) {
+      // 削除された秘密値などで読めないときは、送信する側で理由を示す
+      const token = await openSecret(this.access(), this.row.projectId, id).catch((err: unknown) => { if (err instanceof AppError) return undefined; throw err })
+      if (token) tokens.push(token)
+    }
     const variables = await this.tx.select().from(runVariable).where(eq(runVariable.attemptId, this.row.id))
     const scope: Scope = {
       columns: this.def.columns, values: this.values, shared, env, secrets,
       run: { ...builtins(this.row), ...Object.fromEntries(variables.map((v) => [v.name, { value: v.value as Value, sensitive: v.sensitive }])) },
       outputs: Object.fromEntries(this.steps.filter((s) => s.status === 'COMPLETED' && s.output !== null).map((s) => [s.stepPath, s.output])),
     }
-    this.scopeCache = { scope, mask: masker([...secrets.values(), ...sensitiveValues(this.def, scope)]) }
+    this.scopeCache = { scope, mask: masker([...secrets.values(), ...tokens, ...sensitiveValues(this.def, scope)]) }
     return this.scopeCache
   }
 

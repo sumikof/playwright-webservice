@@ -1,7 +1,7 @@
 import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm'
 import type { Logger } from '../logger.js'
 import { TooLargeError } from '../artifact-store.js'
-import { artifact, stepExecution, stepSubmission, systemEndpoint } from '../db/schema/index.js'
+import { artifact, stepExecution, stepSubmission } from '../db/schema/index.js'
 import type { EngineRun } from '../engine/client.js'
 import type { Tx } from '../service/context.js'
 import { endpointClient } from '../service/environments.js'
@@ -45,17 +45,18 @@ async function fetchNext({ db, settings }: EngineDeps, logger: Logger): Promise<
   let patch: Partial<typeof artifact.$inferInsert>
   try {
     const [source] = await db
-      .select({ endpoint: systemEndpoint, baseUrl: stepSubmission.apiBaseUrl, runId: stepSubmission.externalRunId })
+      .select({ projectId: stepExecution.projectId, apiBaseUrl: stepSubmission.apiBaseUrl, authSecretId: stepSubmission.authSecretId, runId: stepSubmission.externalRunId })
       .from(stepExecution)
-      .innerJoin(systemEndpoint, eq(systemEndpoint.id, stepExecution.endpointId))
       .innerJoin(stepSubmission, eq(stepSubmission.stepExecutionId, stepExecution.id))
       .where(and(eq(stepExecution.id, row.stepExecutionId), isNotNull(stepSubmission.externalRunId), sql`${stepSubmission.submittedAt} <= ${row.createdAt.toISOString()}::timestamptz`))
       .orderBy(desc(stepSubmission.submissionNo)).limit(1)
-    const client = await endpointClient({ db, settings }, { ...source!.endpoint, apiBaseUrl: source!.baseUrl })
+    const client = await endpointClient({ db, settings }, source!)
     const { body } = await client.openArtifact(source!.runId!, row.name)
     const key = `${row.projectId}/${row.id}`
     const saved = await store.put(key, body, MAX_BYTES)
-    patch = { status: 'available', statusReason: null, storageKey: key, sizeBytes: saved.sizeBytes, sha256: saved.sha256, contentType: detect(saved.head), fetchAfter: null }
+    const contentType = detect(saved.head)
+    // 画像と名乗っていても、中身が違えば Trace と同じ扱いにする
+    patch = { status: 'available', statusReason: null, storageKey: key, sizeBytes: saved.sizeBytes, sha256: saved.sha256, contentType, restricted: row.restricted || !contentType.startsWith('image/'), fetchAfter: null }
   } catch (err) {
     logger.warn({ err, artifactId: row.id, attempt: row.fetchAttempts }, 'artifact was not saved')
     const final = err instanceof TooLargeError || row.fetchAttempts >= ATTEMPTS

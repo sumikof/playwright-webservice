@@ -884,6 +884,7 @@ erDiagram
 | submission_no | integer | ○ |  |
 | contract_id | uuid |  | → operation_contract |
 | api_base_url | text | ○ |  |
+| auth_secret_id | uuid |  |  |
 | api_build | text |  |  |
 | external_run_id | text |  |  |
 | external_steps | jsonb |  |  |

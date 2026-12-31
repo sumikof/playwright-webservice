@@ -43,6 +43,13 @@
       "when": 1798725526118,
       "tag": "0005_artifact_fetch",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798726771826,
+      "tag": "0006_submission_auth",
+      "breakpoints": true
     }
   ]
 }

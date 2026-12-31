@@ -18,6 +18,7 @@ type Scalar = Exclude<Value, { k: 'unset' | 'null' | 'invalid' | 'json' }>
 type Type = 'text' | 'number' | 'boolean' | 'date'
 
 export const MASK = '＊＊＊'
+export const SECRET_IN_CHECK = '秘密値は検証に使えません。操作の入力にだけ使えます'
 const TYPE_TEXT: Record<Type, string> = { text: '文字', number: '数値', boolean: 'true/false', date: '日付' }
 
 /** 保存・表示用の値 */
@@ -83,6 +84,8 @@ function evaluateCheck(check: Check, resolve: Resolve): Outcome {
   })
   const judge = (ok: boolean, reason: string): Outcome => done(ok ? 'PASS' : 'FAIL', ok ? '期待どおり' : reason)
 
+  // 値を伏せても、合否を重ねれば1文字ずつ割り出せる
+  if (Object.values(sides).some((s) => s?.state === 'ok' && s.secret)) return done('ERROR', SECRET_IN_CHECK)
   // 期待値が未設定なら、実測を見ずに対象外とする
   for (const side of [sides.expected, sides.to]) if (side?.state === 'ok' && side.value.k === 'unset') return done('SKIP', '期待値が未設定のため、検証していません')
   for (const [label, side] of [['実測値', sides.actual], ['期待値', sides.expected], ['期待値の上限', sides.to]] as const) {

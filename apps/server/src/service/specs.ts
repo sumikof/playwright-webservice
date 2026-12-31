@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { type CellValue, type ColumnDef, type Definition, formatCell, parseCell, ruleOf, type StepDef, type Values } from '@pws/shared'
+import { type CellValue, type ColumnDef, type Definition, formatCell, hasRole, parseCell, ruleOf, type StepDef, type Values } from '@pws/shared'
 import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm'
-import { appUser, assertion, assetChange, folder, specColumn, testCase, testSpec, testStep } from '../db/schema/index.js'
+import { appUser, assertion, assetChange, folder, sharedDataSet, specColumn, testCase, testSpec, testStep } from '../db/schema/index.js'
 import { contentHash } from '../engine/contract.js'
-import { audit, type Ctx, type Queryable, requireRole, type Tx } from './context.js'
+import { audit, type Ctx, hideUnless, type Queryable, requireRole, type Tx } from './context.js'
 import { checkSteps } from './steps.js'
 import { AppError, conflict, invalid, type Issue, notFound, uniqueOr } from './errors.js'
 
@@ -197,6 +197,7 @@ export async function saveDefinition({ db, actor }: Ctx, projectId: string, id: 
     const convertedCases = await convertCases(tx, actor.userId, projectId, id, before.columns, changed)
     await tx.update(testSpec).set({ contentHash: definitionHash(input), version: version + 1, updatedAt: new Date() }).where(eq(testSpec.id, id))
     await recordChange(tx, actor.userId, projectId, 'spec', [{ id, version: version + 1, diff: { definition: [before, input] } }])
+    await audit(tx, actor, { action: 'spec.update_definition', projectId, targetType: 'spec', targetId: id, detail: { version: version + 1, convertedCases } })
     return { version: version + 1, convertedCases }
   })
 }
@@ -257,12 +258,35 @@ export async function recordChange(tx: Queryable, userId: string, projectId: str
 
 export type HistoryItem = { version: number; at: Date; actor: string | null; diff: unknown }
 export async function getHistory({ db, actor }: Ctx, projectId: string, assetType: AssetType, assetId: string): Promise<HistoryItem[]> {
-  await requireRole(db, actor, projectId, 'viewer')
-  return db
+  const role = await requireRole(db, actor, projectId, 'viewer')
+  const items = await db
     .select({ version: assetChange.toVersion, at: assetChange.at, actor: appUser.displayName, diff: assetChange.diff })
     .from(assetChange)
     .leftJoin(appUser, eq(appUser.id, assetChange.actorId))
     .where(and(eq(assetChange.projectId, projectId), eq(assetChange.assetType, assetType), eq(assetChange.assetId, assetId)))
     .orderBy(desc(assetChange.toVersion))
     .limit(200)
+  if (hasRole(role, 'designer') || assetType === 'spec') return items
+  return hideHistory(db, projectId, assetType, assetId, items)
+}
+
+/** 履歴に残る機密の列の値を伏せる。形が分からないものは見せない */
+async function hideHistory(db: Queryable, projectId: string, assetType: 'case' | 'shared_data', assetId: string, items: HistoryItem[]): Promise<HistoryItem[]> {
+  if (assetType === 'case') {
+    const columns = await db.select({ key: specColumn.key }).from(specColumn).innerJoin(testCase, eq(testCase.specId, specColumn.specId)).where(and(eq(testCase.projectId, projectId), eq(testCase.id, assetId), eq(specColumn.sensitive, false)))
+    const hide = hideUnless(new Set(columns.map((c) => c.key)))
+    return items.map((i) => ({ ...i, diff: Object.fromEntries(Object.entries(i.diff as Record<string, unknown>).map(([k, v]) => {
+      if (['code', 'name', 'note', 'tags', 'deleted'].includes(k)) return [k, v]
+      if (k === 'created' || k === 'restored') { const c = v as { values: Values }; return [k, { ...c, values: hide(c.values) }] }
+      return [k, (v as CellValue[]).map((x) => hide({ [k]: x })[k])]
+    })) }))
+  }
+  const [set] = await db.select({ columns: sharedDataSet.columns }).from(sharedDataSet).where(and(eq(sharedDataSet.projectId, projectId), eq(sharedDataSet.id, assetId)))
+  const hide = hideUnless(new Set((set?.columns as { key: string; sensitive: boolean }[] | undefined ?? []).filter((c) => !c.sensitive).map((c) => c.key)))
+  const walk = (v: unknown, key?: string): unknown => {
+    if (key === 'values') return hide(v as Values)
+    if (Array.isArray(v)) return v.map((x) => walk(x))
+    return typeof v === 'object' && v !== null ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x, k)])) : v
+  }
+  return items.map((i) => ({ ...i, diff: walk(i.diff) }))
 }

@@ -1,4 +1,4 @@
-import { type AttemptStatus, type Definition, type StepStatus, type Values, type Verdict } from '@pws/shared'
+import { type AttemptStatus, type Definition, type ProjectRole, type StepStatus, type Values, type Verdict } from '@pws/shared'
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { appUser, artifact, assertionResult, assetRevision, attemptAsset, environment, execution, executionAttempt, operationContract, runBatch, runVariable, stepExecution, stepSubmission, testCase, testSpec } from '../db/schema/index.js'
@@ -26,11 +26,11 @@ export interface StartInput {
 export type StartResult = { batchId: string; started: number; skipped: { id: string; reason: string }[] }
 
 export async function startRun(ctx: Ctx, projectId: string, key: string, input: StartInput): Promise<StartResult> {
-  await requireRole(ctx.db, ctx.actor, projectId, 'executor')
-  return ctx.db.transaction((tx) => once(tx, ctx.actor, key, { run: projectId, ...input }, () => start(tx, ctx, projectId, key, input)))
+  const role = await requireRole(ctx.db, ctx.actor, projectId, 'executor')
+  return ctx.db.transaction((tx) => once(tx, ctx.actor, key, { run: projectId, ...input }, () => start(tx, ctx, role, projectId, key, input)))
 }
 
-async function start(tx: Tx, { actor, settings }: Ctx, projectId: string, key: string, input: StartInput): Promise<StartResult> {
+async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole, projectId: string, key: string, input: StartInput): Promise<StartResult> {
   const { specId, environmentId } = input
   const [env] = await tx.select({ id: environment.id }).from(environment).where(and(eq(environment.projectId, projectId), eq(environment.id, environmentId), isNull(environment.archivedAt)))
   // 固定する途中で定義やケースが変わらないようにする
@@ -41,7 +41,7 @@ async function start(tx: Tx, { actor, settings }: Ctx, projectId: string, key: s
 
   let ids = input.caseIds
   if (input.filter) {
-    ids = (await selectCaseStates(tx, specId, input.filter)).map((c) => c.id)
+    ids = (await selectCaseStates(tx, specId, input.filter, role)).map((c) => c.id)
     if (ids.length !== input.filter.expectedCount) throw new AppError('CONFLICT', `条件に合うケースが${input.filter.expectedCount.toLocaleString()}件から${ids.length.toLocaleString()}件に変わりました。対象を確かめてください`)
   }
   if (!ids || ids.length === 0) throw invalid('caseIds', '実行するケースがありません')

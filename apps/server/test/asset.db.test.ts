@@ -237,7 +237,8 @@ describe('CSV', () => {
     expect(await x.codes()).toBe('C1,C2')
     const drop = ({ line: _l, stale: _s, ...r }: { line: number; stale?: boolean }) => r
     expect((await x.save({ creates: body.creates.map((c: { line: number }) => ({ ...drop(c), id: randomUUID(), afterId: x.b })), updates: body.updates.map(drop) })).status).toBe(200)
-    expect((await x.get(x.a)).values).toMatchObject({ name1: text('東京'), pw: text('himitsu') })
+    const saved = (await x.p.designer.post(`${x.base}/cases/batchGet`, { ids: [x.a] })).body.items[0]
+    expect(saved.values).toMatchObject({ name1: text('東京'), pw: text('himitsu') })
     expect(await x.codes()).toBe('C1,C2,C3')
   })
   it('出力した後に変更された行を示す', async () => {

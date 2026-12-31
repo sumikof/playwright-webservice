@@ -1,4 +1,4 @@
-import { hasRole, type ProjectRole, strongestRole } from '@pws/shared'
+import { CSV_MASK, hasRole, type ProjectRole, strongestRole, type Values } from '@pws/shared'
 import { and, eq, isNull } from 'drizzle-orm'
 import type { ArtifactStore } from '../artifact-store.js'
 import type { Db } from '../db/client.js'
@@ -51,6 +51,13 @@ export async function requireRole(db: Queryable, actor: Actor, projectId: string
   if (!hasRole(role, required)) throw new AppError('FORBIDDEN', 'この操作を行う権限がありません')
   return role
 }
+
+/**
+ * 機密の列の値を見られるのは、編集する設計者以上だけ。機密でないと分かっている列以外は伏せる
+ * (列を消した後も値は残るため)。未設定・NULL・参照は、そのまま見せる。
+ */
+export const hideUnless = (visible: ReadonlySet<string>) => (values: Values): Values =>
+  Object.fromEntries(Object.entries(values).map(([k, v]) => [k, visible.has(k) || v.k === 'unset' || v.k === 'null' || v.k === 'ref' ? v : { k: 'text', v: CSV_MASK }]))
 
 export function requireSystemAdmin(actor: Actor): void {
   if (!actor.isSystemAdmin) throw new AppError('FORBIDDEN', 'この操作を行う権限がありません')

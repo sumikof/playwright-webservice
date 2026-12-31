@@ -96,7 +96,7 @@ export function buildInput(inputs: Readonly<Record<string, Binding>>, contract: 
     if (warning) add('warning', path, warning)
     const keys = path.split('.')
     let at = out.input
-    for (const k of keys.slice(0, -1)) at = (at[k] ??= {}) as Record<string, unknown>
+    for (const k of keys.slice(0, -1)) at = (Object.hasOwn(at, k) ? at[k] : (at[k] = {})) as Record<string, unknown>
     at[keys.at(-1)!] = v.json
   }
   return out

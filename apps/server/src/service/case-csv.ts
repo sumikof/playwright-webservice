@@ -12,6 +12,7 @@ type Field = (typeof FIELDS)[number][0]
 /** 行を見分けるための列。利用者は書き換えない */
 const [ID, VERSION] = ['_id', '_version']
 export const MAX_CSV_ROWS = 20_000
+const MAX_CSV_COLUMNS = 1000
 
 export type CsvFields = { code?: string; name?: string; note?: string; tags?: string[]; values: Values }
 export interface CsvPlan {
@@ -25,7 +26,7 @@ export interface CsvPlan {
   notes: string[]
 }
 
-const header = (title: string, key: string): string => `${title.replace(/\s+/g, ' ')} [${key}]`
+const header = (title: string, key: string): string => exportCell({ k: 'text', v: `${title.replace(/\s+/g, ' ')} [${key}]` }, PLAIN)
 const splitTags = (s: string): string[] => s.split(/[,、]/).map((t) => t.trim()).filter((t) => t !== '')
 const all = (db: Queryable, specId: string) => db
   .select({ id: testCase.id, version: testCase.version, code: testCase.code, name: testCase.name, note: testCase.note, tags: testCase.tags, values: testCase.values })
@@ -73,7 +74,9 @@ export function planCsv(csv: string, columns: readonly ColumnDef[], cases: reado
     if (err instanceof CsvError) return reject(err.message)
     throw err
   }
-  const [heads = [], ...lines] = table
+  const [first = [], ...lines] = table
+  const heads = first.map((h) => h.replace(/^'/, ''))
+  if (heads.length > MAX_CSV_COLUMNS) reject(`列が多すぎます（${MAX_CSV_COLUMNS}列まで）`)
   if (lines.length > MAX_CSV_ROWS) reject(`一度に取り込めるのは${MAX_CSV_ROWS.toLocaleString()}行までです`)
 
   // 見出しは「題名 [参照名]」。題名だけでも、1つに決まれば受け付ける
@@ -90,6 +93,7 @@ export function planCsv(csv: string, columns: readonly ColumnDef[], cases: reado
   const ignored = heads.filter((h, i) => !keys[i] && h.trim() !== '')
   if (ignored.length > 0) notes.push(`定義にない列は取り込みません: ${ignored.join('、')}`)
 
+  const index = new Map(keys.flatMap((k, i) => (k ? [[k, i] as const] : [])))
   const byId = new Map(cases.map((c) => [c.id, c]))
   const byCode = new Map(cases.filter((c) => c.code).map((c) => [c.code, c]))
   const defs = new Map(columns.map((c) => [c.key, c]))
@@ -106,7 +110,7 @@ export function planCsv(csv: string, columns: readonly ColumnDef[], cases: reado
     plan.rows++
     const issue = (message: string): void => { issues.push({ path: `${line}行目`, message }) }
     if (cells.slice(heads.length).some((s) => s !== '')) return issue('見出しより多くの値があります')
-    const at = (key: string): string | undefined => { const n = keys.indexOf(key); return n < 0 ? undefined : cells[n] ?? '' }
+    const at = (key: string): string | undefined => { const n = index.get(key); return n === undefined ? undefined : cells[n] ?? '' }
     const [id, version] = [at(ID)?.trim() ?? '', at(VERSION)?.trim() ?? '']
 
     const fields: CsvFields = { values: {} }

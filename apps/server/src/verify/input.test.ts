@@ -15,7 +15,7 @@ const base: Scope = {
 describe('参照の解決', () => {
   it('共通データ・環境・列をたどり、機密を引き継ぐ', () => {
     expect(resolvePath('shared.customer.A.code', base)).toEqual({ state: 'ok', value: { k: 'text', v: '001' }, sensitive: false })
-    expect(resolvePath('input.pw', { ...base, secrets: new Map([['id1', 'p@ss']]) })).toEqual({ state: 'ok', value: { k: 'text', v: 'p@ss' }, sensitive: true })
+    expect(resolvePath('input.pw', { ...base, secrets: new Map([['id1', 'p@ss']]) })).toEqual({ state: 'ok', value: { k: 'text', v: 'p@ss' }, sensitive: true, secret: true })
     expect(resolvePath('steps.order.id', base)).toEqual({ state: 'deferred' })
     expect(resolvePath('steps.q.rows.1.id', { ...base, outputs: { q: { rows: [{ id: 1 }, { id: 2 }] } } })).toMatchObject({ value: { k: 'number', v: '2' } })
   })

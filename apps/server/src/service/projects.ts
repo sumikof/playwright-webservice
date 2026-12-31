@@ -1,8 +1,8 @@
 import { type ProjectRole, strongestRole } from '@pws/shared'
-import { and, asc, eq, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, isNull, ne, sql } from 'drizzle-orm'
 import { appUser, localCredential, project, projectMember, userPreference } from '../db/schema/index.js'
 import { audit, type Ctx, requireRole, requireSystemAdmin } from './context.js'
-import { conflict, notFound, uniqueOr } from './errors.js'
+import { AppError, conflict, notFound, uniqueOr } from './errors.js'
 import { type MemberCandidate, searchCandidates } from './users.js'
 
 export type ProjectView = { id: string; code: string; name: string; archivedAt: Date | null; version: number }
@@ -32,7 +32,10 @@ export async function getMe({ db, actor }: Ctx): Promise<Me> {
   }
 }
 
+const MAX_PREFERENCES = 500
 export async function setPreference({ db, actor }: Ctx, scope: string, value: unknown): Promise<void> {
+  const others = await db.$count(userPreference, and(eq(userPreference.userId, actor.userId), ne(userPreference.scope, scope)))
+  if (others >= MAX_PREFERENCES) throw new AppError('VALIDATION_FAILED', '個人設定が多すぎます')
   await db
     .insert(userPreference)
     .values({ userId: actor.userId, scope, value })

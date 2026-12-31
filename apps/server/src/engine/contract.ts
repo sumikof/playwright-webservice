@@ -16,17 +16,20 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 const dig = (v: unknown, ...keys: string[]): unknown => keys.reduce<unknown>((o, k) => (isObject(o) ? o[k] : undefined), v)
 
 /** components への参照を展開し、契約を単独で読める形にする。循環参照は打ち切る */
-function inline(node: unknown, doc: unknown, seen: readonly string[] = []): unknown {
-  if (Array.isArray(node)) return node.map((n) => inline(n, doc, seen))
+function inline(node: unknown, doc: unknown, budget: { left: number }, seen: readonly string[] = []): unknown {
+  // 参照の組み合わせで、展開後の大きさが爆発することがある
+  if (--budget.left < 0) return {}
+  if (Array.isArray(node)) return node.map((n) => inline(n, doc, budget, seen))
   if (!isObject(node)) return node
   const ref = node.$ref
   if (typeof ref === 'string') {
     if (!ref.startsWith('#/') || seen.includes(ref)) return {}
-    return inline(dig(doc, ...ref.slice(2).split('/').map((s) => s.replaceAll('~1', '/').replaceAll('~0', '~'))), doc, [...seen, ref])
+    return inline(dig(doc, ...ref.slice(2).split('/').map((s) => s.replaceAll('~1', '/').replaceAll('~0', '~'))), doc, budget, [...seen, ref])
   }
-  return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, inline(v, doc, seen)]))
+  return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, inline(v, doc, budget, seen)]))
 }
 
+const MAX_NODES = 50_000
 const JSON_BODY = ['content', 'application/json', 'schema']
 
 /** 一覧(/scenarios・/queries)と OpenAPI(/doc)を突き合わせる。一覧にあって契約がないものは問題として返す */
@@ -40,8 +43,13 @@ export function readCatalog(
       const [post, result, pick] = kind === 'scenario'
         ? [`/scenarios/${item.id}/runs`, dig(doc, 'paths', `/scenarios/${item.id}/runs/{runId}`, 'get', 'responses', '200', ...JSON_BODY), 'data']
         : [`/queries/${item.id}`, dig(doc, 'paths', `/queries/${item.id}`, 'post', 'responses', '200', ...JSON_BODY), 'rows']
-      const input = inline(dig(doc, 'paths', post, 'post', 'requestBody', ...JSON_BODY), doc)
-      const output = dig(inline(result, doc), 'properties', pick)
+      const budget = { left: MAX_NODES }
+      const input = inline(dig(doc, 'paths', post, 'post', 'requestBody', ...JSON_BODY), doc, budget)
+      const output = dig(inline(result, doc, budget), 'properties', pick)
+      if (budget.left < 0) {
+        issues.push({ path: `${kind}:${item.id}`, message: '入出力の定義が大きすぎます' })
+        continue
+      }
       if (!isObject(input) || !isObject(output)) {
         issues.push({ path: `${kind}:${item.id}`, message: '入出力の定義が /doc に見つかりません' })
         continue

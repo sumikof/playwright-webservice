@@ -39,6 +39,12 @@ const forTraceViewer = secureHeaders({ contentSecurityPolicy: { ...POLICY, fontS
 const forArtifact = secureHeaders({ contentSecurityPolicy: { defaultSrc: ["'none'"], sandbox: [], frameAncestors: ["'none'"] } })
 const ARTIFACT_PATH = /\/artifacts\/[^/]+\/content$/
 
+/** NUL 文字は PostgreSQL に保存できない。「\\u0000」という文字の並びは値として使えるため、区別する */
+const rejectNul: MiddlewareHandler = async (c, next) => {
+  if (c.req.header('content-type')?.includes('json') && /(?<!\\)(?:\\\\)*\\u0000/.test(await c.req.text())) throw new AppError('VALIDATION_FAILED', '保存できない制御文字（NUL）が含まれています')
+  await next()
+}
+
 export function createApp({ logger, db, settings, events, checkReady, webRoot }: AppDeps): App {
   const app = newRouter()
 
@@ -79,9 +85,13 @@ export function createApp({ logger, db, settings, events, checkReady, webRoot }:
 
   const limit = (maxSize: number): MiddlewareHandler => bodyLimit({ maxSize, onError: () => { throw new AppError('VALIDATION_FAILED', `送信する内容が大きすぎます（上限 ${maxSize / MB} MB）`) } })
   const [normal, bulk] = [limit(MB), limit(20 * MB)]
-  app.use('/api/v1/*', (c, next) => (/\/(batchUpdate|import)$/.test(c.req.path) ? bulk : normal)(c, next))
+  // 大きな要求は、ログインを確かめてから受け取る
+  app.use('/api/v1/auth/login', normal)
+  app.use('/api/v1/auth/login', rejectNul)
   loginRoute(app)
   app.use('/api/v1/*', authenticate)
+  app.use('/api/v1/*', (c, next) => (/\/cases\/(batchUpdate|import)$|\/rows\/batchUpdate$/.test(c.req.path) ? bulk : normal)(c, next))
+  app.use('/api/v1/*', rejectNul)
   authRoutes(app)
   adminRoutes(app)
   environmentRoutes(app)

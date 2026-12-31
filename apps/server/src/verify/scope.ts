@@ -3,7 +3,8 @@ import type { Binding, CellValue, ColumnDef, Definition, Values } from '@pws/sha
 /** 参照を解決した値。json は配列・オブジェクト */
 export type Value = Exclude<CellValue, { k: 'ref' }> | { k: 'json'; v: unknown }
 export type Resolved =
-  | { state: 'ok'; value: Value; sensitive: boolean }
+  /** secret は、登録した秘密値そのもの。機密の列と違い、設計者にも値を見せない */
+  | { state: 'ok'; value: Value; sensitive: boolean; secret?: boolean }
   /** 参照先がない */
   | { state: 'missing'; message: string }
   /** 前の工程が終わるまで決まらない */
@@ -79,7 +80,7 @@ export function resolvePath(path: string, scope: Scope, depth = 0): Resolved {
       if (!entry) return missing(`環境別の値 ${rest.join('.')} がこの環境にありません`)
       if ('value' in entry) return cell(entry.value, false)
       const secret = scope.secrets?.get(entry.secretId)
-      return secret === undefined ? { state: 'ok', value: { k: 'text', v: '' }, sensitive: true } : { state: 'ok', value: { k: 'text', v: secret }, sensitive: true }
+      return { state: 'ok', value: { k: 'text', v: secret ?? '' }, sensitive: true, secret: true }
     }
     case 'run': {
       if (!scope.run) return { state: 'deferred' }

@@ -173,6 +173,7 @@ export class PlaywrightApiClient {
 
 /** 許可一覧の書式: host / host:port / *.example.internal */
 export function isAllowedUrl(url: string, allowed: readonly string[]): boolean {
+  if (/[?#\\]/.test(url)) return false
   const u = URL.parse(url)
   if (!u || !/^https?:$/.test(u.protocol) || u.username || u.password || u.search || u.hash) return false
   return allowed.some((p) => {

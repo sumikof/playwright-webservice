@@ -1,7 +1,7 @@
-import type { AttemptStatus, CellValue, Values, Verdict } from '@pws/shared'
+import { type AttemptStatus, type CellValue, hasRole, type ProjectRole, type Values, type Verdict } from '@pws/shared'
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { specColumn, testCase, testSpec } from '../db/schema/index.js'
-import { audit, type Ctx, type Queryable, requireRole, type Tx } from './context.js'
+import { audit, type Ctx, hideUnless, type Queryable, requireRole, type Tx } from './context.js'
 import { AppError, type Issue, notFound, uniqueOr } from './errors.js'
 import { once } from './idempotency.js'
 import { caseHash, recordChange, writeCases } from './specs.js'
@@ -16,12 +16,17 @@ export interface CaseFilter { q?: string | undefined; verdicts?: Verdict[] | und
 
 /** 条件に合う全ケースのIDと最新結果を、表の順序で返す */
 export async function queryCases(ctx: Ctx, projectId: string, specId: string, filter: CaseFilter): Promise<CaseState[]> {
-  await requireRole(ctx.db, ctx.actor, projectId, 'viewer')
+  const role = await requireRole(ctx.db, ctx.actor, projectId, 'viewer')
   await requireSpec(ctx.db, projectId, specId)
-  return selectCaseStates(ctx.db, specId, filter)
+  return selectCaseStates(ctx.db, specId, filter, role)
 }
 
-export async function selectCaseStates(db: Queryable, specId: string, { q, verdicts, caseIds }: CaseFilter): Promise<CaseState[]> {
+/** 機密でない列。閲覧者と実行者には、これ以外の値を見せず、検索もさせない */
+export const visibleColumns = async (db: Queryable, specId: string): Promise<Set<string>> =>
+  new Set((await db.select({ key: specColumn.key }).from(specColumn).where(and(eq(specColumn.specId, specId), eq(specColumn.sensitive, false)))).map((c) => c.key))
+
+export async function selectCaseStates(db: Queryable, specId: string, { q, verdicts, caseIds }: CaseFilter, role: ProjectRole): Promise<CaseState[]> {
+  const visible = q && !hasRole(role, 'designer') ? [...await visibleColumns(db, specId)] : undefined
   const like = q ? `%${q.replace(/[\\%_]/g, '\\$&')}%` : undefined
   const { rows } = await db.execute<CaseState>(sql`
     select c.id, coalesce(e.latest_verdict, 'PENDING') as latest, coalesce(e.first_verdict, 'PENDING') as first, coalesce(e.attempt_count, 0) as attempts,
@@ -34,7 +39,7 @@ export async function selectCaseStates(db: Queryable, specId: string, { q, verdi
     left join asset_revision cr on cr.id = a.case_revision_id
     left join asset_revision sr on sr.id = a.spec_revision_id
     where c.spec_id = ${specId} and c.deleted_at is null
-      ${like ? sql`and (c.code ilike ${like} or c.name ilike ${like} or c.note ilike ${like} or exists (select 1 from jsonb_each(c."values") v where coalesce(v.value->>'v', v.value->>'raw', v.value->>'path') ilike ${like}))` : sql``}
+      ${like ? sql`and (c.code ilike ${like} or c.name ilike ${like} or c.note ilike ${like} or exists (select 1 from jsonb_each(c."values") v where ${visible ? sql`v.key = any(${sql.param(visible)}::text[]) and` : sql``} coalesce(v.value->>'v', v.value->>'raw', v.value->>'path') ilike ${like}))` : sql``}
       ${verdicts ? sql`and coalesce(e.latest_verdict, 'PENDING')::text = any(${sql.param(verdicts)}::text[])` : sql``}
       ${caseIds ? sql`and c.id = any(${sql.param(caseIds)}::uuid[])` : sql``}
     order by c.position, c.id`)
@@ -50,9 +55,12 @@ const caseColumns = { id: testCase.id, version: testCase.version, code: testCase
 export type CaseView = { id: string; version: number; code: string; name: string; note: string; tags: string[]; values: Values }
 
 export async function getCases({ db, actor }: Ctx, projectId: string, specId: string, ids: string[]): Promise<CaseView[]> {
-  await requireRole(db, actor, projectId, 'viewer')
+  const role = await requireRole(db, actor, projectId, 'viewer')
   await requireSpec(db, projectId, specId)
-  return db.select(caseColumns).from(testCase).where(and(eq(testCase.specId, specId), inArray(testCase.id, ids), isNull(testCase.deletedAt)))
+  const rows = await db.select(caseColumns).from(testCase).where(and(eq(testCase.specId, specId), inArray(testCase.id, ids), isNull(testCase.deletedAt)))
+  if (hasRole(role, 'designer')) return rows
+  const hide = hideUnless(await visibleColumns(db, specId))
+  return rows.map((r) => ({ ...r, values: hide(r.values) }))
 }
 
 interface Fields { code?: string | undefined; name?: string | undefined; note?: string | undefined; tags?: string[] | undefined }

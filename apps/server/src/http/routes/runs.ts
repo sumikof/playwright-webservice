@@ -2,6 +2,7 @@ import { createRoute, z } from '@hono/zod-openapi'
 import { streamSSE } from 'hono/streaming'
 import type { Events } from '../../run/events.js'
 import { requireRole } from '../../service/context.js'
+import { AppError } from '../../service/errors.js'
 import * as runs from '../../service/runs.js'
 import { type App, body, ctxOf, idempotencyKey, listOf, noContent, ok, projectParam, timestamp, uuid } from '../kit.js'
 
@@ -44,6 +45,10 @@ const reconcile = z.discriminatedUnion('result', [
 
 const started = z.object({ batchId: uuid, started: z.number(), skipped: z.array(z.object({ id: uuid, reason: z.string() })) })
 const cancelled = z.object({ cancelled: z.number() })
+
+/** 利用者ごとの、つないだままの通知の数。見えていないタブは画面が閉じる */
+const MAX_STREAMS = 30
+const streams = new Map<string, number>()
 
 export function runRoutes(app: App, events: Events): void {
   app.openapi(createRoute({ method: 'post', path: `${P}/batches`, summary: 'ケースを実行する。入力に問題があるケースは除き、理由を返す', request: { params: projectParam, headers: idempotencyKey, body: body(start) }, responses: ok(started) }), async (c) =>
@@ -97,6 +102,10 @@ export function runRoutes(app: App, events: Events): void {
     const { pid } = c.req.valid('param')
     const ctx = ctxOf(c)
     await requireRole(ctx.db, ctx.actor, pid, 'viewer')
+    const userId = ctx.actor.userId
+    const count = (n: number): void => { const next = (streams.get(userId) ?? 0) + n; if (next > 0) streams.set(userId, next); else streams.delete(userId) }
+    if ((streams.get(userId) ?? 0) >= MAX_STREAMS) throw new AppError('RATE_LIMITED', '同時に開いている画面が多すぎます')
+    count(1)
     c.header('X-Accel-Buffering', 'no')
     return streamSSE(c, async (stream) => {
       let dirty = true
@@ -117,6 +126,7 @@ export function runRoutes(app: App, events: Events): void {
           }
         }
       } finally {
+        count(-1)
         stop()
       }
     }) as never

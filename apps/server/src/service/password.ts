@@ -12,12 +12,27 @@ export function hashPassword(password: string, path = 'password'): Promise<strin
   return hash(password, OPTIONS)
 }
 
+/** 同時に計算する数と、待てる数。30人が一斉にログインしても断らない */
+const [PARALLEL, MAX_WAITING] = [2, 100]
+let running = 0
+const line: (() => void)[] = []
 let dummy: Promise<string> | undefined
 /** 利用者がいない場合も同じ計算をし、応答時間から存在を推測させない */
 export async function verifyPassword(stored: string | undefined, password: string): Promise<boolean> {
-  dummy ??= hash('unused', OPTIONS)
-  const ok = await verify(stored ?? (await dummy), password.slice(0, PASSWORD_MAX))
-  return ok && stored !== undefined
+  // 1回ごとに 19 MiB と計算時間を使う。大量の要求で、ほかの処理まで止めない
+  if (line.length >= MAX_WAITING) throw new AppError('RATE_LIMITED', 'ログインが集中しています。少し待ってから、もう一度試してください')
+  if (running >= PARALLEL) await new Promise<void>((turn) => line.push(turn))
+  else running++
+  try {
+    dummy ??= hash('unused', OPTIONS)
+    const ok = await verify(stored ?? (await dummy), password.slice(0, PASSWORD_MAX))
+    return ok && stored !== undefined
+  } finally {
+    // 待っている人がいれば、枠をそのまま渡す
+    const next = line.shift()
+    if (next) next()
+    else running--
+  }
 }
 
 export const loginFailed = (): AppError =>

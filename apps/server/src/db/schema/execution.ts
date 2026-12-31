@@ -170,6 +170,8 @@ export const stepSubmission = pgTable(
     submissionNo: integer('submission_no').notNull(),
     contractId: uuid('contract_id').references(() => operationContract.id),
     apiBaseUrl: text('api_base_url').notNull(),
+    /** 送ったときの認証。接続先の設定が変わった後も、送った先へ別の認証を渡さない */
+    authSecretId: uuid('auth_secret_id'),
     apiBuild: text('api_build'),
     externalRunId: text('external_run_id'),
     /** 既存APIが返した、シナリオ内の手順ごとの結果 */

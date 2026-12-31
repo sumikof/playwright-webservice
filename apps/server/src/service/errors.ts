@@ -13,6 +13,7 @@ const STATUS = {
   CONFLICT: 409,
   INVALID_STATE: 409,
   PRECONDITION_FAILED: 422,
+  RATE_LIMITED: 429,
 } as const
 export type ErrorCode = keyof typeof STATUS
 

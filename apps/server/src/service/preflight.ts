@@ -1,6 +1,7 @@
 import { type CellValue, type Definition, ruleOf, type SideEffect, UNSET, validateCell, type Values } from '@pws/shared'
 import { and, eq, inArray, isNull, or } from 'drizzle-orm'
 import { endpointOperation, environment, environmentValue, operation, operationContract, sharedDataRow, sharedDataSet, systemEndpoint, targetSystem, testCase } from '../db/schema/index.js'
+import { SECRET_IN_CHECK } from '../verify/evaluate.js'
 import { buildInput } from '../verify/input.js'
 import { type EnvEntry, resolveBinding, type Scope, type SharedAsset } from '../verify/scope.js'
 import { type Ctx, type Queryable, requireRole } from './context.js'
@@ -93,8 +94,9 @@ export function checkCase(def: Definition, targets: ReadonlyMap<string, Target>,
         if (r.state === 'ok' && r.sensitive) add('error', s.key, `${s.name}: 機密の値は変数「${v.name}」に入れられません。使う工程で直接参照してください`)
       }
     }
-    const bindings = [...(s.kind === 'set_variable' ? s.set.map((v) => v.value) : []), ...s.assertions.filter((a) => a.enabled).flatMap((a) => bindingsIn(a.rule))]
-    for (const b of bindings) {
+    const checks = s.assertions.filter((a) => a.enabled).flatMap((a) => bindingsIn(a.rule))
+    if (checks.map((b) => resolveBinding(b, scope)).some((r) => r.state === 'ok' && r.secret)) add('error', s.key, `${s.name}: ${SECRET_IN_CHECK}`)
+    for (const b of [...(s.kind === 'set_variable' ? s.set.map((v) => v.value) : []), ...checks]) {
       const r = resolveBinding(b, scope)
       if (r.state === 'missing') add('error', s.key, `${s.name}: ${r.message}`)
     }

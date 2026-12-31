@@ -1,7 +1,7 @@
-import type { ColumnDef, Values } from '@pws/shared'
+import { type ColumnDef, hasRole, type Values } from '@pws/shared'
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { environment, environmentValue, sharedDataRow, sharedDataSet } from '../db/schema/index.js'
-import { type Ctx, requireRole } from './context.js'
+import { audit, type Ctx, hideUnless, requireRole } from './context.js'
 import { AppError, conflict, notFound, uniqueOr } from './errors.js'
 import { once } from './idempotency.js'
 import { recordChange, reinterpret } from './specs.js'
@@ -61,14 +61,17 @@ export async function updateSharedSet({ db, actor }: Ctx, projectId: string, id:
 
 export type SharedRowView = { id: string; key: string; environmentId: string | null; values: Values; version: number }
 export async function listSharedRows({ db, actor }: Ctx, projectId: string, setId: string): Promise<SharedRowView[]> {
-  await requireRole(db, actor, projectId, 'viewer')
-  const [set] = await db.select({ id: sharedDataSet.id }).from(sharedDataSet).where(and(eq(sharedDataSet.projectId, projectId), eq(sharedDataSet.id, setId)))
+  const role = await requireRole(db, actor, projectId, 'viewer')
+  const [set] = await db.select({ columns: sharedDataSet.columns }).from(sharedDataSet).where(and(eq(sharedDataSet.projectId, projectId), eq(sharedDataSet.id, setId)))
   if (!set) throw notFound()
-  return db
+  const rows = await db
     .select({ id: sharedDataRow.id, key: sharedDataRow.key, environmentId: sharedDataRow.environmentId, values: sharedDataRow.values, version: sharedDataRow.version })
     .from(sharedDataRow)
     .where(eq(sharedDataRow.setId, setId))
     .orderBy(asc(sharedDataRow.key), sql`${sharedDataRow.environmentId} nulls first`)
+  if (hasRole(role, 'designer')) return rows
+  const hide = hideUnless(new Set((set.columns as SharedColumn[]).filter((c) => !c.sensitive).map((c) => c.key)))
+  return rows.map((r) => ({ ...r, values: hide(r.values) }))
 }
 
 export interface SharedBatch {
@@ -114,6 +117,7 @@ export async function updateSharedRows({ db, actor }: Ctx, projectId: string, se
       await tx.update(sharedDataSet).set({ version }).where(eq(sharedDataSet.id, setId))
       const before = Object.fromEntries([...batch.updates, ...batch.deletes].map((u) => { const r = rows.get(u.id)!; return [u.id, { key: r.key, environmentId: r.environmentId, values: r.values }] }))
       await recordChange(tx, actor.userId, projectId, 'shared_data', [{ id: setId, version, diff: { rows: batch, before } }])
+      await audit(tx, actor, { action: 'shared_data.batch_update', projectId, targetType: 'shared_data', targetId: setId, detail: { created: batch.creates.length, updated: batch.updates.length, deleted: batch.deletes.length } })
       return { versions }
     })),
     'key', '同じ名前の行が、同じ環境にあります',

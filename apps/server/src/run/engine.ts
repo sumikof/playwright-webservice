@@ -28,7 +28,7 @@ export interface EngineDeps { db: Db; settings: Settings; timing?: Partial<typeo
 
 type Submission = typeof stepSubmission.$inferSelect
 interface Send { kind: 'submit' | 'query'; runId?: never; client: PlaywrightApiClient; externalId: string; requestId: string; input: unknown }
-interface Poll { kind: 'poll'; client: PlaywrightApiClient; externalId: string; requestId: string; runId: string }
+interface Poll { kind: 'poll'; client: PlaywrightApiClient | EngineError; externalId: string; requestId: string; runId: string }
 
 export class Engine {
   private readonly timing: typeof TIMING
@@ -42,7 +42,7 @@ export class Engine {
     if (!work) return
     // 通信の間は、DBの接続もロックも持たない
     if (work.kind === 'poll') {
-      const found = await work.client.getRun(work.externalId, work.runId).catch((err: unknown) => {
+      const found = work.client instanceof EngineError ? work.client : await work.client.getRun(work.externalId, work.runId).catch((err: unknown) => {
         if (err instanceof EngineError) return err
         throw err
       })
@@ -74,13 +74,22 @@ export class Engine {
       await this.lost(tx, a, step, { type: 'responseLost' }, '送信中に処理が中断し、実行されたか分かりません')
     }
     if (step.status === 'RUNNING' && sub?.externalRunId) {
-      const [endpoint] = await tx.select().from(systemEndpoint).where(eq(systemEndpoint.id, step.endpointId))
       const target = await this.target(tx, a, step)
       if (!target) return undefined
       // 送った先と同じ接続先へ照会する。途中で接続先の設定が変わっても、別の環境の結果と取り違えない
-      return { kind: 'poll', client: await endpointClient({ db: tx, settings: this.deps.settings }, { ...endpoint!, apiBaseUrl: sub.apiBaseUrl }), externalId: target.externalId, requestId: sub.requestId, runId: sub.externalRunId }
+      return { kind: 'poll', client: await this.openSent(tx, a, sub), externalId: target.externalId, requestId: sub.requestId, runId: sub.externalRunId }
     }
     return undefined
+  }
+
+  /** 送ったときと同じ接続先・認証。使えなくなっていれば、照会できない状態として扱い、期限で打ち切る */
+  private async openSent(tx: Tx, a: Attempt, sub: Submission): Promise<PlaywrightApiClient | EngineError> {
+    try {
+      return await endpointClient({ db: tx, settings: this.deps.settings }, { projectId: a.row.projectId, apiBaseUrl: sub.apiBaseUrl, authSecretId: sub.authSecretId })
+    } catch (err) {
+      if (!(err instanceof AppError)) throw err
+      return new EngineError(err.code === 'NOT_FOUND' ? '認証に使った秘密値が削除されています' : err.message)
+    }
   }
 
   private async target(tx: Tx, a: Attempt, step: StepRow) {
@@ -130,7 +139,7 @@ export class Engine {
     const isQuery = target.kind === 'query'
     const deadlineAt = seconds(isQuery ? this.timing.queryDeadline : this.timing.submitDeadline)
     const sent = await tx.$count(stepSubmission, eq(stepSubmission.stepExecutionId, step.id))
-    const [sub] = await tx.insert(stepSubmission).values({ stepExecutionId: step.id, submissionNo: sent + 1, contractId: target.contract!.id, apiBaseUrl: endpoint!.apiBaseUrl, deadlineAt }).returning()
+    const [sub] = await tx.insert(stepSubmission).values({ stepExecutionId: step.id, submissionNo: sent + 1, contractId: target.contract!.id, apiBaseUrl: endpoint!.apiBaseUrl, authSecretId: endpoint!.authSecretId, deadlineAt }).returning()
     await a.change(step, { type: 'submit' }, { input: await a.mask(hide(input.input, input.sensitive)), nextCheckAt: deadlineAt })
     await a.commit()
     return { kind: isQuery ? 'query' : 'submit', client, externalId: target.externalId, requestId: sub!.requestId, input: input.input }
