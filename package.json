@@ -17,6 +17,7 @@
     "db:up": "docker compose up -d --wait db",
     "db:generate": "npm run db:generate -w @pws/server",
     "db:migrate": "npm run db:migrate -w @pws/server",
+    "admin:set": "npm run --silent admin:set -w @pws/server --",
     "db:doc": "npm run db:doc -w @pws/server",
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present && tsc -p e2e",

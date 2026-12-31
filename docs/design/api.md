@@ -1,7 +1,7 @@
 # REST API 設計
 
 - 対象: A05、F12 / 作成: Phase 0
-- **実装済みは `/healthz` `/readyz` `/api/openapi.json` と共通のエラー形式だけ。** 一覧の他のAPIは設計で、各Phaseで実装する。
+- **実装済み: 認証、利用者、プロジェクト、所属、個人設定**（Phase 1 の単位 1-1）。一覧の他のAPIは設計で、各単位で実装する。
 - 契約の正本は、実装後は Zod 定義から生成する OpenAPI（`/api/openapi.json`）とする。
 
 ## 1. 共通規約
@@ -67,12 +67,12 @@
 
 | メソッド | パス | 権限 | 内容 |
 |---|---|---|---|
-| POST | `/api/v1/auth/login` `/auth/logout` | – | ローカルログイン |
+| POST | `/api/v1/auth/login` `/auth/logout` `/auth/password` | – | ローカルログイン、自分のパスワードの変更 |
 | GET | `/api/v1/me` | – | 自分と所属・役割・CSRFトークン |
 | PUT | `/api/v1/me/preferences/{scope}` | – | 列・ペイン配置 |
 | GET POST PATCH | `/api/v1/projects` | S | プロジェクト |
-| GET POST PATCH | `/api/v1/users` | S | 利用者 |
-| GET PUT DELETE | `…/members/{userId}` | A | 所属と役割 |
+| GET POST PATCH | `/api/v1/users` `/users/{id}/password` | S | 利用者、パスワードの再設定 |
+| GET PUT DELETE | `…/members/{userId}` `…/member-candidates` | A・S | 所属と役割、追加できる利用者の検索 |
 | GET POST PATCH | `…/systems` `…/environments` | V / A | 対象システム、環境 |
 | PUT | `…/environments/{id}/endpoints/{systemId}` | A | 接続先 |
 | PUT | `…/environments/{id}/values/{key}` | A | 環境別の値 |

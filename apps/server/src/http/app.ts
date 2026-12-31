@@ -1,55 +1,44 @@
-import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi'
+import { serveStatic } from '@hono/node-server/serve-static'
+import { createRoute, z } from '@hono/zod-openapi'
+import { bodyLimit } from 'hono/body-limit'
 import { HTTPException } from 'hono/http-exception'
 import { requestId } from 'hono/request-id'
 import { secureHeaders } from 'hono/secure-headers'
+import type { Db } from '../db/client.js'
 import type { Logger } from '../logger.js'
+import { AppError } from '../service/errors.js'
+import { type App, errorSchema, newRouter } from './kit.js'
+import { adminRoutes } from './routes/admin.js'
+import { authenticate, authRoutes, loginRoute } from './routes/auth.js'
 
 export interface AppDeps {
   logger: Logger
+  db: Db
   /** DB疎通とスキーマ版の確認。問題があれば例外 */
   checkReady: () => Promise<void>
+  /** 画面のビルド結果。指定すると同じオリジンで配信する */
+  webRoot?: string | undefined
 }
 
-type Env = { Variables: { requestId: string } }
-
-/** エラー応答の共通形式。docs/design/api.md を参照 */
-export const errorSchema = z
-  .object({
-    error: z.object({
-      code: z.string().openapi({ example: 'VALIDATION_FAILED' }),
-      message: z.string(),
-      requestId: z.string(),
-      issues: z.array(z.object({ path: z.string(), message: z.string() })).optional(),
-    }),
-  })
-  .openapi('Error')
-
 const statusSchema = z.object({ status: z.literal('ok') }).openapi('Status')
+const MB = 1024 * 1024
 
-export function createApp({ logger, checkReady }: AppDeps): OpenAPIHono<Env> {
-  const app = new OpenAPIHono<Env>({
-    defaultHook: (result, c) => {
-      if (result.success) return
-      return c.json(
-        {
-          error: {
-            code: 'VALIDATION_FAILED',
-            message: '入力内容に誤りがあります',
-            requestId: c.get('requestId'),
-            issues: result.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
-          },
-        },
-        400,
-      )
-    },
-  })
+export function createApp({ logger, db, checkReady, webRoot }: AppDeps): App {
+  const app = newRouter()
 
   app.use(requestId())
   app.use(
     secureHeaders({
-      contentSecurityPolicy: { defaultSrc: ["'self'"], styleSrc: ["'self'", "'unsafe-inline'"], imgSrc: ["'self'", 'data:', 'blob:'], frameAncestors: ["'none'"] },
+      contentSecurityPolicy: {
+        defaultSrc: ["'self'"], styleSrc: ["'self'", "'unsafe-inline'"], imgSrc: ["'self'", 'data:', 'blob:'],
+        objectSrc: ["'none'"], baseUri: ["'none'"], formAction: ["'self'"], frameAncestors: ["'none'"],
+      },
     }),
   )
+  app.use(async (c, next) => {
+    c.set('db', db)
+    await next()
+  })
 
   app.openapi(
     createRoute({
@@ -58,7 +47,6 @@ export function createApp({ logger, checkReady }: AppDeps): OpenAPIHono<Env> {
     }),
     (c) => c.json({ status: 'ok' as const }, 200),
   )
-
   app.openapi(
     createRoute({
       method: 'get', path: '/readyz', summary: 'リクエスト受付可否の確認',
@@ -77,14 +65,23 @@ export function createApp({ logger, checkReady }: AppDeps): OpenAPIHono<Env> {
       }
     },
   )
-
   app.doc('/api/openapi.json', { openapi: '3.0.3', info: { title: 'playwright-webservice API', version: '1' } })
+
+  app.use('/api/v1/*', bodyLimit({ maxSize: MB, onError: () => { throw new AppError('VALIDATION_FAILED', '送信する内容が大きすぎます') } }))
+  loginRoute(app)
+  app.use('/api/v1/*', authenticate)
+  authRoutes(app)
+  adminRoutes(app)
+
+  app.all('/api/*', (c) => c.notFound())
+  if (webRoot) app.use(serveStatic({ root: webRoot }))
 
   app.notFound((c) =>
     c.json({ error: { code: 'NOT_FOUND', message: '対象が見つかりません', requestId: c.get('requestId') } }, 404),
   )
   app.onError((err, c) => {
     const rid = c.get('requestId')
+    if (err instanceof AppError) return c.json({ error: { code: err.code, message: err.message, requestId: rid, ...err.extra } }, err.status)
     if (err instanceof HTTPException) {
       return c.json({ error: { code: 'HTTP_ERROR', message: err.message, requestId: rid } }, err.status)
     }

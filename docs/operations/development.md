@@ -20,13 +20,19 @@ cp .env.example .env
 npm run db:up && npm run db:migrate
 ```
 
+最初のシステム管理者を作る。パスワードは標準入力から渡す（下の例は入力を求め、履歴に残さない）。ログインできなくなったときの再設定にも使う。
+
+```bash
+read -rsp 'password: ' P && printf '%s' "$P" | npm run admin:set -- admin; unset P
+```
+
 ## 起動
 
 ```bash
 npm run dev:web
 ```
 
-画面プロトタイプは http://localhost:5173 で開く。**模擬データだけで動き、サーバーもDBも使わない。**
+画面は http://localhost:5173 で開く。API（下の `dev:server`）へ中継する。「結合テスト」「シナリオテスト」のうち「試作（模擬データ）」と表示される画面は、サーバーのデータを使わない。
 
 ```bash
 npm run dev:server
@@ -47,7 +53,7 @@ Worker は起動と停止だけで、処理は登録されていない（Phase 1
 | `npm run check` | 静的検査・型・ビルド・単体・DB結合 | PostgreSQL |
 | `npm test` | 単体試験 | なし |
 | `npm run test:db` | 実DBでの制約試験。専用DBを作り、終了時に消す | PostgreSQL（DB作成権限） |
-| `npm run test:e2e` | 画面試験。先に `npm run build` が必要 | Chromium |
+| `npm run test:e2e` | 画面試験。専用DB `pws_e2e` を作り直し、実サーバーに接続する。先に `npm run build` が必要 | Chromium、PostgreSQL |
 
 Chromium は `npx playwright install chromium` で入れる。導入済みのものを使う場合は `PW_CHROMIUM` に実行ファイルのパスを指定する。DBの接続先を変える場合は `DATABASE_URL` を指定する。
 

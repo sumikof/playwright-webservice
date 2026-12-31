@@ -2,15 +2,13 @@ import { once } from 'node:events'
 import { type AddressInfo, createServer } from 'node:net'
 import { randomUUID } from 'node:crypto'
 import { eq, sql } from 'drizzle-orm'
-import { migrate } from 'drizzle-orm/node-postgres/migrator'
-import pg from 'pg'
+import type pg from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { createDb, createReadyCheck, type Db, migrationsFolder } from '../src/db/client.js'
+import { createDb, createReadyCheck, type Db } from '../src/db/client.js'
 import * as s from '../src/db/schema/index.js'
+import { createTestDb, type TestDb } from './harness.js'
 
-const adminUrl = process.env.DATABASE_URL ?? 'postgres://pws:pws@localhost:5432/pws_dev'
-const name = `pws_test_${randomUUID().slice(0, 8)}`
-const url = Object.assign(new URL(adminUrl), { pathname: `/${name}` }).href
+let test: TestDb
 let db: Db
 let pool: pg.Pool
 
@@ -55,20 +53,10 @@ async function seedProject() {
 }
 
 beforeAll(async () => {
-  const admin = new pg.Client({ connectionString: adminUrl })
-  await admin.connect()
-  await admin.query(`create database ${name}`)
-  await admin.end()
-  ;({ db, pool } = createDb(url))
-  await migrate(db, { migrationsFolder })
+  test = await createTestDb()
+  ;({ db, pool } = test)
 })
-afterAll(async () => {
-  await pool.end()
-  const admin = new pg.Client({ connectionString: adminUrl })
-  await admin.connect()
-  await admin.query(`drop database ${name}`)
-  await admin.end()
-})
+afterAll(() => test.drop())
 
 describe('プロジェクト分離', () => {
   it('他プロジェクトの資産を参照する行をDBが拒否する', async () => {

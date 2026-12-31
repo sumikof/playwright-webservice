@@ -15,5 +15,9 @@ export default defineConfig({
     trace: 'retain-on-failure',
     ...(executablePath ? { launchOptions: { executablePath } } : {}),
   },
-  webServer: { command: 'npm run preview -w @pws/web', url: 'http://localhost:4173', reuseExistingServer: !process.env.CI },
+  projects: [
+    { name: 'setup', testMatch: 'login.setup.ts' },
+    { name: 'ui', testMatch: '*.spec.ts', dependencies: ['setup'], use: { storageState: 'test-results/.auth/tester.json' } },
+  ],
+  webServer: { command: 'npx tsx --conditions=development apps/server/scripts/e2e-server.ts', url: 'http://localhost:4173/readyz', reuseExistingServer: false },
 })

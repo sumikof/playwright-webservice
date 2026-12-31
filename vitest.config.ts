@@ -8,7 +8,7 @@ export default defineConfig({
       { ...conditions, test: { name: 'unit', include: ['packages/*/src/**/*.test.ts', 'apps/*/src/**/*.test.ts'] } },
       {
         ...conditions,
-        test: { name: 'db', include: ['apps/server/test/**/*.db.test.ts'], fileParallelism: false, testTimeout: 30_000 },
+        test: { name: 'db', include: ['apps/server/test/**/*.db.test.ts'], testTimeout: 30_000 },
       },
     ],
   },

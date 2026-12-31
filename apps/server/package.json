@@ -10,11 +10,13 @@
     "typecheck": "tsc --noEmit",
     "db:generate": "npm run build && drizzle-kit generate",
     "db:migrate": "tsx --env-file-if-exists=../../.env --conditions=development src/migrate.ts",
+    "admin:set": "tsx --env-file-if-exists=../../.env --conditions=development src/admin.ts",
     "db:doc": "tsx --env-file-if-exists=../../.env --conditions=development scripts/db-doc.ts"
   },
   "dependencies": {
     "@hono/node-server": "2.2.0",
     "@hono/zod-openapi": "1.7.3",
+    "@node-rs/argon2": "2.2.2",
     "@pws/shared": "0.0.0",
     "drizzle-orm": "0.45.4",
     "hono": "5.0.7",

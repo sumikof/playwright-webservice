@@ -6,10 +6,10 @@ import { createLogger } from './logger.js'
 
 const config = loadConfig()
 const logger = createLogger(config.LOG_LEVEL, 'web')
-const { pool } = createDb(config.DATABASE_URL)
+const { db, pool } = createDb(config.DATABASE_URL)
 pool.on('error', (err) => logger.error({ err }, 'idle database connection failed'))
 
-const app = createApp({ logger, checkReady: createReadyCheck(pool) })
+const app = createApp({ logger, db, webRoot: config.WEB_ROOT, checkReady: createReadyCheck(pool) })
 const server = serve({ fetch: app.fetch, port: config.PORT }, (info) => logger.info({ port: info.port }, 'web started'))
 
 const shutdown = (signal: string): void => {
