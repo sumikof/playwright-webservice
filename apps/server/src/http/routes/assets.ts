@@ -1,6 +1,7 @@
 import { createRoute, z } from '@hono/zod-openapi'
 import { COMPARE_OPS, KEY_PATTERN, ROUND_MODES, type Rule } from '@pws/shared'
 import { checkSpec } from '../../service/preflight.js'
+import { exportCases, planImport } from '../../service/case-csv.js'
 import * as cases from '../../service/cases.js'
 import * as shared from '../../service/shared-data.js'
 import * as specs from '../../service/specs.js'
@@ -65,6 +66,7 @@ const caseBatch = z
     deletes: z.array(versioned).default([]),
   })
   .refine((b) => b.creates.length + b.updates.length + b.deletes.length <= MAX_ROWS, `一度に保存できるのは${MAX_ROWS.toLocaleString()}行までです`)
+const csvFields = z.object(caseText).partial().extend({ values })
 const historyItem = z.object({ version: z.number(), at: timestamp, actor: z.string().nullable(), diff: z.unknown() })
 
 export function assetRoutes(app: App): void {
@@ -156,6 +158,29 @@ export function assetRoutes(app: App): void {
     async (c) => {
       const { pid, id } = c.req.valid('param')
       return c.json(await cases.updateCases(ctxOf(c), pid, id, c.req.valid('header')['idempotency-key'], c.req.valid('json')), 200)
+    },
+  )
+
+  app.openapi(createRoute({
+    method: 'get', path: `${P}/specs/{id}/cases/export`, summary: '全ケースのCSV（UTF-8、機密の列は伏せる）', request: { params: param },
+    responses: { 200: { description: 'CSV', content: { 'text/csv': { schema: z.string() } } } },
+  }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    const f = await exportCases(ctxOf(c), pid, id)
+    return c.body(f.csv, 200, { 'content-type': 'text/csv; charset=utf-8', 'cache-control': 'private, no-store', 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}` }) as never
+  })
+  app.openapi(
+    createRoute({
+      method: 'post', path: `${P}/specs/{id}/cases/import`, summary: 'CSVを取り込むと変わる内容。保存はしない（反映は batchUpdate）',
+      request: { params: param, body: body(z.object({ csv: z.string() })) },
+      responses: ok(z.object({
+        rows: z.number(), unchanged: z.number(), invalid: z.number(), notes: z.array(z.string()),
+        creates: z.array(csvFields.extend({ line: z.number() })), updates: z.array(csvFields.extend({ line: z.number(), id: uuid, version: z.number(), stale: z.boolean().openapi({ description: '出力した後に変更された行' }) })),
+      })),
+    }),
+    async (c) => {
+      const { pid, id } = c.req.valid('param')
+      return c.json(await planImport(ctxOf(c), pid, id, c.req.valid('json').csv), 200)
     },
   )
 

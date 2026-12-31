@@ -23,7 +23,7 @@
 | F07 環境・日付 | 試作・設計・基盤（DB） | [execution](design/execution.md) 6・10章 | `environment_observation` | 1、2 |
 | F08 結果・証跡 | 結果・画像・Trace・試行履歴を実装。手動判定と原因は Phase 3 | [screens](design/screens.md) 5章、[security](design/security.md) 4章 | 証跡の理由必須、手動判定の追記を試験 | 1、3 |
 | F09 計画・進捗 | 設計・基盤（DB） | [api](design/api.md) 3章 | `test_plan` `plan_item` | 2、3 |
-| F10 入出力 | 設計 | [api](design/api.md)、[security](design/security.md) 5章 | `import_job` | 1、3 |
+| F10 入出力 | ケースのCSVを実装。Excel・JSON・ZIPは Phase 3 | [api](design/api.md)、[security](design/security.md) 5章 | `import_job` | 1、3 |
 | F11 権限・認証 | 設計・実証・基盤（DB） | [security](design/security.md) | `spikes/auth`、プロジェクト分離の試験 | 1、4 |
 | F12 REST・MCP | 設計・実証 | [api](design/api.md)、[mcp](design/mcp.md) | `spikes/mcp`、共通エラー形式 | 1〜4 |
 

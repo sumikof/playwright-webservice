@@ -13,6 +13,7 @@ import { useLoad } from '../useLoad'
 import { VERDICT_TEXT, VerdictBadge } from '../Verdict'
 import { Panes, Workspace } from '../workspace/Workspace'
 import { type Case, caseColumns, type CaseState, getCases, NO_RESULT, queryStates, saveCases, type Spec, toCells } from './api'
+import { CsvTools } from './CsvTools'
 import { ResultPanel } from './ResultPanel'
 import { RunControls } from './RunControls'
 import { useRunEvents } from './runEvents'
@@ -149,7 +150,7 @@ function SpecCases({ projectId, spec, rowHeight, canEdit, role, tabs, onChanged 
   }, [base, store])
   // 実行の変化が届くたびに、結果の列と下の詳細を取り直す
   const tick = useRunEvents(projectId, refreshStates)
-  const { rows } = useSyncExternalStore(store.subscribe, store.getSnapshot)
+  const { rows, dirty } = useSyncExternalStore(store.subscribe, store.getSnapshot)
   const active = rows.find((r) => r.id === activeId)
   const none = <p className="empty">ケースを選択してください</p>
 
@@ -164,6 +165,7 @@ function SpecCases({ projectId, spec, rowHeight, canEdit, role, tabs, onChanged 
           empty={canEdit ? '「行追加」か、Excelからの貼り付けでケースを追加できます' : 'ケースがまだありません'}
           onSave={(pending, key) => saveCases(base, pending, key)} onSaved={() => { onChanged(); void refreshStates().catch(() => {}) }} onActive={setActiveId}
           actions={(a) => hasRole(role, 'executor') && <RunControls {...{ projectId, rows, tick }} specId={spec.id} actions={a} busy={progress !== null} />}
+          tools={(a) => <CsvTools {...{ projectId, store, columns, dirty, canEdit }} specId={spec.id} actions={a} busy={progress !== null} />}
         />
       </>}
       right={active ? <CaseDetail projectId={projectId} columns={columns} row={active} canEdit={canEdit} onEdit={(col, value) => store.edit('セルの編集', [{ id: active.id, col, value }])} /> : none}

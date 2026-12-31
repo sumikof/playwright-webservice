@@ -176,6 +176,7 @@ export class TableStore<S = object> {
     this.redoStack = []
     this.refresh(items.map((i) => i.id))
   }
+  versionOf = (id: string): number | undefined => this.saved.get(id)?.version
   savedCells = (id: string): Cells | undefined => this.saved.get(id)?.cells
 
   private build(id: string, cells: Cells): TableRow<S> {

@@ -90,7 +90,8 @@
 | POST | `…/specs/{id}/check` | V | 実行前検査。環境とケースを指定し、実行できる件数と理由を返す |
 | POST | `…/specs/{id}/cases/query` `/batchGet` | V | 2章 |
 | POST | `…/specs/{id}/cases/batchUpdate` | D | 2章 |
-| GET POST | `…/specs/{id}/cases/export` `/import` | V / D | CSV |
+| GET | `…/specs/{id}/cases/export` | V | 全ケースのCSV。機密の列は伏せる。監査に残す |
+| POST | `…/specs/{id}/cases/import` | D | CSVを取り込むと変わる内容（追加・変更・注意・誤り）を返す。**保存はしない**。反映は `batchUpdate` で行う |
 | GET POST PATCH | `…/shared-data` `…/shared-data/{id}` | V / D | 共通データの集合 |
 | GET POST | `…/shared-data/{id}/rows` `…/rows/batchUpdate` | V / D | 共通データの行。ケースと同じ形式（環境別の上書きを含む） |
 | GET | `…/references` | V | 参照できる値の一覧（共通データ、環境別の値） |

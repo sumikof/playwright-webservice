@@ -61,6 +61,7 @@ export interface TableEditorProps<S> {
   onActive: (id: string | undefined) => void
   filters?: { key: string; label: string; match: (row: TableRow<S>) => boolean }[]
   actions?: (a: TableActions) => ReactNode
+  tools?: (a: TableActions) => ReactNode
 }
 
 export function TableEditor<S>(props: TableEditorProps<S>): ReactNode {
@@ -249,6 +250,7 @@ export function TableEditor<S>(props: TableEditorProps<S>): ReactNode {
           <button onClick={() => store.redo()} disabled={!redo} title={redo ? `やり直す: ${redo}` : 'やり直す'} aria-label="やり直す">↷</button>
           <button className={dirty > 0 ? 'primary' : ''} onClick={() => void save()} disabled={dirty === 0 || saving || !!loading}>{saving ? '保存中…' : `保存（${dirty.toLocaleString()}件）`}</button>
         </>}
+        {props.tools && <><span className="sep" />{props.tools({ targets, save, notify: setNotice })}</>}
       </div>
       <div className="bar">
         <input type="search" className="search" placeholder="全列を検索" aria-label={`${name}を検索`} value={query} onChange={(e) => setQuery(e.target.value)} />

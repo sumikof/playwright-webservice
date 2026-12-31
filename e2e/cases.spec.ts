@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { expect, type Locator, type Page, test } from '@playwright/test'
 
 const grid = (page: Page): Locator => page.getByRole('grid')
@@ -175,4 +176,41 @@ test('外部のオリジンへ一切アクセスしない(閉域)', async ({ pag
   await page.getByRole('link', { name: 'シナリオテスト' }).click()
   await expect(page.getByText('会計システム連携の完了待ち').first()).toBeVisible()
   expect(external).toEqual([])
+})
+
+test('CSVで出力し、Excelで直したファイルを取り込む。確認するまで表は変わらない', async ({ page }) => {
+  const download = page.waitForEvent('download')
+  await page.getByRole('link', { name: 'CSV出力' }).click()
+  const file = await download
+  expect(file.suggestedFilename()).toMatch(/\.csv$/)
+  const csv = await readFile(await file.path(), 'utf8')
+  const [head, first] = csv.replace('\uFEFF', '').split('\r\n') as [string, string]
+  // 日本語版 Excel の保存形式(Shift_JIS)。「変更太郎」「新規」
+  const sjis = (s: string): Buffer => Buffer.from(s, 'latin1')
+  const [renamed, added] = [sjis('\x95\xcf\x8d\x58\x91\xbe\x98\x59'), sjis('\x90\x56\x8b\x4b')]
+  const heads = [...head.matchAll(/\[([\w-]+)\]/g)].map((m) => m[1])
+  const id = /[0-9a-f-]{36}/.exec(first)![0]
+  const import_ = (buffer: Buffer): Promise<void> => page.getByLabel('取り込むCSV').setInputFiles({ name: 'cases.csv', mimeType: 'text/csv', buffer })
+  expect(heads).toContain('name')
+  await import_(Buffer.concat([Buffer.from('[code],[name],[_id],[_version]\r\nQ00001,'), renamed, Buffer.from(`,${id},1\r\nCSV-1,`), added, Buffer.from(',,\r\n')]))
+  const dialog = page.getByRole('dialog', { name: 'CSVの取り込みの確認' })
+  await expect(dialog).toContainText('追加 1件　変更 1件')
+  await expect(dialog).toContainText('Shift_JIS')
+  await expect(dialog.getByRole('row', { name: /Q00001/ })).toContainText('変更太郎')
+  if (process.env.SHOT5) await page.screenshot({ path: process.env.SHOT5 })
+  await dialog.getByRole('button', { name: '2件を表に反映する' }).click()
+  await expect(cell(page, 1, 'name')).toHaveText('変更太郎')
+  await expect(page.getByRole('button', { name: '保存（2件）' })).toBeEnabled()
+  await expect(page.getByRole('button', { name: 'CSV取込…' })).toBeDisabled()
+  await cell(page, 1, 'name').click()
+  await page.keyboard.press('Control+z')
+  await expect(page.getByRole('button', { name: /^保存（/ })).toBeDisabled()
+  await expect(cell(page, 1, 'name')).not.toHaveText('変更太郎')
+
+  await import_(Buffer.from('ケースID\nX1\nX1\n'))
+  const failure = page.getByRole('dialog', { name: 'CSVを取り込めません' })
+  await expect(failure).toContainText('2行目')
+  await failure.getByRole('button', { name: '閉じる' }).click()
+  await import_(Buffer.from([0x82, 0xff, 0xff]))
+  await expect(failure).toContainText('文字コードを読み取れません')
 })

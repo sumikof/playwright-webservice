@@ -198,6 +198,98 @@ describe('ケースの保存', () => {
   })
 })
 
+describe('CSV', () => {
+  const columns = [col('name1', { title: '得意先' }), col('qty', { title: '数量', type: 'number' }), col('pw', { title: 'パスワード', sensitive: true })]
+  const csvSetup = async () => {
+    const x = await setup(columns)
+    const [a, b] = [randomUUID(), randomUUID()]
+    expect((await x.save({ creates: [
+      { id: a, afterId: null, code: 'C1', name: '=HYPERLINK("x")', tags: ['正常', '優先'], note: '1行目\n2行目', values: { name1: text('0012'), qty: num('1200'), pw: text('himitsu') } },
+      { id: b, afterId: a, code: 'C2', values: { name1: { k: 'null' }, pw: { k: 'ref', path: 'shared.a.b' } } },
+    ] })).status).toBe(200)
+    const exported = async () => (await x.p.viewer.get(`${x.base}/cases/export`))
+    const plan = async (csv: string, c: Client = x.p.designer) => c.post(`${x.base}/cases/import`, { csv })
+    return { ...x, a, b, exported, plan }
+  }
+  it('出力した内容は、機密を伏せ、数式にならず、そのまま取り込んでも何も変わらない', async () => {
+    const x = await csvSetup()
+    const r = await x.exported()
+    expect(r.headers.get('content-disposition')).toContain('IT-01.csv')
+    expect(r.body).toContain('ケースID [code],名称 [name],得意先 [name1],数量 [qty],パスワード [pw]')
+    expect(r.body).toContain(`C1,"'=HYPERLINK(""x"")",'0012,1200,＊＊＊`)
+    expect(r.body).not.toContain('himitsu')
+    expect((await x.plan(r.body)).body).toMatchObject({ rows: 2, unchanged: 2, creates: [], updates: [], notes: [] })
+    // Excel が日付や区切りを書き換え、空行を残しても同じに読む
+    expect((await x.plan(`${r.body.replaceAll('\r\n', '\n').replace(',1200,', ',"1,200",')},,,,,,,,\n`)).body).toMatchObject({ rows: 2, unchanged: 2 })
+    const [log] = await t.db.select().from(s.auditLog).where(eq(s.auditLog.action, 'case.export')).limit(1)
+    expect(log).toMatchObject({ detail: { format: 'csv', count: 2 } })
+  })
+  it('変わる項目だけを返し、保存はしない。返した内容はそのまま保存でき、伏せた値は残る', async () => {
+    const x = await csvSetup()
+    const csv = `${(await x.exported()).body.replace("'0012", '東京').replace(',1200,', ',十個,')}C3,新規,大阪,5,＊＊＊,,,,\n`
+    const { body } = await x.plan(csv)
+    expect(body).toMatchObject({
+      rows: 3, unchanged: 1, invalid: 1, notes: [expect.stringContaining('伏せられている')],
+      updates: [{ line: 2, id: x.a, version: 1, stale: false, values: { name1: text('東京'), qty: { k: 'invalid', raw: '十個', reason: 'number' } } }],
+      creates: [{ line: 4, code: 'C3', name: '新規', values: { name1: text('大阪'), qty: num('5') } }],
+    })
+    expect(Object.keys(body.updates[0])).not.toContain('code')
+    expect(await x.codes()).toBe('C1,C2')
+    const drop = ({ line: _l, stale: _s, ...r }: { line: number; stale?: boolean }) => r
+    expect((await x.save({ creates: body.creates.map((c: { line: number }) => ({ ...drop(c), id: randomUUID(), afterId: x.b })), updates: body.updates.map(drop) })).status).toBe(200)
+    expect((await x.get(x.a)).values).toMatchObject({ name1: text('東京'), pw: text('himitsu') })
+    expect(await x.codes()).toBe('C1,C2,C3')
+  })
+  it('出力した後に変更された行を示す', async () => {
+    const x = await csvSetup()
+    const csv = (await x.exported()).body.replace("'0012", '東京')
+    await x.save({ updates: [{ id: x.a, version: 1, note: '変更', values: {} }] })
+    expect((await x.plan(csv)).body.updates).toMatchObject([{ id: x.a, version: 2, stale: true, note: '1行目\n2行目' }])
+  })
+  it('題名だけの見出しと、IDのない行を、ケースIDで見分ける。ない列は変えない', async () => {
+    const x = await csvSetup()
+    expect((await x.plan('ケースID,得意先,メモ\nC1,大阪,x\nC9,名古屋,\n')).body).toMatchObject({
+      updates: [{ id: x.a, values: { name1: text('大阪') } }], creates: [{ code: 'C9' }], notes: ['定義にない列は取り込みません: メモ'],
+    })
+    // 別の仕様から出力した行
+    const other = await csvSetup()
+    expect((await x.plan((await other.exported()).body)).body).toMatchObject({ unchanged: 2, notes: [expect.stringContaining('2件')] })
+  })
+  it('取り込めない行を、行番号で示して全体を拒否する', async () => {
+    const x = await csvSetup()
+    const csv = (await x.exported()).body as string
+    const bad = async (c: string) => (await x.plan(c)).body.error
+    expect((await bad(`${csv}C2,重複,,,,,,,\n`)).issues).toEqual([{ path: '4行目', message: expect.stringContaining('3行目と同じケース') }])
+    expect((await bad('ケースID\nN1\nN1\n')).issues).toEqual([{ path: '2行目', message: 'ケースID N1 が重複しています' }, { path: '3行目', message: 'ケースID N1 が重複しています' }])
+    expect((await bad('ケースID\nN1,余分\n')).issues[0].message).toContain('見出しより多く')
+    expect((await bad('ケースID,名称\n"N1')).message).toContain('閉じていません')
+    expect((await bad('a,b\n1,2\n')).message).toContain('見出しがありません')
+    expect((await bad('')).message).toContain('見出しがありません')
+    expect((await bad(`ケースID,名称\nN1,${'あ'.repeat(2001)}\n`)).issues[0].message).toContain('長すぎます')
+    expect((await bad('ケースID,ケースID\n')).message).toContain('同じ列が複数')
+  })
+  it('出力は閲覧者以上、取り込みは設計者以上。他プロジェクトからは見えない', async () => {
+    const x = await csvSetup()
+    expect((await x.plan('ケースID\n', x.p.executor)).status).toBe(403)
+    expect((await x.p.outsider.get(`${x.base}/cases/export`)).status).toBe(404)
+    const other = await h.project()
+    expect((await other.admin.get(`${other.base}/specs/${x.id}/cases/export`)).status).toBe(404)
+    expect((await other.admin.post(`${other.base}/specs/${x.id}/cases/import`, { csv: 'ケースID\n' })).status).toBe(404)
+  })
+  it('10,000件を出力し、差分を計算できる(時間は記録のみ)', async () => {
+    const x = await setup(columns)
+    const n = 10_000
+    const ids = Array.from({ length: n }, () => randomUUID())
+    await x.save({ creates: ids.map((id, i) => ({ id, afterId: i ? ids[i - 1] : null, code: `P${i}`, values: { name1: text(`00${i}`), qty: num('1') } })) })
+    const t0 = performance.now()
+    const csv = (await x.p.viewer.get(`${x.base}/cases/export`)).body as string
+    const t1 = performance.now()
+    const r = await x.p.designer.post(`${x.base}/cases/import`, { csv: csv.replaceAll(',1,', ',2,') })
+    console.log(`CSV 10,000件 出力 ${Math.round(t1 - t0)}ms 差分 ${Math.round(performance.now() - t1)}ms ${Math.round(csv.length / 1024)}KB`)
+    expect(r.body.updates).toHaveLength(n)
+  })
+})
+
 describe('共通データ', () => {
   const make = async (p: TestProject) => {
     const id = (await p.designer.post(`${p.base}/shared-data`, { code: 'customer', name: '得意先' })).body.id as string

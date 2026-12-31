@@ -4,7 +4,7 @@ import { ChangePassword, Login } from './account/Login'
 import { Environments } from './admin/Environments'
 import { Members } from './admin/Members'
 import { SystemAdmin } from './admin/SystemAdmin'
-import { api, ApiError, type Me, onSessionLost, setCsrf } from './api'
+import { api, ApiError, type Me, onSessionLost, setCsrf, messageOf } from './api'
 import { CaseWorkspace } from './cases/CaseWorkspace'
 import { ErrorNote } from './form'
 import { canLeave } from './leave'
@@ -82,6 +82,15 @@ export function App(): ReactNode {
   if (me.mustChangePassword || changing) {
     return shell(<ChangePassword forced={me.mustChangePassword} onDone={async () => { setChanging(false); await refresh() }} />)
   }
+  // 失敗したのにログイン画面を出すと、セッションが残っていることに気付けない
+  const logout = async (): Promise<void> => {
+    try {
+      await api('POST', '/auth/logout', { keepalive: true })
+      setSession({ state: 'signedOut', expired: false })
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 401)) alert(`ログアウトできませんでした。${messageOf(err)}`)
+    }
+  }
   const project = me.projects.find((p) => p.id === projectId) ?? me.projects[0]
   const menu = MENU.filter(([id]) => id !== 'system' || me.isSystemAdmin)
   const content = (): ReactNode => {
@@ -124,7 +133,7 @@ export function App(): ReactNode {
           <div className="popover">
             {project && <p className="muted">{ROLE_NAMES[project.role]}</p>}
             <button onClick={() => setChanging(true)}>パスワードの変更</button>
-            <button onClick={() => void api('POST', '/auth/logout').finally(() => setSession({ state: 'signedOut', expired: false }))}>ログアウト</button>
+            <button onClick={() => void logout()}>ログアウト</button>
           </div>
         </details>
       </header>
