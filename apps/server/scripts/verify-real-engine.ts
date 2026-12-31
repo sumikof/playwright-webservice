@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { openSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -35,9 +36,10 @@ const demoDb = join(workDir, 'demo.sqlite')
 const seed = new DatabaseSync(demoDb)
 seed.exec(await readFile(join(apiDir, 'fixtures/demo-db/seed.sql'), 'utf8'))
 seed.close()
+const workerLog = openSync(join(workDir, 'worker.log'), 'a')
 const children = new Set<ChildProcess>()
 const start = (args: string[], env: Record<string, string>, cwd?: string): ChildProcess => {
-  const c = spawn(process.execPath, args, { env: { ...process.env, ...env }, stdio: ['ignore', 'ignore', 'inherit'], ...(cwd && { cwd }) })
+  const c = spawn(process.execPath, args, { env: { ...process.env, ...env }, stdio: ['ignore', cwd ? 'ignore' : workerLog, 'inherit'], ...(cwd && { cwd }) })
   children.add(c)
   return c
 }
@@ -131,7 +133,9 @@ try {
   check('成功時の画像を取り込む', ok.length === 1 && ok[0]![3] === 'image/png', ok)
   check('失敗時の画像を取り込み、機密を入力した操作の Trace は取り込まない', ng.some((f) => f[3] === 'image/png') && ng.some((f) => f[0] === 'trace' && f[2] === 'withheld'), ng)
   const dump = JSON.stringify([pass, fail, error]) + JSON.stringify((await pool.query('select * from step_execution')).rows) + JSON.stringify((await pool.query('select * from step_submission')).rows)
-  check('パスワードを平文で残さない', !dump.includes('correct-password'))
+  const stored = await Promise.all((await readdir(join(workDir, 'artifacts'), { recursive: true, withFileTypes: true })).filter((f) => f.isFile()).map((f) => readFile(join(f.parentPath, f.name), 'latin1')))
+  const log = await readFile(join(workDir, 'worker.log'), 'utf8')
+  check('パスワードを平文で残さない（DB・証跡・ログ）', stored.length > 0 && log.length > 0 && ![dump, log, ...stored].some((x) => x.includes('correct-password')), { 証跡: stored.length, ログ文字数: log.length })
 
   // Workerを実行中に強制終了し、別のWorkerへ引き継ぐ
   const before = (await readdir(runsDir)).length

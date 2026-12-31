@@ -63,6 +63,12 @@ Worker がないと、実行は「順番待ち」のまま進まない。複数�
 PLAYWRIGHT_API_DIR=../playwright-api DATABASE_URL=postgres://pws:pws@localhost:5432/pws_dev npx tsx --conditions=development apps/server/scripts/verify-real-engine.ts
 ```
 
+性能目標（[Q-09](../open-issues.md)）の計測（約40秒）。画面試験とは専用DBを共有するため、同時に実行しない。先に `npm run build` が必要。
+
+```bash
+npm run test:perf
+```
+
 Chromium は `npx playwright install chromium` で入れる。導入済みのものを使う場合は `PW_CHROMIUM` に実行ファイルのパスを指定する。DBの接続先を変える場合は `DATABASE_URL` を指定する。
 
 ## スキーマの変更
