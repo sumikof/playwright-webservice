@@ -9,7 +9,7 @@ const logger = createLogger(config.LOG_LEVEL, 'web')
 const { db, pool } = createDb(config.DATABASE_URL)
 pool.on('error', (err) => logger.error({ err }, 'idle database connection failed'))
 
-const app = createApp({ logger, db, webRoot: config.WEB_ROOT, checkReady: createReadyCheck(pool) })
+const app = createApp({ logger, db, settings: { secrets: config.SECRET_KEYS, allowedHosts: config.ENGINE_ALLOWED_HOSTS }, webRoot: config.WEB_ROOT, checkReady: createReadyCheck(pool) })
 const server = serve({ fetch: app.fetch, port: config.PORT }, (info) => logger.info({ port: info.port }, 'web started'))
 
 const shutdown = (signal: string): void => {

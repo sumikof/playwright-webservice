@@ -6,7 +6,9 @@ import { createDb, createReadyCheck, migrationsFolder } from '../src/db/client.j
 import * as s from '../src/db/schema/index.js'
 import { createApp } from '../src/http/app.js'
 import { createLogger } from '../src/logger.js'
+import { SecretBox } from '../src/service/secret-box.js'
 import { hashPassword } from '../src/service/password.js'
+import { startFakeEngine } from '../test/fake-engine.js'
 
 /** 画面試験用のサーバー。起動のたびに専用DB(pws_e2e)を作り直し、画面とAPIを同じオリジンで提供する */
 const adminUrl = process.env.DATABASE_URL ?? 'postgres://pws:pws@localhost:5432/pws_dev'
@@ -31,7 +33,8 @@ const [project] = await db.insert(s.project).values({ code: 'SALES', name: '販�
 await db.insert(s.projectMember).values({ projectId: project!.id, userId: tester, role: 'admin' })
 
 const app = createApp({
-  logger: createLogger('warn', 'e2e'), db, checkReady: createReadyCheck(pool),
+  logger: createLogger('warn', 'e2e'), db, settings: { secrets: SecretBox.parse(`e2e:${Buffer.alloc(32, 1).toString('base64')}`), allowedHosts: ['localhost', '127.0.0.1'] }, checkReady: createReadyCheck(pool),
   webRoot: fileURLToPath(new URL('../../web/dist', import.meta.url)),
 })
+await startFakeEngine(port + 1)
 serve({ fetch: app.fetch, port }, () => console.log(`e2e server: http://localhost:${port}`))

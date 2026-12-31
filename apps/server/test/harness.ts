@@ -6,6 +6,8 @@ import { createDb, type Db, migrationsFolder } from '../src/db/client.js'
 import * as s from '../src/db/schema/index.js'
 import { createApp } from '../src/http/app.js'
 import { createLogger } from '../src/logger.js'
+import type { Settings } from '../src/service/context.js'
+import { SecretBox } from '../src/service/secret-box.js'
 import { hashPassword } from '../src/service/password.js'
 
 const adminUrl = process.env.DATABASE_URL ?? 'postgres://pws:pws@localhost:5432/pws_dev'
@@ -66,13 +68,15 @@ export class Client {
   }
   get = (path: string): Promise<TestResponse> => this.raw('GET', path)
   post = (path: string, body: unknown = {}, headers = {}): Promise<TestResponse> => this.raw('POST', path, body, headers)
-  put = (path: string, body: unknown): Promise<TestResponse> => this.raw('PUT', path, body)
+  put = (path: string, body: unknown, version?: number): Promise<TestResponse> => this.raw('PUT', path, body, version === undefined ? {} : { 'if-match': `"${version}"` })
   patch = (path: string, version: number, body: unknown): Promise<TestResponse> => this.raw('PATCH', path, body, { 'if-match': `"${version}"` })
   delete = (path: string): Promise<TestResponse> => this.raw('DELETE', path)
 }
 
+export const settings: Settings = { secrets: SecretBox.parse(`k1:${Buffer.alloc(32, 7).toString('base64')}`), allowedHosts: ['127.0.0.1', 'localhost'] }
+
 export function createHarness({ db }: TestDb) {
-  const app = createApp({ logger: createLogger('silent', 'test'), db, checkReady: async () => {} })
+  const app = createApp({ logger: createLogger('silent', 'test'), db, settings, checkReady: async () => {} })
   const user = async (opts: { systemAdmin?: boolean; login?: boolean } = {}): Promise<Client> => {
     const loginName = `u${randomUUID().slice(0, 8)}`
     const [u] = await db.insert(s.appUser).values({ displayName: `利用者 ${loginName}`, isSystemAdmin: opts.systemAdmin ?? false }).returning()

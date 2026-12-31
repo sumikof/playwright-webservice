@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createLogger } from '../logger.js'
 import { createApp } from './app.js'
 
-const make = (checkReady = async (): Promise<void> => {}) => createApp({ logger: createLogger('silent', 'test'), db: undefined as never, checkReady })
+const make = (checkReady = async (): Promise<void> => {}) => createApp({ logger: createLogger('silent', 'test'), db: undefined as never, settings: { allowedHosts: [] }, checkReady })
 
 describe('HTTP基盤', () => {
   it('liveness はDBに依存しない', async () => {

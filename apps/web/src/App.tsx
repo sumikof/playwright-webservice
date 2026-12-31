@@ -1,6 +1,7 @@
 import { hasRole, ROLE_NAMES } from '@pws/shared'
 import { type ReactNode, useCallback, useEffect, useState } from 'react'
 import { ChangePassword, Login } from './account/Login'
+import { Environments } from './admin/Environments'
 import { Members } from './admin/Members'
 import { SystemAdmin } from './admin/SystemAdmin'
 import { api, ApiError, type Me, onSessionLost, setCsrf } from './api'
@@ -70,7 +71,8 @@ export function App(): ReactNode {
     return (
       <main className="page">
         <h1>環境・設定</h1>
-        {hasRole(project.role, 'admin') ? <Members key={project.id} projectId={project.id} onChanged={() => void refresh()} /> : <p>プロジェクト管理者だけが変更できます</p>}
+        <Environments key={`e${project.id}`} projectId={project.id} role={project.role} />
+        {hasRole(project.role, 'admin') && <Members key={project.id} projectId={project.id} onChanged={() => void refresh()} />}
       </main>
     )
   }

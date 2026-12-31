@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { SecretBox } from './service/secret-box.js'
 
 const schema = z.object({
   DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
@@ -6,6 +7,18 @@ const schema = z.object({
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
   /** 画面のビルド結果(apps/web/dist)。省略時はAPIだけを提供する */
   WEB_ROOT: z.string().optional(),
+  /** 秘密値の暗号鍵。「鍵ID:32バイトのbase64」をコンマ区切り。先頭を暗号化に使う */
+  SECRET_KEYS: z.string().optional().transform((v, ctx) => {
+    if (!v) return undefined
+    try {
+      return SecretBox.parse(v)
+    } catch (err) {
+      ctx.addIssue({ code: 'custom', message: (err as Error).message })
+      return z.NEVER
+    }
+  }),
+  /** 接続を許す playwright-api のホスト。コンマ区切り(host、host:port、*.example.internal) */
+  ENGINE_ALLOWED_HOSTS: z.string().default('').transform((v) => v.split(',').map((s) => s.trim()).filter((s) => s !== '')),
   /** 停止要求から処理完了を待つ上限。Podの terminationGracePeriodSeconds より短くする */
   SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().positive().default(20_000),
 })

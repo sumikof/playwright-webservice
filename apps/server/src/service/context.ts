@@ -3,6 +3,7 @@ import { and, eq, isNull } from 'drizzle-orm'
 import type { Db } from '../db/client.js'
 import { auditLog, project, projectMember } from '../db/schema/index.js'
 import { AppError, notFound } from './errors.js'
+import type { SecretBox } from './secret-box.js'
 
 export type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
 export type Queryable = Db | Tx
@@ -15,8 +16,16 @@ export interface Actor {
   requestId?: string
 }
 
+export interface Settings {
+  /** 未設定なら秘密値を扱えない */
+  secrets?: SecretBox | undefined
+  /** 接続してよい playwright-api のホスト */
+  allowedHosts: readonly string[]
+}
+
 export interface Ctx {
   db: Db
+  settings: Settings
   actor: Actor
 }
 

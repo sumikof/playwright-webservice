@@ -2,7 +2,7 @@ import { and, eq } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import * as s from '../src/db/schema/index.js'
 import { updateUser } from '../src/service/users.js'
-import { Client, createHarness, createTestDb, type Harness, type TestDb } from './harness.js'
+import { Client, createHarness, createTestDb, type Harness, settings, type TestDb } from './harness.js'
 
 let t: TestDb
 let h: Harness
@@ -50,7 +50,7 @@ describe('利用者の管理', () => {
     await t.db.update(s.appUser).set({ isSystemAdmin: false })
     const [a, b] = [await h.user({ systemAdmin: true }), await h.user({ systemAdmin: true })]
     // 認証を終えた2つの要求が重なった場合を再現するため、サービスを直接呼ぶ
-    const as = (c: Client) => ({ db: t.db, actor: { userId: c.userId, isSystemAdmin: true, channel: 'web' as const } })
+    const as = (c: Client) => ({ db: t.db, settings, actor: { userId: c.userId, isSystemAdmin: true, channel: 'web' as const } })
     const results = await Promise.allSettled([updateUser(as(a), b.userId, 1, { isSystemAdmin: false }), updateUser(as(b), a.userId, 1, { disabled: true })])
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
     expect(results.find((r) => r.status === 'rejected')?.reason).toMatchObject({ code: 'INVALID_STATE' })

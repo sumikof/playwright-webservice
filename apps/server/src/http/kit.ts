@@ -1,11 +1,11 @@
 import { OpenAPIHono, z } from '@hono/zod-openapi'
 import type { Context } from 'hono'
 import type { Db } from '../db/client.js'
-import type { Ctx } from '../service/context.js'
+import type { Ctx, Settings } from '../service/context.js'
 import type { Session } from '../service/auth.js'
 import { AppError } from '../service/errors.js'
 
-export type Env = { Variables: { requestId: string; session: Session; db: Db } }
+export type Env = { Variables: { requestId: string; session: Session; db: Db; settings: Settings } }
 export type App = OpenAPIHono<Env>
 
 /** エラー応答の共通形式。docs/design/api.md を参照 */
@@ -31,7 +31,7 @@ export const newRouter = (): App =>
     },
   })
 
-export const ctxOf = (c: Context<Env>): Ctx => ({ db: c.get('db'), actor: c.get('session').actor })
+export const ctxOf = (c: Context<Env>): Ctx => ({ db: c.get('db'), settings: c.get('settings'), actor: c.get('session').actor })
 
 export const ok = <T extends z.ZodType>(schema: T, description = '成功') => ({ 200: { description, content: { 'application/json': { schema } } } })
 export const noContent = { 204: { description: '成功' } }

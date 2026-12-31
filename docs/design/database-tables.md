@@ -277,6 +277,7 @@ erDiagram
 | api_base_url | text | ○ |  |
 | auth_secret_id | uuid |  | → secret |
 | max_concurrency | integer | ○ |  |
+| allow_sensitive | boolean | ○ |  |
 | enabled | boolean | ○ |  |
 | capabilities | text[] | ○ |  |
 | version | integer | ○ |  |

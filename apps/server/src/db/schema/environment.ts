@@ -85,6 +85,8 @@ export const systemEndpoint = pgTable(
     apiBaseUrl: text('api_base_url').notNull(),
     authSecretId: uuid('auth_secret_id'),
     maxConcurrency: integer('max_concurrency').notNull().default(1),
+    /** 機密の値をこの接続先へ送ってよいか。既存APIは受け取った値を平文で保存するため、管理者が明示した場合だけ許す(Q-04) */
+    allowSensitive: boolean('allow_sensitive').notNull().default(false),
     enabled: boolean('enabled').notNull().default(true),
     /** 既存API側が対応済みの拡張(clientRequestId など)。未対応なら安全側の動作に切り替える */
     capabilities: text('capabilities').array().notNull().default(emptyTexts),

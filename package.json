@@ -15,7 +15,7 @@
     "dev:server": "npm run dev -w @pws/server",
     "dev:worker": "npm run dev:worker -w @pws/server",
     "db:up": "docker compose up -d --wait db",
-    "db:generate": "npm run db:generate -w @pws/server",
+    "db:generate": "npm run db:generate -w @pws/server --",
     "db:migrate": "npm run db:migrate -w @pws/server",
     "admin:set": "npm run --silent admin:set -w @pws/server --",
     "db:doc": "npm run db:doc -w @pws/server",

@@ -17,7 +17,7 @@
 |---|---|---|
 | 1-0 前提の確認 | 一部 | Windows・IME・Excel の実機確認と担当者の操作観察は**未実施**（環境が必要） |
 | 1-1 ログインと権限 | 実装・試験済み | `auth.db.test.ts` `admin.db.test.ts` `account.spec.ts` |
-| 1-2 環境と操作の目録 | 未着手 | |
+| 1-2 環境と操作の目録 | 実装・試験済み | `environment.db.test.ts` `client.test.ts` `environment.spec.ts`。実 playwright-api（937f3fb）との一覧・契約・送信・照会・証跡・DB照会を手動で確認 |
 | 1-3 仕様とケース表 | 未着手 | 画面は模擬データの試作のまま |
 | 1-4 手順と検証 | 未着手 | |
 | 1-5 実行 | 未着手 | |

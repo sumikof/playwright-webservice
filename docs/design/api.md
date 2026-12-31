@@ -1,7 +1,7 @@
 # REST API 設計
 
 - 対象: A05、F12 / 作成: Phase 0
-- **実装済み: 認証、利用者、プロジェクト、所属、個人設定**（Phase 1 の単位 1-1）。一覧の他のAPIは設計で、各単位で実装する。
+- **実装済み: 認証、利用者、プロジェクト、所属、個人設定**、環境、接続先、環境別の値、秘密値、操作の目録と同期（Phase 1 の単位 1-1・1-2）。一覧の他のAPIは設計で、各単位で実装する。
 - 契約の正本は、実装後は Zod 定義から生成する OpenAPI（`/api/openapi.json`）とする。
 
 ## 1. 共通規約
@@ -45,9 +45,9 @@
 
 10,000件を扱う中心部なので、方式を先に定める。
 
-1. `POST …/specs/{id}/cases:query` に検索・絞込・並べ替えを送ると、該当する**全件のIDと最新結果**を順序どおり返す（10,000件で DB 88 ms）。
-2. 画面は表示範囲の行だけを `POST …/cases:batchGet`（200件まで）で取得し、保持する。
-3. 編集は `POST …/cases:batchUpdate` で差分だけ送る。
+1. `POST …/specs/{id}/cases/query` に検索・絞込・並べ替えを送ると、該当する**全件のIDと最新結果**を順序どおり返す（10,000件で DB 88 ms）。
+2. 画面は表示範囲の行だけを `POST …/cases/batchGet`（200件まで）で取得し、保持する。
+3. 編集は `POST …/cases/batchUpdate` で差分だけ送る。
 
 ```json
 { "creates": [{ "tempId": "n1", "afterId": "…", "values": {} }],
@@ -77,24 +77,24 @@
 | PUT | `…/environments/{id}/endpoints/{systemId}` | A | 接続先 |
 | PUT | `…/environments/{id}/values/{key}` | A | 環境別の値 |
 | GET PUT DELETE | `…/secrets/{name}` | A | 値は返さない。名前・更新日時だけ |
-| POST | `…/environments/{id}/endpoints/{systemId}:check` | A | 疎通確認 |
-| POST | `…/environments/{id}/endpoints/{systemId}:sync` | D | 接続先ごとの操作の同期。`dryRun` で差分 |
+| POST | `…/environments/{id}/endpoints/{systemId}/check` | A | 疎通確認 |
+| POST | `…/environments/{id}/endpoints/{systemId}/sync` | D | 接続先ごとの操作の同期。`dryRun` で差分 |
 | GET PATCH | `…/operations` | V / D | 操作目録、副作用の分類（A） |
 | GET POST PATCH | `…/folders` `…/specs` | V / D | ツリー、テスト仕様 |
 | PUT | `…/specs/{id}/definition` | D | 列・工程・依存・検証をまとめて保存 |
-| POST | `…/specs/{id}:validate` | V | 実行前検査 |
-| POST | `…/specs/{id}/cases:query` `:batchGet` | V | 2章 |
-| POST | `…/specs/{id}/cases:batchUpdate` | D | 2章 |
-| GET POST | `…/specs/{id}/cases:export` `:import` | V / D | CSV |
+| POST | `…/specs/{id}/validate` | V | 実行前検査 |
+| POST | `…/specs/{id}/cases/query` `/batchGet` | V | 2章 |
+| POST | `…/specs/{id}/cases/batchUpdate` | D | 2章 |
+| GET POST | `…/specs/{id}/cases/export` `/import` | V / D | CSV |
 | GET POST PATCH | `…/shared-data` `…/shared-data/{id}` | V / D | 共通データの集合 |
-| POST | `…/shared-data/{id}/rows:query` `:batchUpdate` | V / D | 共通データの行。ケースと同じ形式（環境別の上書きを含む） |
+| POST | `…/shared-data/{id}/rows/query` `/batchUpdate` | V / D | 共通データの行。ケースと同じ形式（環境別の上書きを含む） |
 | GET | `…/{asset}/{id}/history` `…/{asset}/{id}/revisions/{rev}` | V | 変更履歴、旧版の参照 |
 | POST | `…/batches` | E | 実行開始（ケースIDの配列、または検索条件＋件数） |
 | GET | `…/batches/{id}` `…/executions` | V | 進捗、結果一覧 |
 | GET | `…/attempts/{id}` | V | 工程・検証結果・変数・証跡の一覧 |
-| POST | `…/batches/{id}:rerunFailed` | E | 失敗のみ再実行 |
-| POST | `…/attempts/{id}:cancel` | E | 取消 |
-| POST | `…/step-executions/{id}:reconcile` `:retry` | E | 結果不明の確定、工程の再試行 |
+| POST | `…/batches/{id}/rerunFailed` | E | 失敗のみ再実行 |
+| POST | `…/attempts/{id}/cancel` | E | 取消 |
+| POST | `…/step-executions/{id}/reconcile` `/retry` | E | 結果不明の確定、工程の再試行 |
 | GET | `…/artifacts/{id}/content` | V（制限付きは D） | 証跡 |
 | GET | `…/events` | V | SSE |
 
@@ -105,10 +105,10 @@
 | Phase | パス | 内容 |
 |---|---|---|
 | 2 | `…/calendars` `…/environments/{id}/state` | 営業日、環境状態の観測・手動登録 |
-| 2 | `…/attempts/{id}:pause` `:resume` | 中断・再開 |
-| 2 | `…/wait-conditions/{id}:confirm` | 手動確認 |
+| 2 | `…/attempts/{id}/pause` `/resume` | 中断・再開 |
+| 2 | `…/wait-conditions/{id}/confirm` | 手動確認 |
 | 2 | `…/environments/{id}/signals/{key}` | 外部通知の受信（トークン） |
-| 2 | `…/{asset}/{id}/revisions/{rev}:restore` | 旧版を現在の内容として復元（履歴は残る） |
+| 2 | `…/{asset}/{id}/revisions/{rev}/restore` | 旧版を現在の内容として復元（履歴は残る） |
 | 2 | `…/{asset}/{id}/usages` | 利用箇所。共通データ・共通手順の変更前に影響を示す |
 | 2 | `…/tokens` | APIトークンの発行・一覧・失効（外部通知の受信に必要） |
 | 2 | `…/plans` `…/plans/{id}/items` | 計画の対象と版の固定（[Q-08](../open-issues.md)） |
