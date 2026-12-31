@@ -30,8 +30,31 @@
 
 既存4文書を正式な方式ベースラインとする。詳細展開は確定事項を読み解く補足であり、追加の設計案や具体例はPhase 0で確定する。
 
+### 設計・開発（Phase 0 で追加）
+
+| 文書 | 内容 |
+|---|---|
+| [Phase 0 完了報告](docs/phase-0/report.md) | 実施内容、結果、確認のお願い |
+| [未解決事項](docs/open-issues.md) | 判断が必要な項目と選択肢、リスク |
+| [要求仕様の整合性確認](docs/phase-0/consistency-review.md) | 文書間・既存APIとの不一致 |
+| [設計判断の記録（ADR）](docs/adr/README.md) | 技術選定と根拠 |
+| [実行状態遷移・障害復旧](docs/design/execution.md) | 状態、遷移、待機、回復 |
+| [値の表記・比較・検証ルール](docs/design/value-rules.md) | NULL・空文字・数値・日付、判定 |
+| [データベース設計](docs/design/database.md)／[表の一覧](docs/design/database-tables.md) | ER図、制約、性能 |
+| [REST API](docs/design/api.md)／[MCP](docs/design/mcp.md) | 契約 |
+| [画面一覧・画面仕様](docs/design/screens.md) | 画面、キー操作 |
+| [認証・認可・機密保護](docs/design/security.md) | 権限表、脅威と対策 |
+| [playwright-api 連携と改修案](docs/design/playwright-api-integration.md) | 調査結果、改修の下書き |
+| [Phase別 実装計画](docs/roadmap.md)／[進捗](docs/progress.md) | |
+| [テスト計画・検証結果](docs/test-plan.md)／[トレーサビリティ](docs/traceability.md) | |
+| [開発環境の構築と運用](docs/operations/development.md) | |
+
 ## 開発状況
 
-2026-12-30 時点：要求・方式検討完了。詳細設計と実装は未着手。本リポジトリの初期コミットは設計ドキュメントのみです。正式版の表示名称、具体的な依存ライブラリ・バージョン、性能目標等は詳細設計で確定します。
+2026-12-31 時点：Phase 0（基本設計・開発基盤・画面試作）を終え、Phase 1（結合テスト）を開発中。**利用できる機能はまだない。** 画面は模擬データで動く試作である。
+
+```bash
+npm ci && npm run dev:web
+```
 
 開発時は `test` を統合ブランチとして使用し、Phase別ブランチで開発・検証、全Phaseの受入後に正式リリースを `main` に統合する方針です。既存 playwright-api の改修は別Issue/PRで管理します。

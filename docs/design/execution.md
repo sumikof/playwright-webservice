@@ -1,0 +1,231 @@
+# 実行状態遷移・障害復旧 設計
+
+- 対象: A04、F01、F03、F07 / 作成: Phase 0
+- 状態機械の実装: [execution-state.ts](../../packages/shared/src/execution-state.ts)（純粋関数・単体テスト済み）
+- 実証: [spikes/durable](../../spikes/durable)（実 playwright-api・実PostgreSQL・プロセス強制終了で9件確認）
+- **製品のWorkerは未実装**（Phase 1）。本書はその設計であり、実証コードは製品コードではない。
+
+## 1. 原則
+
+1. **正本はDB**。`step_execution` の1行が工程の現在を表す。ジョブキューは「この工程を見に行け」という配送だけを担い、失われてもよい。
+2. **外部へ送る前に記録する**。要求IDをコミットしてから送信する。応答が消えても「送った可能性がある」ことが残る。
+3. **更新系は自動で再送しない**。成否が分からなければ `RECONCILE`（結果確認が必要）で止め、照合または人の確認を求める。
+4. **処理状態と判定を分ける**。処理が完了した FAIL はあり得る。期待どおりの業務エラーは PASS。
+5. 冪等キーは二重送信を減らすだけで、業務側の exactly-once を保証しない。
+
+## 2. 工程の状態
+
+| 状態 | 画面表示 | 意味 |
+|---|---|---|
+| BLOCKED | 前工程待ち | 依存する工程が終わっていない |
+| READY | 開始可能 | 起動できる。Workerが拾うのを待っている |
+| SUBMITTING | 送信中 | 要求IDを保存済み。外部が受け付けたかは未確認 |
+| RUNNING | 実行中 | 外部の runId を保存済み。照会中 |
+| WAITING | 条件待ち | 待機条件・手動確認を待つ。Workerもブラウザも占有しない |
+| RECONCILE | 結果確認が必要 | 外部で実行されたか不明 |
+| COMPLETED | 完了 | 処理が終わった（判定は別） |
+| ERROR | エラー | 処理できなかった |
+| SKIPPED | 対象外 | 選ばれなかった分岐。理由を保存する |
+| CANCELLED | 取消済み | 利用者が取り消した |
+
+### 遷移表
+
+`w`＝更新系（未分類を含む）、`r`＝読取系。表にない組合せは例外とし、状態を変えない。
+
+| 現在 | イベント | 次 | 補足 |
+|---|---|---|---|
+| BLOCKED | 依存がすべて完了 | READY | 合流は、選ばれなかった枝の SKIPPED を完了とみなす |
+| BLOCKED | 分岐が選ばれなかった | SKIPPED | |
+| READY | 送信開始 | SUBMITTING | 要求IDの記録と同一トランザクション |
+| READY | 待機開始 | WAITING | |
+| READY | 自システム内で完了 | COMPLETED | 変数設定・検証・分岐 |
+| SUBMITTING | 受付（202） | RUNNING | runId を保存 |
+| SUBMITTING | 受付なし（503） | READY | 間隔を空けて再送。外部が受け付けていないことが明確な場合だけ |
+| SUBMITTING | 拒否（400・404） | ERROR | 再送しても成功しない |
+| SUBMITTING | 同期で結果が返った | COMPLETED / ERROR | 名前付きクエリ。RUNNING を経ない（4.1） |
+| SUBMITTING | 応答なし・Worker停止 | w: RECONCILE / r: READY | |
+| RUNNING | 成功（passed） | COMPLETED | 出力を変数へ保存 |
+| RUNNING | 失敗（failed） | ERROR | w は「更新された可能性あり」を記録 |
+| RUNNING | 中断・記録なし（interrupted・404） | w: RECONCILE / r: READY | |
+| WAITING | 条件成立 | COMPLETED | **待機工程自体が完了**し、後工程が READY になる。操作工程は WAITING にしない |
+| WAITING | 待機失敗 | ERROR | 期限の扱いは 6.3 |
+| RECONCILE | 要求ID照会で実行中と判明 | RUNNING | 既存APIの拡張が前提 |
+| RECONCILE | 実行済みと確認 | COMPLETED | 後工程が使う出力を、照合結果または人の入力で補う |
+| RECONCILE | 未実行と確認 | READY | |
+| RECONCILE | 確認不能として終了 | ERROR | |
+| ERROR | 再試行 | READY | 更新の可能性がある場合は「未登録を確認した」ことが必須 |
+| BLOCKED・READY・WAITING・RECONCILE | 取消 | CANCELLED | |
+
+SUBMITTING・RUNNING は取消できない。外部処理を止める手段が既存APIにないため、結果を回収してから止める。
+
+## 3. 試行の状態
+
+試行の状態は、**利用者の指示（RUN / PAUSE / CANCEL）と工程状態から計算する**。二重管理による矛盾を避けるためで、`execution_attempt.status` は一覧検索用に同じトランザクションで保存する写しである。
+
+判定順: ①取消指示 → 外部処理中なら CANCELLING、なければ CANCELLED ②全工程が終端 → ERROR を含めば ERROR、なければ COMPLETED ③中断指示 → 外部処理中なら PAUSING、なければ PAUSED ④RECONCILE あり ⑤外部処理中または進行中 → RUNNING ⑥WAITING ⑦ERROR ⑧READY。
+
+基準文書との差（`FAILED` を置かない等）は [整合性確認](../phase-0/consistency-review.md) の C-04・C-05、判断は [ADR-0007](../adr/0007-execution-state-model.md)。
+
+### 利用者の操作
+
+| 操作 | 意味 | 試行 |
+|---|---|---|
+| 中断 | 後続を起動しない。待機条件の評価は続け、通知を取り逃がさない | 同じ |
+| 再開 | 保存済みの版・変数・完了工程から続ける | 同じ |
+| 取消 | 終了する。再開できない。外部の更新は戻さない | 同じ |
+| 工程の再試行 | ERROR の工程だけをやり直す | 同じ |
+| 再実行 | 同じケースを最初からやり直す。初回結果は残る | 新しい試行 |
+| 再テスト | 改めて実行対象にする | 新しい実行 |
+
+再実行で使う版は 、計画内は計画の固定版、計画外は現在の内容（[Q-13](../open-issues.md)）。更新系を完了済みの試行を再実行するときは、対象の工程名を示して確認を求める（業務データが二重にできるため）。
+
+**試行の終了時刻**: 試行の状態が COMPLETED・ERROR・CANCELLED になった時点で `finished_at` を設定する。工程の再試行では、最新の試行であることを確かめて `finished_at` を NULL に戻す（未完了の試行は1つだけという一意制約により、別の試行が動いていれば失敗する）。再実行は、最新の試行が終了している場合だけ受け付ける。
+
+## 4. 処理の流れ
+
+```mermaid
+sequenceDiagram
+  participant W as Worker
+  participant D as PostgreSQL
+  participant P as playwright-api
+  W->>D: 工程をロックし READY→SUBMITTING、要求IDを記録、期限を設定
+  W->>P: POST /scenarios/{id}/runs（要求ID付き）
+  P-->>W: 202 runId
+  W->>D: SUBMITTING→RUNNING、runId、次回照会時刻
+  loop 照会のたびにWorkerを解放
+    W->>P: GET run
+    P-->>W: running / passed
+  end
+  W->>P: 証跡を取得
+  W->>D: 出力・変数・証跡・判定、COMPLETED、後工程READY、ジョブ登録
+```
+
+- 外部通信はトランザクションの外で行う。通信中にDBの行ロックを持たない。
+- 結果の反映、変数、試行状態、後続ジョブの登録は**1トランザクション**。このため Outbox 表は置かない（[ADR-0002](../adr/0002-job-queue.md)）。
+- 行を取り直したとき状態が進んでいれば、自分の結果は捨てる。重複配信されても遷移は一度だけ成立する。
+- 証跡の取得に失敗しても工程は完了させ、`artifact.status='unavailable'` と理由を残す。
+
+### 4.1 名前付きクエリ
+
+`POST /queries/{id}` は同期で結果を返し、runId がない。`kind=query` の操作は同期時に**読取系**と分類するため、RECONCILE にはならない。
+
+| 応答 | 扱い |
+|---|---|
+| 200 | COMPLETED。行を出力とする（保存は1,000行・1 MBまで。超えた分は件数だけ） |
+| 400 | ERROR（入力の不備） |
+| 500 | ERROR。行数上限の超過・行の型違い・SQLの失敗を区別できないため、メッセージをそのまま示す |
+| 503・504・接続不能 | `readRetry` の回数（既定2回、5秒間隔）だけ再試行し、だめなら ERROR。503 はDB未設定でも返るため、無制限に繰り返さない |
+
+シナリオの 503 は「待ち行列が満杯」か「停止処理中」で、受け付けていないことが明確なため、間隔を10秒から最大5分まで広げながら再送する。30分続いたら理由を画面に示し、試行は止めない。
+
+## 5. 時間の設定（初期値）
+
+実測に基づく調整対象。Phase 1 で環境変数にする。
+
+| 項目 | 値 | 根拠 |
+|---|---|---|
+| 送信の応答待ち | 10秒 | 既存APIの受付は検証とディスク記録のみ |
+| 送信中の期限（掃引対象） | 30秒 | 応答待ちより必ず長くする |
+| 照会間隔 | 1秒から始め最大10秒 | 1操作は数秒。長い操作で負荷を抑える |
+| 外部実行の上限 | 30分（操作ごとに変更可） | 既存APIは結果の書き込みに失敗すると `running` のまま残る。上限を過ぎたら「中断・記録なし」と同じ扱いにする |
+| 掃引の間隔 | 5秒 | `next_check_at` の部分索引で軽い |
+| pg-boss の生存確認 | 10秒ごと | 強制終了から30.0秒で再配信（実測、監視間隔は既定値）。通常は掃引が先に回復させる |
+| 待機条件の再評価 | 既定60秒、条件ごとに10秒以上で指定 | 業務DBへの負荷を抑える |
+
+**同時実行**: 起動前に接続先の行をロックし、`SUBMITTING`・`RUNNING` の工程数（`step_execution_in_flight` 索引）が `system_endpoint.max_concurrency` 未満のときだけ送る。実行単位の上限は `run_batch.max_concurrency`。既存APIの既定並列数は1なので、初期値も1とする。
+
+## 6. 待機
+
+### 6.1 条件の種類
+
+| 種類 | 設定 | 根拠として残すもの |
+|---|---|---|
+| datetime | 日時（固定、または D0 からの営業日＋時刻） | 評価日時 |
+| business_date | 環境の業務日付が指定日以降 | 観測値・取得元・観測時刻 |
+| query | 名前付きクエリの結果が条件を満たす | 取得行の要約・実行時刻 |
+| batch | バッチの状態が正常終了 | 観測値・取得元 |
+| signal | 外部通知の受信 | 通知の内容・受信時刻 |
+| manual | 人の確認 | 確認者・コメント |
+
+`all` / `any` で組み合わせる（入れ子は2段まで）。**翌日になっただけではバッチ完了とみなさない。** 状態を取得できない場合は「未成立」とし、取得できない理由を表示する。
+
+### 6.2 外部通知
+
+`external_signal` に保存してから評価する。待機開始より先に届いても失わない。重複は `(環境, キー, dedupe_key)` の一意制約で無視する。受信APIは APIトークン（実行者以上）を要求する。
+
+### 6.3 期限を過ぎたとき
+
+**推奨案: 自動で失敗にせず、待機を続けたまま「期限超過」と表示し、ホームの対応事項に出す。** 基準文書に規定がないため [未解決事項 Q-05](../open-issues.md) で確認する。
+
+## 7. 障害ごとの動作
+
+| 障害 | 検知 | 動作 | 実証 |
+|---|---|---|---|
+| 受付直後に応答消失 | 送信のタイムアウト・切断 | w: RECONCILE、再送しない | ○ 12秒後も送信1回 |
+| 送信中にWorker強制終了 | 送信中の期限切れ | w: RECONCILE | ○ 8.0秒で移行、送信1回（実証時の期限8秒） |
+| 外部実行中にWorker強制終了 | `next_check_at` | 別Workerが照会を再開 | ○ |
+| playwright-api 停止 | 照会の接続失敗 | 照会を続ける（結果不明とはしない） | ○ |
+| playwright-api 再起動 | `interrupted` | w: RECONCILE | ○ |
+| 外部実行が終わらない | 外部実行の上限 | w: RECONCILE | 未検証（Phase 1） |
+| 実行記録の消失 | 404 | w: RECONCILE。未実行と決めつけない | ○ |
+| 待機中のWorker停止 | `next_check_at` | 再起動後に評価を再開。変数を維持 | ○ |
+| キューの全ジョブ消失 | 掃引 | 正本から再登録 | ○ |
+| ジョブの重複配信 | 行ロック後の状態確認 | 二度目は何もしない | 構造上の対策。並行テストはPhase 1 |
+| DBの停止・切替 | 接続エラー | Workerは再接続。未コミットの結果は照会し直す | 未検証（Phase 5） |
+| バックアップからの復元 | 運用手順 | SUBMITTING・RUNNING の更新系をすべて RECONCILE にしてから起動 | 未検証（Phase 4） |
+
+## 8. 照合
+
+1. 既存APIが `clientRequestId` に対応していれば、要求IDで照会して自動で確定する（[連携設計](playwright-api-integration.md) の改修案1）。
+2. 工程に照合用クエリが設定されていれば、業務キー（受注番号など）で検索し、結果を画面に示す。
+3. 最終的な確定は人が行い、根拠と確認者を `step_submission.reconciliation` に残す。「登録済み」とする場合、後工程が使う出力値の入力を必須とする。
+
+既存APIが未対応の間、2と3だけで動作する。
+
+## 9. 工程の設定（`test_step.config`）
+
+式は使わず、構造化した参照だけを保存する。画面では項目を選んで設定する。
+
+```jsonc
+// 値の指定（Binding）
+{ "from": "const", "value": { "k": "number", "v": "10" } }
+{ "from": "ref", "path": "input.qty" }
+
+// operation
+{ "inputs": { "customerCode": { "from": "ref", "path": "input.customer" } },
+  "outputs": [{ "name": "orderId", "pointer": "/orderId", "sensitive": false }],
+  "readRetry": { "max": 2, "intervalSeconds": 5 },
+  "reconcile": { "operationId": "…", "inputs": {}, "doneWhen": {} },
+  "screenshot": "on_failure" }
+// set_variable
+{ "set": [{ "name": "total", "value": { "from": "ref", "path": "steps.order.total" } }] }
+// wait
+{ "condition": { "all": [ { "kind": "business_date", "offset": 1 }, { "kind": "batch", "key": "ACC010" } ] },
+  "deadline": { "offset": 1, "time": "12:00" } }
+// manual
+{ "instruction": "帳票の合計を確認する", "requireComment": true }
+// procedure
+{ "inputs": { "orderId": { "from": "ref", "path": "steps.order.orderId" } } }
+// branch: 条件は value-rules.md の検証ルールと同じ形
+{ "cases": [{ "branch": "approved", "when": {} }], "otherwise": "rejected" }
+```
+
+| スコープ | 内容 | 書き込み |
+|---|---|---|
+| input / expected | ケースの値 | 不可 |
+| shared | 共通データ | 不可 |
+| env | 環境別の値・秘密参照 | 不可 |
+| steps.\<工程\>.\<出力\> | 工程の出力 | その工程だけ |
+| run | `set_variable` で設定した値、実行ID・業務日付 | 1回だけ |
+| local | 子手順の内部 | 子手順の中だけ |
+
+変数は一度だけ書ける（`run_variable` の主キー）。並列工程が同じ名前へ書く定義は、保存時の検査でもエラーにする。
+
+**保存時の検査**: 循環依存、子手順の循環参照（深さ上限5）、先行しない工程への参照、必須入力の未割当、契約と型の不一致、合流に届かない枝。
+
+## 10. 営業日
+
+- D0 の実日付・業務日付は実行開始時に決め、以降は営業日カレンダーから計算する。
+- 5種類の日付を別に持つ: 予定（`planned_at`）、実績（`started_at`・`finished_at`）、環境業務日付（`observed_business_date`）、期待業務日付（`expected_business_date`）、データの日付（ケースの値）。
+- 操作の直前に環境業務日付を確認し、期待と異なる場合は**送信せず READY のまま**、理由（`reason`）と次に確認する時刻（`next_check_at`）を保存する。画面には「業務日付待ち」と示す。WAITING にはしない（条件成立で完了になり、未送信のまま後工程が動くため）。環境の日付は変更しない。
+- 時刻は timestamptz で保存し、業務上の「日」は Asia/Tokyo で判定する（設定で変更可能にする）。

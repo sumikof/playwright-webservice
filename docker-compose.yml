@@ -1,0 +1,16 @@
+# ローカル開発用のPostgreSQL。認証情報は開発専用
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: pws
+      POSTGRES_PASSWORD: pws
+      POSTGRES_DB: pws_dev
+    ports: ['127.0.0.1:5432:5432']
+    volumes: ['db:/var/lib/postgresql/data']
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U pws -d pws_dev']
+      interval: 2s
+      retries: 30
+volumes:
+  db:
