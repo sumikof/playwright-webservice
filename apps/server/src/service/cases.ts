@@ -39,7 +39,9 @@ export async function selectCaseStates(db: Queryable, specId: string, { q, verdi
     from test_case c
     join test_spec s on s.id = c.spec_id
     left join lateral (
-      select t.*, e.latest_verdict, e.first_verdict, e.attempt_count, e.environment_id from execution e join execution_attempt t on t.execution_id = e.id
+      select t.*, e.latest_verdict, e.first_verdict, e.attempt_count, e.environment_id from execution e
+      -- 実行ごとに索引で1件へ絞る。まとめて結合すると、大量に開始した直後は統計が古く、数秒かかる計画になる
+      cross join lateral (select * from execution_attempt where execution_id = e.id order by attempt_no desc limit 1) t
       where e.case_id = c.id order by t.queue_no desc limit 1) a on true
     left join environment n on n.id = a.environment_id
     left join asset_revision cr on cr.id = a.case_revision_id

@@ -175,7 +175,8 @@ try {
   const [batch, startMs] = await timed(() => startRun(ctx, pid, randomUUID(), { specId: bulk, environmentId: env.id, caseIds: ids, fresh: false }))
   const [, stateMs] = await timed(() => queryCases(ctx, pid, bulk, {}))
   const [, cancelMs] = await timed(() => cancel(ctx, pid, { batchId: batch.batchId }))
-  check('10,000件を開始できる', batch.started === 10_000, { 開始ms: startMs, 結果の取得ms: stateMs, 取消ms: cancelMs })
+  // 統計情報が古い、開始した直後にも速いこと。上限はCIの遅さを見込んだ値
+  check('10,000件を開始でき、直後の結果も1秒以内に取れる', batch.started === 10_000 && stateMs < 1000, { 開始ms: startMs, 結果の取得ms: stateMs, 取消ms: cancelMs })
 } finally {
   for (const c of children) c.kill('SIGKILL')
   await boss.stop({ graceful: false })

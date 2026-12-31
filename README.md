@@ -35,6 +35,7 @@
 | 文書 | 内容 |
 |---|---|
 | [Phase 0 完了報告](docs/phase-0/report.md) | 実施内容、結果、確認のお願い |
+| [Phase 1 完了報告](docs/phase-1/report.md) | 結合テストの実施内容、結果、確認のお願い |
 | [未解決事項](docs/open-issues.md) | 判断が必要な項目と選択肢、リスク |
 | [要求仕様の整合性確認](docs/phase-0/consistency-review.md) | 文書間・既存APIとの不一致 |
 | [設計判断の記録（ADR）](docs/adr/README.md) | 技術選定と根拠 |
@@ -51,6 +52,6 @@
 
 ## 開発状況
 
-2026-12-31 時点：Phase 0（基本設計・開発基盤・画面試作）を終え、Phase 1（結合テスト）を開発中。結合テストの仕様・ケース表・手順と検証・実行・結果と証跡の確認・CSVの入出力が動く。業務シナリオ、計画は未実装（[進捗](docs/progress.md)）。起動方法は [開発環境の構築と運用](docs/operations/development.md) を参照。
+2026-12-31 時点：Phase 0（基本設計・開発基盤・画面試作）を終え、Phase 1（結合テスト）の実装と試験を終えて利用者の確認を待っている。結合テストの仕様・ケース表・手順と検証・実行・結果と証跡の確認・CSVの入出力が動く。業務シナリオ、計画は未実装（[進捗](docs/progress.md)）。起動方法は [開発環境の構築と運用](docs/operations/development.md) を参照。
 
 開発時は `test` を統合ブランチとして使用し、Phase別ブランチで開発・検証、全Phaseの受入後に正式リリースを `main` に統合する方針です。既存 playwright-api の改修は別Issue/PRで管理します。

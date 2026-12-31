@@ -57,7 +57,7 @@ Worker がないと、実行は「順番待ち」のまま進まない。複数�
 | `npm run test:db` | 実DBでの制約試験。専用DBを作り、終了時に消す | PostgreSQL（DB作成権限） |
 | `npm run test:e2e` | 画面試験。専用DB `pws_e2e` を作り直し、実サーバーに接続する。先に `npm run build` が必要 | Chromium、PostgreSQL |
 
-実物の playwright-api と製品の Worker で通しの確認をする（約45秒。専用DB `pws_real` を作り直す）。先に `npm run build` と、playwright-api 側の `npm ci` が必要。
+実物の playwright-api と製品の Worker で通しの確認をする（約1分。専用DB `pws_real` を作り直す）。先に `npm run build` と、playwright-api 側の `npm ci` が必要。
 
 ```bash
 PLAYWRIGHT_API_DIR=../playwright-api DATABASE_URL=postgres://pws:pws@localhost:5432/pws_dev npx tsx --conditions=development apps/server/scripts/verify-real-engine.ts
@@ -70,6 +70,10 @@ npm run test:perf
 ```
 
 Chromium は `npx playwright install chromium` で入れる。導入済みのものを使う場合は `PW_CHROMIUM` に実行ファイルのパスを指定する。DBの接続先を変える場合は `DATABASE_URL` を指定する。
+
+## 接続するときの注意
+
+アプリはDBへの接続時に `jit=off` と `max_parallel_workers_per_gather=0` を指定する。間に PgBouncer などを置く場合は、`options` を受け付ける設定にするか、DBの利用者に同じ値を設定する。
 
 ## スキーマの変更
 

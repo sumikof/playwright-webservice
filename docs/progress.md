@@ -3,7 +3,7 @@
 | Phase | 状態 | ブランチ |
 |---|---|---|
 | 0 基本設計・UX | 完了（利用者承認 2026-12-31） | `test` に統合 |
-| 1 結合テスト | **開発中** | `develop/phase-1` |
+| 1 結合テスト | **実装・試験済み。利用者の確認待ち** | `develop/phase-1` |
 | 2 業務シナリオ | 未着手 | – |
 | 3 設計・品質 | 未着手 | – |
 | 4 企業利用・外部連携 | 未着手 | – |
@@ -23,7 +23,7 @@
 | 1-5 実行 | 実装・試験済み | `run.db.test.ts` `worker.db.test.ts` `run.spec.ts` `verify-real-engine.ts`（実物の playwright-api 937f3fb と製品のWorker。強制終了・再起動で二重送信なし）。10,000件の開始 1.9秒。未実装: 実行単位の同時実行数、要求IDによる自動照合（既存APIの改修待ち） |
 | 1-6 結果と証跡 | 実装・試験済み | `run.db.test.ts`「証跡」、`run.spec.ts`。実物の playwright-api の画像・Trace でも確認。V-04（閉域での Trace 表示）を確認。残り: 保持期間（E-06 の決定待ち、Phase 4）、複数 Pod での PVC 共有（E-01） |
 | 1-7 CSV | 実装・試験済み | `csv.test.ts`、`asset.db.test.ts`「CSV」、`cases.spec.ts`。実物の Excel での往復は未確認（V-01） |
-| 1-8 仕上げ | 未着手 | |
+| 1-8 仕上げ | 実装・試験済み | 独立レビュー2件の指摘を修正（`security.db.test.ts`、`run.db.test.ts`「レビューで見つかった誤り」）、性能目標を達成（`perf.ts`）、実物との契約試験をCIに追加。[完了報告](phase-1/report.md) |
 
 
 ## 記録
@@ -32,3 +32,4 @@
 |---|---|
 | 2026-12-30 | 基準文書から `test`、`develop/phase-0` を作成。既存APIの調査、技術実証、スキーマ、状態機械、画面試作、CI、設計文書を作成。[完了報告](phase-0/report.md) |
 | 2026-12-31 | Phase 0 の承認と、★8件の決定。`test` へ統合。`playwright-api` に改修 Issue 2件を起票。Phase 1 を開始 |
+| 2026-12-31 | Phase 1 の実装、独立レビューと修正、性能計測を終え、[完了報告](phase-1/report.md)を作成。`test` への統合は確認後 |

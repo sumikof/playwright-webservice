@@ -113,6 +113,10 @@ test('応答が消えた更新操作は送り直さず、確認した内容を�
   await expect(result(page)).toContainText('customer: LOST')
   if (process.env.SHOT2) await page.screenshot({ path: process.env.SHOT2 })
   await result(page).getByRole('radio', { name: /登録されていた（/ }).check()
+  // 空欄のまま確定できない。空文字とみなすと、確かめていないのに合格することがある
+  await result(page).getByLabel('確認した内容').fill('受注一覧で確認')
+  await result(page).getByRole('button', { name: '確定する' }).click()
+  await expect(result(page).getByLabel('結果の message')).toHaveAttribute('aria-invalid', 'true')
   await result(page).getByLabel('結果の message').fill('登録しました')
   await result(page).getByLabel('結果の orderId').fill('O-C1')
   await result(page).getByLabel('確認した内容').fill('受注一覧で確認')
@@ -120,6 +124,25 @@ test('応答が消えた更新操作は送り直さず、確認した内容を�
   await expect(cell(page, 1, 'latest')).toHaveText(/PASS$/)
   await result(page).getByRole('tab', { name: '工程と送受信' }).click()
   await expect(result(page)).toContainText('受注一覧で確認')
+})
+
+test('開始の応答を失っても、もう一度押したときに二重に実行しない', async ({ page }) => {
+  await page.getByLabel('受注の実行を検索').fill('R004')
+  await cell(page, 1, 'code').click()
+  const sent: { key: string | undefined; batchId: string }[] = []
+  await page.route('**/batches', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    const response = await route.fetch()
+    sent.push({ key: route.request().headers()['idempotency-key'], batchId: (await response.json()).batchId })
+    return sent.length === 1 ? route.abort() : route.fulfill({ response })
+  })
+  for (let i = 1; i <= 2; i++) {
+    await page.getByRole('button', { name: '▶ 実行（1件）' }).click()
+    await confirm(page).getByRole('button', { name: '1件を実行する' }).click()
+    await expect.poll(() => sent.length).toBe(i)
+    if (i === 1) await expect(page.getByText('サーバーに接続できません')).toBeVisible()
+  }
+  expect(sent[1]).toEqual(sent[0])
 })
 
 test('失敗したときの画面と Trace を、外部へ通信せずに画面の中で開く', async ({ page }) => {

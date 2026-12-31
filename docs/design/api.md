@@ -29,14 +29,14 @@
 
 | HTTP | code | 場面 |
 |---|---|---|
-| 400 | VALIDATION_FAILED | 形式・型の誤り |
+| 400 | VALIDATION_FAILED | 形式・型の誤り。NUL 文字と、途中で切れた文字（対にならないサロゲート）も拒否する |
 | 401 | UNAUTHENTICATED | 未ログイン・トークン失効 |
 | 403 | FORBIDDEN / CSRF_FAILED | プロジェクトには所属するが操作権限がない |
 | 404 | NOT_FOUND | 存在しない、または所属していない |
 | 409 | CONFLICT | 版の不一致。`current` を付ける |
 | 409 | INVALID_STATE | 現在の状態では受け付けられない操作 |
 | 422 | PRECONDITION_FAILED | 実行前検査の不合格、冪等キーの不一致 |
-| 429 | RATE_LIMITED | ログイン試行などの制限 |
+| 429 | RATE_LIMITED | ログイン試行の制限、パスワード照合の待ちが100件を超えたとき |
 | 503 | NOT_READY | DBに接続できない |
 
 一括更新は**全件成功か全件不成立**とする。一部だけ反映して成功と返さない。
