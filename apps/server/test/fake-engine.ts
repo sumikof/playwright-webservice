@@ -48,3 +48,16 @@ export async function startFakeEngine(port = 0) {
   return { url, scenarios, queries, received, hooks, close: () => new Promise<void>((ok) => { server.closeAllConnections(); server.close(() => ok()) }) }
 }
 export type FakeEngine = Awaited<ReturnType<typeof startFakeEngine>>
+
+/** 受注登録と、その結果を調べる照会。手順・実行の試験に使う */
+export function addOrderOperations(engine: FakeEngine): void {
+  engine.scenarios.set('order-create', {
+    summary: '受注を登録する',
+    input: { type: 'object', properties: { customer: { type: 'string' }, qty: { type: 'string' }, password: { type: 'string', format: 'password' } }, required: ['customer'] },
+    data: { type: 'object', nullable: true, properties: { status: { type: 'string' }, orderId: { type: 'string', nullable: true }, message: { type: 'string', nullable: true } } },
+  })
+  engine.queries.set('orders', {
+    summary: '受注を照会する', input: { type: 'object', properties: { orderId: { type: 'string' } }, required: ['orderId'] },
+    data: { type: 'array', items: { type: 'object', properties: { qty: { type: 'number' }, customer: { type: 'string' } } } },
+  })
+}

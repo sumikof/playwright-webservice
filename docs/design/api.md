@@ -1,7 +1,7 @@
 # REST API 設計
 
 - 対象: A05、F12 / 作成: Phase 0
-- **実装済み: 認証、利用者、プロジェクト、所属、個人設定**、環境、接続先、環境別の値、秘密値、操作の目録と同期、フォルダ、テスト仕様、列の定義、ケース、共通データ、変更履歴（Phase 1 の単位 1-1〜1-3）。一覧の他のAPIは設計で、各単位で実装する。
+- **実装済み: 認証、利用者、プロジェクト、所属、個人設定**、環境、接続先、環境別の値、秘密値、操作の目録と同期、フォルダ、テスト仕様、列の定義、ケース、共通データ、変更履歴、手順と検証、実行前検査（Phase 1 の単位 1-1〜1-4）。一覧の他のAPIは設計で、各単位で実装する。
 - 契約の正本は、実装後は Zod 定義から生成する OpenAPI（`/api/openapi.json`）とする。
 
 ## 1. 共通規約
@@ -86,8 +86,8 @@
 | POST | `…/environments/{id}/endpoints/{systemId}/sync` | D | 接続先ごとの操作の同期。`dryRun` で差分 |
 | GET PATCH | `…/operations` | V / D | 操作目録、副作用の分類（A） |
 | GET POST PATCH | `…/folders` `…/specs` | V / D | ツリー、テスト仕様 |
-| PUT | `…/specs/{id}/definition` | D | 列・工程・依存・検証をまとめて保存 |
-| POST | `…/specs/{id}/validate` | V | 実行前検査 |
+| PUT | `…/specs/{id}/definition` | D | 列・手順・検証をまとめて保存 |
+| POST | `…/specs/{id}/check` | V | 実行前検査。環境とケースを指定し、実行できる件数と理由を返す |
 | POST | `…/specs/{id}/cases/query` `/batchGet` | V | 2章 |
 | POST | `…/specs/{id}/cases/batchUpdate` | D | 2章 |
 | GET POST | `…/specs/{id}/cases/export` `/import` | V / D | CSV |

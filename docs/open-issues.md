@@ -138,7 +138,7 @@ Phase 1 の開発は、改修がなくても始められる。内容は [連携�
 |---|---|---|
 | V-01 | Windows の Edge・Microsoft IME・Excel での操作 | Phase 1 の最初 |
 | V-02 | サーバーと接続した10,000件の表 | Phase 1 |
-| V-03 | 正規表現エンジン（`re2js` など） | Phase 1 |
+| V-03 | 正規表現エンジン | **確認済み**: `re2js` 2.13.1 を採用（[value-rules.md](design/value-rules.md) 5章） |
 | V-04 | 閉域での Trace 表示 | Phase 1 |
 | V-05 | SSE と OpenShift Route | Phase 4 |
 | V-06 | Excel ライブラリ（ExcelJS の保守状況） | Phase 3 の最初 |

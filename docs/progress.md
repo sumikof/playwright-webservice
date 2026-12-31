@@ -19,7 +19,7 @@
 | 1-1 ログインと権限 | 実装・試験済み | `auth.db.test.ts` `admin.db.test.ts` `account.spec.ts` |
 | 1-2 環境と操作の目録 | 実装・試験済み | `environment.db.test.ts` `client.test.ts` `environment.spec.ts`。実 playwright-api（937f3fb）との一覧・契約・送信・照会・証跡・DB照会を手動で確認 |
 | 1-3 仕様とケース表 | 実装・試験済み | `asset.db.test.ts` `assets.spec.ts` `cases.spec.ts` `layout.spec.ts`。2人の同時編集、応答を失った保存の再送、10,000件をサーバー接続で確認 |
-| 1-4 手順と検証 | 未着手 | |
+| 1-4 手順と検証 | 実装・試験済み | `evaluate.test.ts`（演算17×期待9×実測10の全組合せを含む）`input.test.ts` `steps.db.test.ts` `steps.spec.ts`。V-03（正規表現エンジン）を確認 |
 | 1-5 実行 | 未着手 | |
 | 1-6 結果と証跡 | 未着手 | |
 | 1-7 CSV | 未着手 | |

@@ -56,7 +56,7 @@ function orderCells(i: number): Values {
 
 export async function seedOrders(db: Db, projectId: string, userId: string, count: number): Promise<string> {
   const [folder] = await db.insert(s.folder).values({ projectId, kind: 'integration', name: '受注' }).returning()
-  const [spec] = await db.insert(s.testSpec).values({ projectId, folderId: folder!.id, kind: 'integration', code: 'IT-ORD-01', name: '受注登録', contentHash: definitionHash({ columns: ORDER_COLUMNS }) }).returning()
+  const [spec] = await db.insert(s.testSpec).values({ projectId, folderId: folder!.id, kind: 'integration', code: 'IT-ORD-01', name: '受注登録', contentHash: definitionHash({ columns: ORDER_COLUMNS, steps: [] }) }).returning()
   await db.insert(s.specColumn).values(ORDER_COLUMNS.map(({ options, ...c }, position) => ({ specId: spec!.id, ...c, constraints: options ? { options } : {}, position })))
   let afterId: string | null = null
   const creates = Array.from({ length: count }, (_, i) => {

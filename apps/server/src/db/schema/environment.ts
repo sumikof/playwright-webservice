@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm'
-import { boolean, check, date, foreignKey, index, integer, pgEnum, pgTable, primaryKey, text, unique, uuid } from 'drizzle-orm/pg-core'
+import { boolean, check, date, foreignKey, index, integer, json as orderedJson, pgEnum, pgTable, primaryKey, text, unique, uuid } from 'drizzle-orm/pg-core'
 import { at, emptyTexts, id, json, version } from './common.js'
 import { appUser, project } from './identity.js'
 
@@ -180,8 +180,9 @@ export const operationContract = pgTable(
     id: id(),
     operationId: uuid('operation_id').notNull().references(() => operation.id),
     contentHash: text('content_hash').notNull(),
-    inputSchema: json('input_schema').notNull(),
-    outputSchema: json('output_schema').notNull(),
+    // jsonb は項目の並びを変えるため使わない。画面ではシナリオに書かれた順に示す
+    inputSchema: orderedJson('input_schema').notNull(),
+    outputSchema: orderedJson('output_schema').notNull(),
     firstSeenAt: at('first_seen_at').notNull().defaultNow(),
   },
   (t) => [

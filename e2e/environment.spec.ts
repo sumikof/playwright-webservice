@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test'
 
+test.use({ storageState: 'test-results/.auth/setup.json' })
+
 test('接続先を登録し、差分を確認してから操作を同期し、秘密値と環境別の値を設定する', async ({ page }) => {
   page.on('dialog', (d) => void d.accept())
   await page.goto('/#settings')

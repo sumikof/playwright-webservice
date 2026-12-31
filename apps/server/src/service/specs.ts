@@ -1,8 +1,10 @@
-import { type CellValue, type ColumnDef, formatCell, parseCell, ruleOf, type Values } from '@pws/shared'
+import { randomUUID } from 'node:crypto'
+import { type CellValue, type ColumnDef, type Definition, formatCell, parseCell, ruleOf, type StepDef, type Values } from '@pws/shared'
 import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm'
-import { appUser, assetChange, folder, specColumn, testCase, testSpec } from '../db/schema/index.js'
+import { appUser, assertion, assetChange, folder, specColumn, testCase, testSpec, testStep } from '../db/schema/index.js'
 import { contentHash } from '../engine/contract.js'
 import { audit, type Ctx, type Queryable, requireRole, type Tx } from './context.js'
+import { checkSteps } from './steps.js'
 import { AppError, conflict, invalid, type Issue, notFound, uniqueOr } from './errors.js'
 
 export type SpecKind = 'integration' | 'scenario' | 'procedure'
@@ -89,7 +91,7 @@ export async function createSpec({ db, actor }: Ctx, projectId: string, input: S
   if (input.folderId) await requireFolder(db, projectId, input.folderId, input.kind, 'folderId')
   return uniqueOr(
     db.transaction(async (tx) => {
-      const row = one(await tx.insert(testSpec).values({ projectId, ...input, contentHash: definitionHash({ columns: [] }) }).returning({ id: testSpec.id }))
+      const row = one(await tx.insert(testSpec).values({ projectId, ...input, contentHash: definitionHash({ columns: [], steps: [] }) }).returning({ id: testSpec.id }))
       await recordChange(tx, actor.userId, projectId, 'spec', [{ id: row.id, version: 1, diff: { created: { code: input.code, name: input.name } } }])
       return row
     }),
@@ -105,7 +107,6 @@ export async function loadColumns(db: Queryable, specId: string): Promise<Column
   })
 }
 
-export interface Definition { columns: ColumnDef[] }
 export type SpecView = Omit<SpecSummary, 'caseCount'> & { kind: SpecKind; description: string; archived: boolean } & Definition
 
 export async function getSpec({ db, actor }: Ctx, projectId: string, id: string): Promise<SpecView> {
@@ -117,9 +118,17 @@ export async function getSpec({ db, actor }: Ctx, projectId: string, id: string)
   }
 }
 
-export const loadDefinition = async (db: Queryable, specId: string): Promise<Definition> => ({ columns: await loadColumns(db, specId) })
+async function loadSteps(db: Queryable, specId: string): Promise<StepDef[]> {
+  const rows = await db.select().from(testStep).where(eq(testStep.specId, specId)).orderBy(asc(testStep.position))
+  const checks = await db.select().from(assertion).where(eq(assertion.specId, specId)).orderBy(asc(assertion.position))
+  return rows.map((r) => ({
+    key: r.key, name: r.name, kind: r.kind, ...(r.operationId && { operationId: r.operationId }), ...(r.config as object),
+    assertions: checks.filter((a) => a.stepId === r.id).map(({ name, rule, enabled }) => ({ name, rule, enabled })),
+  }) as StepDef)
+}
+export const loadDefinition = async (db: Queryable, specId: string): Promise<Definition> => ({ columns: await loadColumns(db, specId), steps: await loadSteps(db, specId) })
 /** 列名など、実行に影響しない見た目の違いは含めない */
-export const definitionHash = (d: Definition): string => contentHash({ columns: d.columns.map(({ title: _, ...c }) => c) })
+export const definitionHash = (d: Definition): string => contentHash({ ...d, columns: d.columns.map(({ title: _, ...c }) => c) })
 
 /** 版が一致する仕様をロックする。違えば現在の版を添えて409 */
 async function lockSpec(tx: Tx, projectId: string, id: string, version: number): Promise<typeof testSpec.$inferSelect> {
@@ -172,13 +181,15 @@ export async function saveDefinition({ db, actor }: Ctx, projectId: string, id: 
   await requireRole(db, actor, projectId, 'designer')
   return db.transaction(async (tx) => {
     await lockSpec(tx, projectId, id, version)
-    const issues = checkColumns(input.columns)
+    const issues = [...checkColumns(input.columns), ...(await checkSteps(tx, projectId, input))]
     if (issues.length > 0) throw new AppError('VALIDATION_FAILED', '定義に誤りがあります', { issues })
     const before = await loadDefinition(tx, id)
     await tx.delete(specColumn).where(eq(specColumn.specId, id))
     if (input.columns.length > 0) {
       await tx.insert(specColumn).values(input.columns.map(({ options, ...c }, position) => ({ specId: id, ...c, constraints: c.type === 'select' ? { options } : {}, position })))
     }
+    await tx.delete(testStep).where(eq(testStep.specId, id))
+    await insertSteps(tx, projectId, id, input.steps)
     const changed = input.columns.filter((c) => {
       const old = before.columns.find((b) => b.key === c.key)
       return !old || contentHash(ruleOf(old)) !== contentHash(ruleOf(c))
@@ -188,6 +199,17 @@ export async function saveDefinition({ db, actor }: Ctx, projectId: string, id: 
     await recordChange(tx, actor.userId, projectId, 'spec', [{ id, version: version + 1, diff: { definition: [before, input] } }])
     return { version: version + 1, convertedCases }
   })
+}
+
+async function insertSteps(tx: Tx, projectId: string, specId: string, steps: readonly StepDef[]): Promise<void> {
+  if (steps.length === 0) return
+  const rows = steps.map(({ key, name, kind, assertions, ...rest }, position) => {
+    const { operationId, ...config } = rest as { operationId?: string }
+    return { id: randomUUID(), projectId, specId, key, name, kind, operationId, config, position, assertions }
+  })
+  await tx.insert(testStep).values(rows.map(({ assertions: _, ...r }) => r))
+  const checks = rows.flatMap((r) => r.assertions.map((a, position) => ({ specId, stepId: r.id, ...a, position })))
+  if (checks.length > 0) await tx.insert(assertion).values(checks)
 }
 
 async function convertCases(tx: Tx, userId: string, projectId: string, specId: string, before: readonly ColumnDef[], changed: readonly ColumnDef[]): Promise<number> {

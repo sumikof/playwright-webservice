@@ -1,0 +1,112 @@
+import type { Binding, CellValue, ColumnDef, Definition, Values } from '@pws/shared'
+
+/** 参照を解決した値。json は配列・オブジェクト */
+export type Value = Exclude<CellValue, { k: 'ref' }> | { k: 'json'; v: unknown }
+export type Resolved =
+  | { state: 'ok'; value: Value; sensitive: boolean }
+  /** 参照先がない */
+  | { state: 'missing'; message: string }
+  /** 前の工程が終わるまで決まらない */
+  | { state: 'deferred' }
+
+export type SharedAsset = { columns: Omit<ColumnDef, 'role'>[]; rows: Record<string, Values> }
+export type EnvEntry = { value: CellValue } | { secretId: string }
+
+/** 1回の試行で参照できる値 */
+export interface Scope {
+  columns: readonly ColumnDef[]
+  values: Values
+  shared: Readonly<Record<string, SharedAsset>>
+  env: Readonly<Record<string, EnvEntry>>
+  /** 復号した秘密値。未復号の間は、参照できることだけを確かめる */
+  secrets?: ReadonlyMap<string, string> | undefined
+  /** 組み込みの値と set_variable の値。undefined は実行前で未定 */
+  run?: Readonly<Record<string, { value: Value; sensitive: boolean }>> | undefined
+  /** 工程の出力。undefined は実行前で未定 */
+  outputs?: Readonly<Record<string, unknown>> | undefined
+}
+
+const own = <T>(o: Readonly<Record<string, T>>, k: string): T | undefined => (Object.hasOwn(o, k) ? o[k] : undefined)
+const missing = (message: string): Resolved => ({ state: 'missing', message })
+
+export function fromJson(v: unknown): Value {
+  if (v === null) return { k: 'null' }
+  if (typeof v === 'string') return { k: 'text', v }
+  if (typeof v === 'number') return { k: 'number', v: String(v) }
+  if (typeof v === 'boolean') return { k: 'boolean', v }
+  return { k: 'json', v }
+}
+
+/** a.b.0.c の順にたどる。途中が NULL なら NULL とみなさず、項目がないものとする */
+export function digJson(root: unknown, path: readonly string[]): { found: boolean; value?: unknown } {
+  let at = root
+  for (const p of path) {
+    if (typeof at !== 'object' || at === null || !Object.hasOwn(at, p)) return { found: false }
+    at = (at as Record<string, unknown>)[p]
+  }
+  return at === undefined ? { found: false } : { found: true, value: at }
+}
+
+export function resolvePath(path: string, scope: Scope, depth = 0): Resolved {
+  const [head, ...rest] = path.split('.')
+  const cell = (value: CellValue, sensitive: boolean): Resolved => {
+    if (value.k !== 'ref') return { state: 'ok', value, sensitive }
+    // セルから参照できるのは共通データ・環境・実行だけ。互いに参照し合う共通データは打ち切る
+    if (!/^(shared|env|run)\./.test(value.path)) return missing(`${value.path} はセルから参照できません（使えるのは shared・env・run）`)
+    if (depth >= 5) return missing(`参照が循環しているか、深すぎます（${value.path}）`)
+    const r = resolvePath(value.path, scope, depth + 1)
+    return r.state === 'ok' ? { ...r, sensitive: r.sensitive || sensitive } : r
+  }
+  const [first = '', second = '', third = ''] = rest
+  switch (head) {
+    case 'input':
+    case 'expected': {
+      const column = scope.columns.find((c) => c.key === first)
+      if (!column || rest.length !== 1) return missing(`列 ${rest.join('.')} がありません`)
+      return cell(own(scope.values, first) ?? { k: 'unset' }, column.sensitive)
+    }
+    case 'shared': {
+      const set = own(scope.shared, first)
+      if (!set) return missing(`共通データ ${first} がありません`)
+      const column = set.columns.find((c) => c.key === third)
+      if (!column || rest.length !== 3) return missing(`共通データ ${first} に列 ${rest.slice(2).join('.')} がありません`)
+      const row = own(set.rows, second)
+      if (!row) return missing(`共通データ ${first} に、この環境で使える行 ${second} がありません`)
+      return cell(own(row, third) ?? { k: 'unset' }, column.sensitive)
+    }
+    case 'env': {
+      const entry = own(scope.env, rest.join('.'))
+      if (!entry) return missing(`環境別の値 ${rest.join('.')} がこの環境にありません`)
+      if ('value' in entry) return cell(entry.value, false)
+      const secret = scope.secrets?.get(entry.secretId)
+      return secret === undefined ? { state: 'ok', value: { k: 'text', v: '' }, sensitive: true } : { state: 'ok', value: { k: 'text', v: secret }, sensitive: true }
+    }
+    case 'run': {
+      if (!scope.run) return { state: 'deferred' }
+      const v = own(scope.run, rest.join('.'))
+      return v ? { state: 'ok', ...v } : missing(`実行時の値 ${rest.join('.')} がありません`)
+    }
+    case 'steps': {
+      if (!scope.outputs) return { state: 'deferred' }
+      const output = own(scope.outputs, first)
+      const found = output === undefined ? { found: false } : digJson(output, rest.slice(1))
+      return found.found ? { state: 'ok', value: fromJson(found.value), sensitive: false } : missing(`工程 ${first} の出力に ${rest.slice(1).join('.')} がありません`)
+    }
+    default:
+      return missing(`${path} は参照できません`)
+  }
+}
+
+export const resolveBinding = (b: Binding, scope: Scope): Resolved =>
+  b.from === 'ref' ? resolvePath(b.path, scope) : b.value.k === 'ref' ? resolvePath(b.value.path, scope) : { state: 'ok', value: b.value, sensitive: false }
+
+/** 参照の書式と、参照先の工程・列が定義にあるかを調べる。共通データと環境は環境ごとに違うため、実行前検査で調べる */
+export function checkReference(path: string, def: Definition, steps: ReadonlySet<string>, variables: ReadonlySet<string>): string | undefined {
+  const [head, name = '', ...rest] = path.split('.')
+  if (head === 'input' || head === 'expected') return def.columns.some((c) => c.key === name) && rest.length === 0 ? undefined : `列 ${name} がありません`
+  if (head === 'steps') return steps.has(name) ? (rest.length > 0 ? undefined : '出力の項目を選んでください') : `工程 ${name} は、この工程より前にありません`
+  if (head === 'run') return variables.has(name) && rest.length === 0 ? undefined : `変数 ${name} は、この工程より前で設定されていません`
+  if (head === 'shared') return rest.length === 2 && name ? undefined : '共通データは shared.コード.行.列 の形で指定してください'
+  if (head === 'env') return name ? undefined : '環境別の値を選んでください'
+  return `${path} は参照できません`
+}

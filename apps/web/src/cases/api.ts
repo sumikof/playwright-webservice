@@ -1,11 +1,11 @@
-import { type CellValue, type ColumnDef, ruleOf, UNSET, type Values, type Verdict } from '@pws/shared'
+import { type CellValue, type ColumnDef, type Definition, ruleOf, UNSET, type Values, type Verdict } from '@pws/shared'
 import { api } from '../api'
 import type { Pending } from '../table/store'
 import type { TableColumn } from '../table/TableEditor'
 
 export interface Folder { id: string; parentId: string | null; name: string; version: number }
 export interface SpecSummary { id: string; folderId: string | null; code: string; name: string; caseCount: number; version: number }
-export interface Spec { id: string; kind: string; folderId: string | null; code: string; name: string; version: number; columns: ColumnDef[] }
+export interface Spec extends Definition { id: string; kind: string; folderId: string | null; code: string; name: string; version: number }
 export interface CaseState { id: string; latest: Verdict; first: Verdict; attempts: number; running: boolean; stale: boolean; executedAt: string | null; executionId: string | null; attemptId: string | null }
 export interface Case { id: string; version: number; code: string; name: string; note: string; tags: string[]; values: Values }
 

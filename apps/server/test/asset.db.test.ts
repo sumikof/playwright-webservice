@@ -19,7 +19,7 @@ const setup = async (columns = [col('name1'), col('qty', { type: 'number' })]) =
   const p = await h.project()
   const id = (await p.designer.post(`${p.base}/specs`, { kind: 'integration', folderId: null, code: 'IT-01', name: '受注登録' })).body.id as string
   const base = `${p.base}/specs/${id}`
-  expect((await p.designer.put(`${base}/definition`, { columns }, 1)).status).toBe(200)
+  expect((await p.designer.put(`${base}/definition`, { columns, steps: [] }, 1)).status).toBe(200)
   const save = (b: object, c: Client = p.designer, key?: string) => c.batch(`${base}/cases/batchUpdate`, b, key)
   const order = async (): Promise<string[]> => (await p.viewer.post(`${base}/cases/query`)).body.items.map((i: { id: string }) => i.id)
   const get = async (id: string) => (await p.viewer.post(`${base}/cases/batchGet`, { ids: [id] })).body.items[0]
@@ -80,23 +80,23 @@ describe('列の定義', () => {
     const { p, base, save, get, add } = await setup()
     const [a, b] = await add('A', 'B') as [string, string]
     await save({ updates: [{ id: a, version: 1, values: { name1: text('1,200') } }, { id: b, version: 1, values: { name1: text('十個') } }] })
-    const r = await p.designer.put(`${base}/definition`, { columns: [col('name1', { type: 'number' }), col('qty', { type: 'number' })] }, 2)
+    const r = await p.designer.put(`${base}/definition`, { columns: [col('name1', { type: 'number' }), col('qty', { type: 'number' })], steps: [] }, 2)
     expect(r.body).toEqual({ version: 3, convertedCases: 2 })
     expect((await get(a)).values.name1).toEqual(num('1200'))
     expect(await get(b)).toMatchObject({ version: 3, values: { name1: { k: 'invalid', raw: '十個', reason: 'number' } } })
-    await p.designer.put(`${base}/definition`, { columns: [col('name1'), col('qty', { type: 'number' })] }, 3)
+    await p.designer.put(`${base}/definition`, { columns: [col('name1'), col('qty', { type: 'number' })], steps: [] }, 3)
     expect((await get(b)).values.name1).toEqual(text('十個'))
   })
   it('列を消しても値は残り、同じ参照名で作り直すと戻る', async () => {
     const { p, base, get, add } = await setup()
     const [a] = await add('A') as [string]
-    await p.designer.put(`${base}/definition`, { columns: [col('qty', { type: 'number' })] }, 2)
-    await p.designer.put(`${base}/definition`, { columns: [col('qty', { type: 'number' }), col('name1')] }, 3)
+    await p.designer.put(`${base}/definition`, { columns: [col('qty', { type: 'number' })], steps: [] }, 2)
+    await p.designer.put(`${base}/definition`, { columns: [col('qty', { type: 'number' }), col('name1')], steps: [] }, 3)
     expect((await get(a)).values).toEqual({ name1: text('A'), qty: num('1') })
   })
   it('重複・組み込み名・空の選択肢を、場所を示して拒否する', async () => {
     const { p, base } = await setup()
-    const r = await p.designer.put(`${base}/definition`, { columns: [col('a'), col('a'), col('code'), col('s', { type: 'select' })] }, 2)
+    const r = await p.designer.put(`${base}/definition`, { columns: [col('a'), col('a'), col('code'), col('s', { type: 'select' })], steps: [] }, 2)
     expect(r.body.error.issues.map((i: { path: string }) => i.path)).toEqual(['columns.1.key', 'columns.2.key', 'columns.3.options'])
   })
 })
@@ -256,7 +256,7 @@ describe('権限と分離', () => {
     const [mine] = await a.add('A') as [string]
     const c = a.p.admin
     const foreign = `${a.p.base}/specs/${b.id}`
-    for (const r of [await c.get(foreign), await c.post(`${foreign}/cases/query`), await c.batch(`${foreign}/cases/batchUpdate`, {}), await c.put(`${foreign}/definition`, { columns: [] }, 2)]) expect(r.status).toBe(404)
+    for (const r of [await c.get(foreign), await c.post(`${foreign}/cases/query`), await c.batch(`${foreign}/cases/batchUpdate`, {}), await c.put(`${foreign}/definition`, { columns: [], steps: [] }, 2)]) expect(r.status).toBe(404)
     expect((await c.post(`${a.base}/cases/batchGet`, { ids: [victim, mine] })).body.items).toHaveLength(1)
     expect((await c.get(`${a.p.base}/cases/${victim}/history`)).body.items).toEqual([])
     expect((await a.save({ updates: [{ id: victim, version: 1, values: {} }] }, c)).body.error.current).toEqual([{ id: victim, current: null }])

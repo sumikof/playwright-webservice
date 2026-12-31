@@ -1,4 +1,4 @@
-import { type CellValue, type ColumnDef, formatCell, hasRole, parseCell, type ProjectRole, UNSET, validateCell } from '@pws/shared'
+import { type CellValue, type ColumnDef, type Definition, formatCell, hasRole, parseCell, type ProjectRole, UNSET, validateCell } from '@pws/shared'
 import { type FocusEvent, type FormEvent, type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { api, ApiError } from '../api'
 import { ErrorNote } from '../form'
@@ -15,13 +15,14 @@ import { Panes, Workspace } from '../workspace/Workspace'
 import { type Case, caseColumns, type CaseState, getCases, NO_RESULT, queryStates, saveCases, type Spec, toCells } from './api'
 import { ResultPanel } from './ResultPanel'
 import { SpecTree } from './SpecTree'
+import { Steps } from './Steps'
 
 type State = Omit<CaseState, 'id'>
 export type CaseRow = TableRow<State>
 /** 最新結果が、現在の内容ではなく編集前の内容に対するものか。未保存の編集も含める */
 export const isStale = (r: CaseRow): boolean => r.state.attempts > 0 && !r.state.running && (r.state.stale || (r.saved !== null && r.saved !== r.cells))
 
-const TABS = [['cases', 'ケース'], ['columns', '列の定義']] as const
+const TABS = [['cases', 'ケース'], ['steps', '手順と検証'], ['columns', '列の定義']] as const
 type Tab = (typeof TABS)[number][0]
 
 export function CaseWorkspace({ projectId, role, rowHeight, specId, onSelect }: { projectId: string; role: ProjectRole; rowHeight: number; specId: string | undefined; onSelect: (id: string | undefined, replace?: boolean) => void }): ReactNode {
@@ -38,40 +39,54 @@ export function CaseWorkspace({ projectId, role, rowHeight, specId, onSelect }: 
     if (!spec) return <Panes center={error && !missing ? <ErrorNote error={error} /> : <p className="empty">{missing ? 'このテスト仕様は見つかりません。左のツリーから選び直してください' : specId ? '読み込んでいます…' : '左のツリーからテスト仕様を選んでください'}</p>} />
     const tabs = (
       <div className="tabs" role="tablist" aria-label="テスト仕様の内容">
-        {TABS.map(([id, label]) => <button key={id} role="tab" aria-selected={tab === id} onClick={() => tab !== id && canLeave() && setTab(id)}>{label}</button>)}
+        {TABS.map(([id, label]) => <button key={id} role="tab" aria-selected={tab === id} onClick={() => { if (tab !== id && ((tab !== 'cases' && id !== 'cases') || canLeave())) setTab(id) }}>{label}</button>)}
         <span className="push muted">{spec.code}</span>
       </div>
     )
-    if (tab === 'columns') return <Panes center={<>{tabs}<Columns key={`${spec.id}/${spec.version}`} {...{ projectId, spec, canEdit }} onSaved={reload} /></>} />
+    if (tab !== 'cases') return <Panes center={<>{tabs}<DefinitionEditor key={`${spec.id}/${spec.version}`} {...{ projectId, spec, canEdit, tab }} onSaved={reload} /></>} />
     return <SpecCases key={`${spec.id}/${spec.version}`} {...{ projectId, spec, rowHeight, canEdit, tabs }} onChanged={() => setRefresh((n) => n + 1)} />
   }
   return <Workspace storageKey="integration" left={<SpecTree {...{ projectId, canEdit, refresh, onSelect }} kind="integration" selected={specId} />}>{content()}</Workspace>
 }
 
-function Columns({ projectId, spec, canEdit, onSaved }: { projectId: string; spec: Spec; canEdit: boolean; onSaved: () => void }): ReactNode {
-  const [columns, setColumns] = useState<ColumnDef[]>(spec.columns)
+/** 手順と列をまとめて編集する。操作を追加すると列も増えるため、保存も一度に行う */
+function DefinitionEditor({ projectId, spec, canEdit, tab, onSaved }: { projectId: string; spec: Spec; canEdit: boolean; tab: 'steps' | 'columns'; onSaved: () => void }): ReactNode {
+  const saved = useMemo<Definition>(() => ({ columns: spec.columns, steps: spec.steps }), [spec])
+  const [def, setDef] = useState(saved)
   const [error, setError] = useState<unknown>()
-  const dirty = columns !== spec.columns
+  const dirty = def !== saved
   useUnsaved(dirty ? 1 : 0)
-  const saved = new Set(spec.columns.map((c) => c.key))
-  const removed = spec.columns.filter((c) => !columns.some((x) => x.key === c.key))
+  const removed = spec.columns.filter((c) => !def.columns.some((x) => x.key === c.key))
   const save = async (): Promise<void> => {
     if (removed.length > 0 && !confirm(`${removed.map((c) => c.title).join('、')} の列を外しますか？ 入力済みの値は残り、同じ参照名で列を作り直すと戻ります`)) return
     setError(undefined)
     try {
-      await api('PUT', `/projects/${projectId}/specs/${spec.id}/definition`, { version: spec.version, body: { columns } })
+      await api('PUT', `/projects/${projectId}/specs/${spec.id}/definition`, { version: spec.version, body: def })
       onSaved()
     } catch (err) {
       setError(err)
     }
   }
+  const setColumns = (columns: ColumnDef[]): void => {
+    // 保存前に参照名を変えたら、手順の参照も合わせる
+    const renamed = def.columns.length === columns.length ? def.columns.findIndex((c, i) => c.key !== columns[i]!.key && !columns.some((x) => x.key === c.key)) : -1
+    const rename = (text: string): string => text.replaceAll(new RegExp(`"path":"(input|expected)\\.${def.columns[renamed]!.key}"`, 'g'), `"path":"$1.${columns[renamed]!.key}"`)
+    setDef({ columns, steps: renamed < 0 ? def.steps : JSON.parse(rename(JSON.stringify(def.steps))) as Definition['steps'] })
+  }
+  const issues = error instanceof ApiError ? error.issues : []
+  const hidden = issues.some((i) => i.path.startsWith(tab === 'steps' ? 'columns.' : 'steps.'))
   return (
     <div className="page">
-      <h2>列の定義</h2>
-      <p className="muted">ケースID・名称・タグ・備考は、どの仕様にもあります。型や選択肢を変えると、入力済みの値を新しい型で読み直します。読めない値は元の文字のまま残ります。</p>
-      <ColumnDefs columns={columns} onChange={setColumns} saved={saved} withRole issues={error instanceof ApiError ? error.issues : []} readOnly={!canEdit} />
+      {canEdit && <div className="line">
+        <button className="primary" disabled={!dirty} onClick={() => void save()}>手順と列を保存</button><button disabled={!dirty} onClick={() => setDef(saved)}>変更を取り消す</button>
+        {dirty && <span className="muted">保存していない変更があります</span>}
+      </div>}
       <ErrorNote error={error} />
-      {canEdit && <div className="line"><button className="primary" disabled={!dirty} onClick={() => void save()}>列の定義を保存</button><button disabled={!dirty} onClick={() => setColumns(spec.columns)}>変更を取り消す</button></div>}
+      {hidden && <p className="bad">「{tab === 'steps' ? '列の定義' : '手順と検証'}」に誤りがあります</p>}
+      {tab === 'steps' ? <Steps {...{ projectId, def, canEdit, issues }} onChange={setDef} /> : <>
+        <p className="muted">ケースID・名称・タグ・備考は、どの仕様にもあります。型や選択肢を変えると、入力済みの値を新しい型で読み直します。読めない値は元の文字のまま残ります。</p>
+        <ColumnDefs columns={def.columns} onChange={setColumns} saved={new Set(spec.columns.map((c) => c.key))} withRole issues={issues} readOnly={!canEdit} />
+      </>}
     </div>
   )
 }

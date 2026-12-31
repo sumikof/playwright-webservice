@@ -7,8 +7,9 @@ import * as s from '../src/db/schema/index.js'
 import { createApp } from '../src/http/app.js'
 import { createLogger } from '../src/logger.js'
 import { SecretBox } from '../src/service/secret-box.js'
+import * as environments from '../src/service/environments.js'
 import { hashPassword } from '../src/service/password.js'
-import { startFakeEngine } from '../test/fake-engine.js'
+import { addOrderOperations, startFakeEngine } from '../test/fake-engine.js'
 import { seedOrders } from './demo-data.js'
 
 /** 画面試験用のサーバー。起動のたびに専用DB(pws_e2e)を作り直し、画面とAPIを同じオリジンで提供する */
@@ -34,11 +35,23 @@ const others = [await user('layout', '配置 次郎'), await user('partner', '�
 const [project] = await db.insert(s.project).values({ code: 'SALES', name: '販売管理刷新' }).returning()
 await db.insert(s.projectMember).values([tester, ...others].map((userId) => ({ projectId: project!.id, userId, role: 'admin' as const })))
 
+const envProject = (await db.insert(s.project).values({ code: 'ENV', name: '環境設定の試験' }).returning())[0]!
+await db.insert(s.projectMember).values({ projectId: envProject.id, userId: await user('setup', '設定 四郎'), role: 'admin' })
+
+const settings = { secrets: SecretBox.parse(`e2e:${Buffer.alloc(32, 1).toString('base64')}`), allowedHosts: ['localhost', '127.0.0.1'] }
+await startFakeEngine(port + 1)
+const orders = await startFakeEngine(port + 2)
+addOrderOperations(orders)
+const ctx = { db, settings, actor: { userId: tester, isSystemAdmin: false, channel: 'cli' as const } }
+const systemId = (await environments.createSystem(ctx, project!.id, { code: 'sales', name: '販売管理' })).id
+const environmentId = (await environments.createEnvironment(ctx, project!.id, { name: 'ST' })).id
+await environments.putEndpoint(ctx, project!.id, environmentId, systemId, 0, { apiBaseUrl: orders.url, maxConcurrency: 4, allowSensitive: false, enabled: true })
+await environments.syncEndpoint(ctx, project!.id, environmentId, systemId, false)
+
 await seedOrders(db, project!.id, tester, 10_000)
 
 const app = createApp({
-  logger: createLogger('warn', 'e2e'), db, settings: { secrets: SecretBox.parse(`e2e:${Buffer.alloc(32, 1).toString('base64')}`), allowedHosts: ['localhost', '127.0.0.1'] }, checkReady: createReadyCheck(pool),
+  logger: createLogger('warn', 'e2e'), db, settings, checkReady: createReadyCheck(pool),
   webRoot: fileURLToPath(new URL('../../web/dist', import.meta.url)),
 })
-await startFakeEngine(port + 1)
 serve({ fetch: app.fetch, port }, () => console.log(`e2e server: http://localhost:${port}`))

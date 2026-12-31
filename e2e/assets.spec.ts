@@ -26,7 +26,7 @@ async function createSpec(page: Page, code: string, name: string): Promise<void>
   await page.getByRole('button', { name: '＋ 期待値の列' }).click()
   await page.getByLabel('2列目の見出し').fill('期待メッセージ')
   await page.getByLabel('2列目の参照名').fill('msg')
-  await page.getByRole('button', { name: '列の定義を保存' }).click()
+  await page.getByRole('button', { name: '手順と列を保存' }).click()
   await expect(page.getByLabel('1列目の参照名')).toBeDisabled()
   await page.getByRole('tab', { name: 'ケース' }).click()
 }

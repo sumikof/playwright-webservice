@@ -1,5 +1,6 @@
 import { createRoute, z } from '@hono/zod-openapi'
-import { KEY_PATTERN } from '@pws/shared'
+import { COMPARE_OPS, KEY_PATTERN, ROUND_MODES, type Rule } from '@pws/shared'
+import { checkSpec } from '../../service/preflight.js'
 import * as cases from '../../service/cases.js'
 import * as shared from '../../service/shared-data.js'
 import * as specs from '../../service/specs.js'
@@ -21,7 +22,30 @@ const sharedColumn = z.object({
 const column = sharedColumn.extend({ role: z.enum(['input', 'expected', 'attribute']) }).openapi('Column')
 const folder = z.object({ id: uuid, parentId: uuid.nullable(), name: z.string(), version: z.number() }).openapi('Folder')
 const specSummary = z.object({ id: uuid, folderId: uuid.nullable(), code: z.string(), name: z.string(), tags: z.array(z.string()), version: z.number() })
-const definition = z.object({ columns: z.array(column).max(300) })
+
+const refPath = z.string().max(500).regex(/^[A-Za-z][\w-]*(\.[\w-]+)+$/, '参照の形式が正しくありません')
+const binding = z.discriminatedUnion('from', [z.object({ from: z.literal('const'), value: cellValue }), z.object({ from: z.literal('ref'), path: refPath })]).openapi('Binding')
+const check = z.object({
+  op: z.enum(COMPARE_OPS), actual: binding, expected: binding.optional(), to: binding.optional(),
+  options: z.object({
+    as: z.enum(['text', 'number', 'boolean', 'date']), trim: z.boolean(), nfkc: z.boolean(), emptyEqualsNull: z.boolean(),
+    round: z.object({ digits: z.number().int().min(0).max(20), mode: z.enum(ROUND_MODES) }), tolerance: z.string().regex(/^\d{1,20}(\.\d{1,20})?$/, '0以上の数値で入力してください'),
+  }).partial().optional(),
+})
+/** 入れ子は3段まで。処理が終わらない定義を保存させない */
+const nested = (depth: number): z.ZodType<Rule> => {
+  if (depth === 0) return check
+  const child = nested(depth - 1)
+  return z.union([check, z.object({ all: z.array(child).min(1).max(50) }), z.object({ any: z.array(child).min(1).max(50) }), z.object({ not: child })])
+}
+const stepBase = { key, name, assertions: z.array(z.object({ name, rule: nested(3), enabled: z.boolean() })).max(200) }
+const step = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('operation'), ...stepBase, operationId: uuid, inputs: z.record(z.string().max(300), binding) }),
+  z.object({ kind: z.literal('verify'), ...stepBase }),
+  z.object({ kind: z.literal('set_variable'), ...stepBase, set: z.array(z.object({ name: key, value: binding })).min(1).max(50) }),
+]).openapi('Step')
+const definition = z.object({ columns: z.array(column).max(300), steps: z.array(step).max(100) })
+const finding = z.object({ level: z.enum(['error', 'warning']), at: z.string(), message: z.string() })
 const spec = specSummary.extend({ kind: z.enum(['integration', 'scenario', 'procedure']), description: z.string(), archived: z.boolean(), ...definition.shape }).openapi('Spec')
 
 const values = z.record(z.string(), cellValue)
@@ -90,12 +114,25 @@ export function assetRoutes(app: App): void {
   )
   app.openapi(
     createRoute({
-      method: 'put', path: `${P}/specs/{id}/definition`, summary: '列の定義の保存', request: { params: param, headers: ifMatch, body: body(definition) },
+      method: 'put', path: `${P}/specs/{id}/definition`, summary: '列・手順・検証の保存', request: { params: param, headers: ifMatch, body: body(definition) },
       responses: ok(z.object({ version: z.number(), convertedCases: z.number().openapi({ description: '列の型の変更に伴い、値を読み直したケースの件数' }) })),
     }),
     async (c) => {
       const { pid, id } = c.req.valid('param')
       return c.json(await specs.saveDefinition(ctxOf(c), pid, id, versionOf(c.req.valid('header')), c.req.valid('json')), 200)
+    },
+  )
+
+  app.openapi(
+    createRoute({
+      method: 'post', path: `${P}/specs/{id}/check`, summary: '実行前検査', request: { params: param, body: body(z.object({ environmentId: uuid, caseIds: z.array(uuid).min(1).max(MAX_ROWS) })) },
+      responses: ok(z.object({
+        total: z.number(), runnable: z.number(), writes: z.array(z.object({ name: z.string(), unclassified: z.boolean() })), setup: z.array(finding), cases: z.array(z.object({ id: uuid, findings: z.array(finding) })),
+      })),
+    }),
+    async (c) => {
+      const { pid, id } = c.req.valid('param')
+      return c.json(await checkSpec(ctxOf(c), pid, id, c.req.valid('json')), 200)
     },
   )
 

@@ -32,7 +32,16 @@ export async function createTestDb(): Promise<TestDb> {
   const url = Object.assign(new URL(adminUrl), { pathname: `/${name}` }).href
   const { db, pool } = createDb(url)
   await migrate(db, { migrationsFolder })
-  return { db, pool, url, drop: async () => { await pool.end(); await admin(`drop database ${name} with (force)`) } }
+  const drop = async (): Promise<void> => {
+    await pool.end()
+    // 終了処理中の接続を強制切断すると、試験と無関係なエラーになる。閉じるまで少し待ち、残っていれば強制する
+    for (let i = 0; i < 20; i++) {
+      if (await admin(`drop database ${name}`).then(() => true, () => false)) return
+      await new Promise((ok) => setTimeout(ok, 50))
+    }
+    await admin(`drop database ${name} with (force)`)
+  }
+  return { db, pool, url, drop }
 }
 
 export const PASSWORD = 'correct horse battery'
