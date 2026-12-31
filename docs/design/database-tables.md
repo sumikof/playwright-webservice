@@ -245,8 +245,8 @@ erDiagram
 | id | uuid | ○ | PK |
 | operation_id | uuid | ○ | → operation |
 | content_hash | text | ○ |  |
-| input_schema | jsonb | ○ |  |
-| output_schema | jsonb | ○ |  |
+| input_schema | json | ○ |  |
+| output_schema | json | ○ |  |
 | first_seen_at | timestamp with time zone | ○ |  |
 
 一意: `operation_id, content_hash`、`operation_id, id`
@@ -277,6 +277,7 @@ erDiagram
 | api_base_url | text | ○ |  |
 | auth_secret_id | uuid |  | → secret |
 | max_concurrency | integer | ○ |  |
+| allow_sensitive | boolean | ○ |  |
 | enabled | boolean | ○ |  |
 | capabilities | text[] | ○ |  |
 | version | integer | ○ |  |
@@ -676,7 +677,7 @@ erDiagram
   operation_contract |o--o{ step_submission : contract_id
   plan_item |o--o{ execution : plan_item_id
   project ||--o{ run_batch : project_id
-  run_batch ||--o{ execution : batch_id
+  run_batch ||--o{ execution_attempt : batch_id
   step_execution |o--o{ manual_review : attempt_id_step_execution_id
   step_execution ||--o{ artifact : step_execution_id
   step_execution ||--o{ assertion_result : step_execution_id
@@ -697,7 +698,7 @@ erDiagram
 | step_execution_id | uuid | ○ | → step_execution |
 | kind | artifact_kind（screenshot / trace / log / query_result / attachment） | ○ |  |
 | name | text | ○ |  |
-| status | artifact_status（available / unavailable / withheld / expired） | ○ |  |
+| status | artifact_status（pending / available / unavailable / withheld / expired） | ○ |  |
 | status_reason | text |  |  |
 | storage_key | text |  | UNIQUE |
 | content_type | text |  |  |
@@ -706,6 +707,8 @@ erDiagram
 | restricted | boolean | ○ |  |
 | expires_at | timestamp with time zone |  |  |
 | created_at | timestamp with time zone | ○ |  |
+| fetch_attempts | smallint | ○ |  |
+| fetch_after | timestamp with time zone |  |  |
 
 検査制約: `artifact_available_has_file`、`artifact_reason`
 
@@ -738,7 +741,6 @@ erDiagram
 |---|---|---|---|
 | id | uuid | ○ | PK |
 | project_id | uuid | ○ |  |
-| batch_id | uuid | ○ | → run_batch |
 | plan_item_id | uuid |  | → plan_item |
 | case_id | uuid | ○ | → test_case |
 | environment_id | uuid | ○ | → environment |
@@ -757,6 +759,8 @@ erDiagram
 | id | uuid | ○ | PK |
 | project_id | uuid | ○ |  |
 | execution_id | uuid | ○ | → execution |
+| batch_id | uuid | ○ | → run_batch |
+| queue_no | bigint | ○ |  |
 | attempt_no | integer | ○ |  |
 | requested_by | uuid | ○ | → app_user |
 | spec_revision_id | uuid | ○ | → asset_revision |
@@ -880,12 +884,15 @@ erDiagram
 | submission_no | integer | ○ |  |
 | contract_id | uuid |  | → operation_contract |
 | api_base_url | text | ○ |  |
+| auth_secret_id | uuid |  |  |
 | api_build | text |  |  |
 | external_run_id | text |  |  |
+| external_steps | jsonb |  |  |
 | outcome | submission_outcome（pending / accepted / not_accepted / rejected / unknown / reconciled_done / reconciled_not_executed） | ○ |  |
 | reconciliation | jsonb |  |  |
 | reconciled_by | uuid |  | → app_user |
 | submitted_at | timestamp with time zone | ○ |  |
+| deadline_at | timestamp with time zone | ○ |  |
 | settled_at | timestamp with time zone |  |  |
 
 一意: `step_execution_id, submission_no`

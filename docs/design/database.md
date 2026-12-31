@@ -22,7 +22,7 @@ erDiagram
   test_case ||--o{ coverage_link : ""
   test_plan ||--o{ plan_item : ""
   test_case ||--o{ plan_item : ""
-  run_batch ||--o{ execution : ""
+  run_batch ||--o{ execution_attempt : "1回の実行操作"
   plan_item |o--o{ execution : ""
   test_case ||--o{ execution : ""
   execution ||--o{ execution_attempt : "再実行で増える"
@@ -72,9 +72,10 @@ erDiagram
 |---|---|---|
 | 同じ実行要求の再送で実行を二つ作らない | `run_batch (project_id, idempotency_key)` 一意 | ○ |
 | 同じ実行の試行を同時に二つ動かさない | 未完了の試行への部分一意索引 | ○ |
+| 実行のまとまりと試行の対応を失わない | `execution_attempt.batch_id`。再実行は同じ `execution` に、別のまとまりの試行を足す | ○ |
 | 並列工程が変数を上書きしない | `run_variable` の主キー | ○ |
 | 確定版・履歴を変更できない | トリガー | ○ |
-| 証跡がないことを隠さない | 取得済みならファイルとハッシュ、それ以外は理由が必須 | ○ |
+| 証跡がないことを隠さない | 取得済みならファイルとハッシュ、それ以外（取得中を含む）は理由が必須 | ○ |
 | 外部IDを二人に結び付けない | `(issuer, subject)` 一意 | ○ |
 | 編集の競合 | `version` による楽観ロック | Phase 1（ベンチで動作のみ確認） |
 

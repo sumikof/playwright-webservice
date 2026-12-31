@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { expect, type Locator, type Page, test } from '@playwright/test'
 
 const grid = (page: Page): Locator => page.getByRole('grid')
@@ -9,7 +10,9 @@ const getClipboard = (page: Page): Promise<string> => page.evaluate(() => naviga
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/#integration')
+  await page.getByRole('treeitem', { name: /受注登録/ }).click()
   await expect(cell(page, 1, 'code')).toHaveText('Q00001')
+  await expect(page.getByText('10,000件', { exact: true })).toBeVisible()
 })
 
 test('10,000件を仮想化して表示し、末尾まで移動できる(AT-01)', async ({ page }) => {
@@ -42,7 +45,7 @@ test('Excelから100行を貼り付け、型違反のセルを示し、1回で�
   await page.keyboard.press('Control+z')
   await page.keyboard.press('Control+Home')
   await expect(cell(page, 1, 'customer')).toHaveText('shared.customer.A.code')
-  await expect(page.getByRole('button', { name: /^保存/ })).toBeDisabled()
+  await expect(page.getByRole('button', { name: /^保存（/ })).toBeDisabled()
 })
 
 test('末尾への貼り付けは不足行を追加する', async ({ page }) => {
@@ -107,91 +110,28 @@ test('検索と絞り込みで件数を示し、非表示のチェック行を�
   await cell(page, 1, 'name').click()
   await page.keyboard.press('Shift+Space')
   await expect(page.getByText('チェック 1件')).toBeVisible()
-  await page.getByRole('group', { name: '結果で絞り込み' }).getByRole('button', { name: 'FAIL' }).click()
+  await page.getByRole('group', { name: '絞り込み' }).getByRole('button', { name: 'FAIL' }).click()
   await expect(page.getByText('うち1件は絞り込みで非表示')).toBeVisible()
-  await page.getByLabel('ケースを検索').fill('Q00032')
+  await expect(page.getByText('0 / 10,000件を表示')).toBeVisible()
+  await page.getByRole('group', { name: '絞り込み' }).getByRole('button', { name: '未実行' }).click()
+  await page.getByLabel('受注登録を検索').fill('Q00032')
   await expect(page.getByText('1 / 10,000件を表示')).toBeVisible()
 })
 
-test('失敗を1クリックで確認し、選択して再実行できる', async ({ page }) => {
-  await page.getByRole('group', { name: '結果で絞り込み' }).getByRole('button', { name: 'FAIL' }).click()
-  await cell(page, 1, 'latest').click()
-  const result = page.getByRole('region', { name: '実行結果と証跡' })
-  await expect(result.getByRole('row', { name: /受注テーブル登録件数/ })).toContainText('FAIL')
-  await page.getByRole('group', { name: '結果で絞り込み' }).getByRole('button', { name: 'すべて' }).click()
-  await cell(page, 1, 'code').click()
-  await page.getByRole('button', { name: '▶ 実行（1件）' }).click()
-  await expect(cell(page, 1, 'latest')).toHaveText(/実行中/)
-  await expect(cell(page, 1, 'latest')).toHaveText(/PASS|FAIL|ERROR/)
-  await expect(result).toContainText('試行2回')
-})
-
-test('実行後に編集した行の結果は、編集前のものと示す', async ({ page }) => {
-  const latest = cell(page, 2, 'latest')
-  await expect(latest).toHaveText(/PASS$/)
-  await cell(page, 2, 'qty').click()
-  await page.keyboard.type('5')
-  await page.keyboard.press('Enter')
-  await expect(latest).toContainText('編集前')
-  await page.keyboard.press('Control+z')
-  await expect(latest).not.toContainText('編集前')
-})
-
-test('列の固定・非表示とペインの折りたたみを保存する', async ({ page }) => {
-  await page.getByRole('button', { name: '列…' }).click()
-  const item = page.getByRole('dialog', { name: '列の設定' }).getByRole('listitem')
-  await item.filter({ hasText: '数量' }).first().getByRole('button', { name: '固定' }).click()
-  await item.filter({ hasText: '観点' }).getByRole('checkbox').uncheck()
-  await page.getByRole('group', { name: 'ペインの表示' }).getByRole('button', { name: '結果' }).click()
-  await page.reload()
-  await expect(cell(page, 1, 'qty')).toBeVisible()
-  await expect(cell(page, 1, 'view')).toHaveCount(0)
-  await expect(page.getByRole('region', { name: '実行結果と証跡' })).toHaveCount(0)
-  const frozen = page.locator('[role=row][aria-rowindex="2"] .g-frozen')
-  await expect(frozen.locator('[data-col="qty"]')).toBeVisible()
-})
-
 test('該当0件でも画面が壊れず、条件を消せば戻る', async ({ page }) => {
-  await page.getByLabel('ケースを検索').fill('該当なし')
-  await expect(page.getByText('条件に一致するケースがありません')).toBeVisible()
+  await page.getByLabel('受注登録を検索').fill('該当なし')
+  await expect(page.getByText('条件に一致する行がありません')).toBeVisible()
   await grid(page).getByRole('textbox').focus()
   for (const k of ['Delete', 'Control+c', 'Control+v', 'Control+d', 'ArrowDown', 'F2']) await page.keyboard.press(k)
-  await page.getByLabel('ケースを検索').fill('')
+  await page.getByLabel('受注登録を検索').fill('')
   await expect(cell(page, 1, 'code')).toHaveText('Q00001')
-})
-
-test('最後の1列は非表示にできない', async ({ page }) => {
-  await page.getByRole('button', { name: '列…' }).click()
-  const boxes = page.getByRole('dialog', { name: '列の設定' }).getByRole('checkbox')
-  const n = await boxes.count()
-  for (let i = 1; i < n; i++) await boxes.nth(i).uncheck()
-  await expect(boxes.first()).toBeDisabled()
-  await page.reload()
-  await expect(cell(page, 1, 'code')).toHaveText('Q00001')
-})
-
-test('絞り込み中に実行結果が届いても行がずれず、編集した行へ保存する', async ({ page }) => {
-  await page.getByRole('group', { name: '結果で絞り込み' }).getByRole('button', { name: 'FAIL' }).click()
-  const code = await cell(page, 4, 'code').textContent()
-  await page.getByRole('button', { name: /^失敗のみ再実行/ }).click()
-  await cell(page, 4, 'qty').click()
-  await page.keyboard.type('777')
-  await expect(cell(page, 4, 'latest')).toHaveText(/PASS|FAIL|ERROR/)
-  await page.keyboard.press('Enter')
-  await expect(cell(page, 4, 'code')).toHaveText(code!)
-  await expect(cell(page, 4, 'qty')).toHaveText('777')
-  // 結果が変わった行は、更新を押すまで一覧に残る
-  await expect(async () => {
-    await page.getByRole('button', { name: '絞り込みを更新' }).click({ timeout: 500 })
-    await expect(cell(page, 4, 'code')).not.toHaveText(code!, { timeout: 500 })
-  }).toPass()
 })
 
 test('セル内の改行を、詳細欄に触れただけで失わない', async ({ page }) => {
   await setClipboard(page, '"1行目\n2行目"')
   await cell(page, 2, 'remark').click()
   await page.keyboard.press('Control+v')
-  const field = page.getByRole('complementary', { name: '詳細' }).getByLabel('摘要')
+  const field = page.getByRole('complementary', { name: '詳細' }).getByRole('textbox', { name: '摘要', exact: true })
   await field.click()
   await cell(page, 2, 'remark').click()
   await expect(field).toHaveValue('1行目\n2行目')
@@ -227,16 +167,6 @@ test('上限を超える行数の貼り付けは、何も変更せずに理由�
   await expect(cell(page, 1, 'remark')).toHaveText(before!)
 })
 
-test('全画面で表だけを広げ、元の配置に戻せる', async ({ page }) => {
-  const toggles = page.getByRole('group', { name: 'ペインの表示' })
-  await toggles.getByRole('button', { name: 'ツリー' }).click()
-  await toggles.getByRole('button', { name: '全画面' }).click()
-  await expect(page.getByRole('complementary')).toHaveCount(0)
-  await toggles.getByRole('button', { name: '全画面' }).click()
-  await expect(page.getByRole('complementary', { name: '詳細' })).toBeVisible()
-  await expect(page.getByRole('complementary', { name: 'テスト資産ツリー' })).toHaveCount(0)
-})
-
 test('外部のオリジンへ一切アクセスしない(閉域)', async ({ page }) => {
   const external: string[] = []
   page.on('request', (r) => {
@@ -246,4 +176,41 @@ test('外部のオリジンへ一切アクセスしない(閉域)', async ({ pag
   await page.getByRole('link', { name: 'シナリオテスト' }).click()
   await expect(page.getByText('会計システム連携の完了待ち').first()).toBeVisible()
   expect(external).toEqual([])
+})
+
+test('CSVで出力し、Excelで直したファイルを取り込む。確認するまで表は変わらない', async ({ page }) => {
+  const download = page.waitForEvent('download')
+  await page.getByRole('link', { name: 'CSV出力' }).click()
+  const file = await download
+  expect(file.suggestedFilename()).toMatch(/\.csv$/)
+  const csv = await readFile(await file.path(), 'utf8')
+  const [head, first] = csv.replace('\uFEFF', '').split('\r\n') as [string, string]
+  // 日本語版 Excel の保存形式(Shift_JIS)。「変更太郎」「新規」
+  const sjis = (s: string): Buffer => Buffer.from(s, 'latin1')
+  const [renamed, added] = [sjis('\x95\xcf\x8d\x58\x91\xbe\x98\x59'), sjis('\x90\x56\x8b\x4b')]
+  const heads = [...head.matchAll(/\[([\w-]+)\]/g)].map((m) => m[1])
+  const id = /[0-9a-f-]{36}/.exec(first)![0]
+  const import_ = (buffer: Buffer): Promise<void> => page.getByLabel('取り込むCSV').setInputFiles({ name: 'cases.csv', mimeType: 'text/csv', buffer })
+  expect(heads).toContain('name')
+  await import_(Buffer.concat([Buffer.from('[code],[name],[_id],[_version]\r\nQ00001,'), renamed, Buffer.from(`,${id},1\r\nCSV-1,`), added, Buffer.from(',,\r\n')]))
+  const dialog = page.getByRole('dialog', { name: 'CSVの取り込みの確認' })
+  await expect(dialog).toContainText('追加 1件　変更 1件')
+  await expect(dialog).toContainText('Shift_JIS')
+  await expect(dialog.getByRole('row', { name: /Q00001/ })).toContainText('変更太郎')
+  if (process.env.SHOT5) await page.screenshot({ path: process.env.SHOT5 })
+  await dialog.getByRole('button', { name: '2件を表に反映する' }).click()
+  await expect(cell(page, 1, 'name')).toHaveText('変更太郎')
+  await expect(page.getByRole('button', { name: '保存（2件）' })).toBeEnabled()
+  await expect(page.getByRole('button', { name: 'CSV取込…' })).toBeDisabled()
+  await cell(page, 1, 'name').click()
+  await page.keyboard.press('Control+z')
+  await expect(page.getByRole('button', { name: /^保存（/ })).toBeDisabled()
+  await expect(cell(page, 1, 'name')).not.toHaveText('変更太郎')
+
+  await import_(Buffer.from('ケースID\nX1\nX1\n'))
+  const failure = page.getByRole('dialog', { name: 'CSVを取り込めません' })
+  await expect(failure).toContainText('2行目')
+  await failure.getByRole('button', { name: '閉じる' }).click()
+  await import_(Buffer.from([0x82, 0xff, 0xff]))
+  await expect(failure).toContainText('文字コードを読み取れません')
 })

@@ -1,7 +1,7 @@
 # REST API 設計
 
 - 対象: A05、F12 / 作成: Phase 0
-- **実装済みは `/healthz` `/readyz` `/api/openapi.json` と共通のエラー形式だけ。** 一覧の他のAPIは設計で、各Phaseで実装する。
+- **実装済み: 認証、利用者、プロジェクト、所属、個人設定**、環境、接続先、環境別の値、秘密値、操作の目録と同期、フォルダ、テスト仕様、列の定義、ケース、共通データ、変更履歴、手順と検証、実行前検査、実行・取消・結果の確定・通知・証跡（Phase 1 の単位 1-1〜1-6）。一覧の他のAPIは設計で、各単位で実装する。
 - 契約の正本は、実装後は Zod 定義から生成する OpenAPI（`/api/openapi.json`）とする。
 
 ## 1. 共通規約
@@ -18,7 +18,7 @@
 | 競合 | 単体は `ETag` と `If-Match`、一括は行ごとの `version`。不一致は 409 と現在の値 |
 | 冪等性 | 実行開始・一括更新・取込は `Idempotency-Key` 必須。同じキーで内容が違えば 422 |
 | 試し実行 | 一括更新・取込・生成は `?dryRun=true`。検証結果と差分だけを返す |
-| 本文の上限 | 通常 1 MB、一括 10 MB、取込ファイル 20 MB |
+| 本文の上限 | 通常 1 MB、一括 20 MB・20,000行、取込ファイル 20 MB |
 
 ### エラー
 
@@ -29,14 +29,14 @@
 
 | HTTP | code | 場面 |
 |---|---|---|
-| 400 | VALIDATION_FAILED | 形式・型の誤り |
+| 400 | VALIDATION_FAILED | 形式・型の誤り。NUL 文字と、途中で切れた文字（対にならないサロゲート）も拒否する |
 | 401 | UNAUTHENTICATED | 未ログイン・トークン失効 |
 | 403 | FORBIDDEN / CSRF_FAILED | プロジェクトには所属するが操作権限がない |
 | 404 | NOT_FOUND | 存在しない、または所属していない |
 | 409 | CONFLICT | 版の不一致。`current` を付ける |
 | 409 | INVALID_STATE | 現在の状態では受け付けられない操作 |
 | 422 | PRECONDITION_FAILED | 実行前検査の不合格、冪等キーの不一致 |
-| 429 | RATE_LIMITED | ログイン試行などの制限 |
+| 429 | RATE_LIMITED | ログイン試行の制限、パスワード照合の待ちが100件を超えたとき |
 | 503 | NOT_READY | DBに接続できない |
 
 一括更新は**全件成功か全件不成立**とする。一部だけ反映して成功と返さない。
@@ -45,19 +45,24 @@
 
 10,000件を扱う中心部なので、方式を先に定める。
 
-1. `POST …/specs/{id}/cases:query` に検索・絞込・並べ替えを送ると、該当する**全件のIDと最新結果**を順序どおり返す（10,000件で DB 88 ms）。
-2. 画面は表示範囲の行だけを `POST …/cases:batchGet`（200件まで）で取得し、保持する。
-3. 編集は `POST …/cases:batchUpdate` で差分だけ送る。
+1. `POST …/specs/{id}/cases/query` は、該当する**全件のIDと最新結果**を順序どおり返す（10,000件で 42 ms）。
+2. 画面は `POST …/cases/batchGet`（1,000件まで）を先頭から順に呼び、届いた行から表示する。全件がそろうまで行の追加と保存は止める。
+3. 検索・絞り込み・貼り付け・元に戻すは、画面が持つ全件に対して行う。編集のたびにサーバーを待たない。
+4. 保存は `POST …/cases/batchUpdate` で差分だけを送る。
 
 ```json
-{ "creates": [{ "tempId": "n1", "afterId": "…", "values": {} }],
-  "updates": [{ "id": "…", "version": 3, "set": { "qty": { "k": "number", "v": "10" } } }],
+{ "creates": [{ "id": "画面が採番したUUID", "afterId": "直前の行のIDかnull", "code": "A-1", "name": "", "note": "", "tags": [], "values": {} }],
+  "updates": [{ "id": "…", "version": 3, "name": "変更した項目だけ", "values": { "qty": { "k": "number", "v": "10" }, "msg": { "k": "unset" } } }],
   "deletes": [{ "id": "…", "version": 1 }] }
 ```
 
+- 応答は `{ versions: { ID: 新しい版 } }`。
+- 行のIDは画面が決める。保存の前後でIDが変わらず、元に戻す操作や再送が単純になる。削除済みのIDを `creates` に入れると、その行を戻す。
+- 応答を失った保存は、同じ `Idempotency-Key` で送り直す。
+
 競合時は 409 で該当行の現在の値を返す。画面は「自分の値・相手の値」をセル単位で示し、利用者が選ぶ。別のセルを編集していた場合も、自動では統合しない（行単位の版を使うため）。頻度が高ければ Phase 3 でセル単位の統合を検討する。
 
-この方式の画面側の実証は未実施（プロトタイプは全件をメモリに持つ）。Phase 1 で計測する。
+計測（10,000件 × 40列、開発機）: 最初の行の表示 0.3秒、全件 0.5秒、10,000件の追加 2.8秒、10,000件の更新 1.8秒、100件の更新 39 ms。
 
 ## 3. 一覧
 
@@ -67,35 +72,38 @@
 
 | メソッド | パス | 権限 | 内容 |
 |---|---|---|---|
-| POST | `/api/v1/auth/login` `/auth/logout` | – | ローカルログイン |
+| POST | `/api/v1/auth/login` `/auth/logout` `/auth/password` | – | ローカルログイン、自分のパスワードの変更 |
 | GET | `/api/v1/me` | – | 自分と所属・役割・CSRFトークン |
 | PUT | `/api/v1/me/preferences/{scope}` | – | 列・ペイン配置 |
 | GET POST PATCH | `/api/v1/projects` | S | プロジェクト |
-| GET POST PATCH | `/api/v1/users` | S | 利用者 |
-| GET PUT DELETE | `…/members/{userId}` | A | 所属と役割 |
+| GET POST PATCH | `/api/v1/users` `/users/{id}/password` | S | 利用者、パスワードの再設定 |
+| GET PUT DELETE | `…/members/{userId}` `…/member-candidates` | A・S | 所属と役割、追加できる利用者の検索 |
 | GET POST PATCH | `…/systems` `…/environments` | V / A | 対象システム、環境 |
 | PUT | `…/environments/{id}/endpoints/{systemId}` | A | 接続先 |
 | PUT | `…/environments/{id}/values/{key}` | A | 環境別の値 |
 | GET PUT DELETE | `…/secrets/{name}` | A | 値は返さない。名前・更新日時だけ |
-| POST | `…/environments/{id}/endpoints/{systemId}:check` | A | 疎通確認 |
-| POST | `…/environments/{id}/endpoints/{systemId}:sync` | D | 接続先ごとの操作の同期。`dryRun` で差分 |
+| POST | `…/environments/{id}/endpoints/{systemId}/check` | A | 疎通確認 |
+| POST | `…/environments/{id}/endpoints/{systemId}/sync` | D | 接続先ごとの操作の同期。`dryRun` で差分 |
 | GET PATCH | `…/operations` | V / D | 操作目録、副作用の分類（A） |
 | GET POST PATCH | `…/folders` `…/specs` | V / D | ツリー、テスト仕様 |
-| PUT | `…/specs/{id}/definition` | D | 列・工程・依存・検証をまとめて保存 |
-| POST | `…/specs/{id}:validate` | V | 実行前検査 |
-| POST | `…/specs/{id}/cases:query` `:batchGet` | V | 2章 |
-| POST | `…/specs/{id}/cases:batchUpdate` | D | 2章 |
-| GET POST | `…/specs/{id}/cases:export` `:import` | V / D | CSV |
+| PUT | `…/specs/{id}/definition` | D | 列・手順・検証をまとめて保存 |
+| POST | `…/specs/{id}/check` | V | 実行前検査。環境とケースを指定し、実行できる件数と理由を返す |
+| POST | `…/specs/{id}/cases/query` `/batchGet` | V | 2章 |
+| POST | `…/specs/{id}/cases/batchUpdate` | D | 2章 |
+| GET | `…/specs/{id}/cases/export` | V | 全ケースのCSV。機密の列は伏せる。監査に残す |
+| POST | `…/specs/{id}/cases/import` | D | CSVを取り込むと変わる内容（追加・変更・注意・誤り）を返す。**保存はしない**。反映は `batchUpdate` で行う |
 | GET POST PATCH | `…/shared-data` `…/shared-data/{id}` | V / D | 共通データの集合 |
-| POST | `…/shared-data/{id}/rows:query` `:batchUpdate` | V / D | 共通データの行。ケースと同じ形式（環境別の上書きを含む） |
-| GET | `…/{asset}/{id}/history` `…/{asset}/{id}/revisions/{rev}` | V | 変更履歴、旧版の参照 |
-| POST | `…/batches` | E | 実行開始（ケースIDの配列、または検索条件＋件数） |
-| GET | `…/batches/{id}` `…/executions` | V | 進捗、結果一覧 |
-| GET | `…/attempts/{id}` | V | 工程・検証結果・変数・証跡の一覧 |
-| POST | `…/batches/{id}:rerunFailed` | E | 失敗のみ再実行 |
-| POST | `…/attempts/{id}:cancel` | E | 取消 |
-| POST | `…/step-executions/{id}:reconcile` `:retry` | E | 結果不明の確定、工程の再試行 |
-| GET | `…/artifacts/{id}/content` | V（制限付きは D） | 証跡 |
+| GET POST | `…/shared-data/{id}/rows` `…/rows/batchUpdate` | V / D | 共通データの行。ケースと同じ形式（環境別の上書きを含む） |
+| GET | `…/references` | V | 参照できる値の一覧（共通データ、環境別の値） |
+| GET | `…/specs/{id}/history` `…/cases/{id}/history` `…/shared-data/{id}/history` | V | 変更履歴（項目ごとの前後） |
+| POST | `…/batches` | E | 実行開始（ケースIDの配列、または検索条件＋件数）。`fresh=true` で新しい実行として数え直す。失敗のみの再実行は、対象のケースIDか `verdicts` の条件で指定する |
+| GET | `…/batches` | V | 実行のまとまりと進捗。`specId` `id` で絞る |
+| GET | `…/batches/{id}/attempts` | V | 実行のまとまりに含まれるケースと結果 |
+| GET | `…/cases/{id}/attempts` | V | ケースの試行の一覧 |
+| GET | `…/attempts/{id}` | V | 工程・検証結果・変数・送信の記録・証跡の一覧 |
+| POST | `…/batches/{id}/cancel` `…/attempts/{id}/cancel` | E | 取消 |
+| POST | `…/step-executions/{id}/reconcile` `/retry` | E | 結果不明の確定、工程の再試行 |
+| GET | `…/artifacts/{id}/content` | V（制限付きは D） | 証跡の本文。画像以外は保存用に返す。Trace の閲覧は監査に残す |
 | GET | `…/events` | V | SSE |
 
 `POST …/batches` で検索条件を指定する場合は、画面に表示した件数を `expectedCount` で送る。サーバーの件数と違えば 409 とし、意図しない全件実行を防ぐ。
@@ -105,10 +113,10 @@
 | Phase | パス | 内容 |
 |---|---|---|
 | 2 | `…/calendars` `…/environments/{id}/state` | 営業日、環境状態の観測・手動登録 |
-| 2 | `…/attempts/{id}:pause` `:resume` | 中断・再開 |
-| 2 | `…/wait-conditions/{id}:confirm` | 手動確認 |
+| 2 | `…/attempts/{id}/pause` `/resume` | 中断・再開 |
+| 2 | `…/wait-conditions/{id}/confirm` | 手動確認 |
 | 2 | `…/environments/{id}/signals/{key}` | 外部通知の受信（トークン） |
-| 2 | `…/{asset}/{id}/revisions/{rev}:restore` | 旧版を現在の内容として復元（履歴は残る） |
+| 2 | `…/{asset}/{id}/revisions/{rev}` `/restore` | 旧版の参照、旧版を現在の内容として復元（履歴は残る） |
 | 2 | `…/{asset}/{id}/usages` | 利用箇所。共通データ・共通手順の変更前に影響を示す |
 | 2 | `…/tokens` | APIトークンの発行・一覧・失効（外部通知の受信に必要） |
 | 2 | `…/plans` `…/plans/{id}/items` | 計画の対象と版の固定（[Q-08](../open-issues.md)） |
@@ -122,9 +130,10 @@
 
 ## 4. 進捗の通知（SSE）
 
-`GET …/events?batchId=` は `{ type, id, version }` だけを送り、画面は通常のAPIで取り直す。通知に業務データを載せないので、認可は取得側の一か所で済む。
+`GET …/events` は、プロジェクト内の実行に変化があったことだけを `event: change`（データは `{}`）で送り、画面は通常のAPIで取り直す。通知に業務データを載せないので、認可は取得側の一か所で済む。
 
 - Pod をまたぐ配信は PostgreSQL の LISTEN/NOTIFY。更新と同じトランザクションで NOTIFY する。
-- 25秒ごとに空の通知を送る。切断時は再接続し、画面全体を取り直す（取りこぼしの補償）。
-- 接続中もセッションの失効を60秒ごとに確認する。
+- 20秒ごとに空の通知を送る。接続の直後に必ず1回通知し、切断中の取りこぼしを補う。
+- 10分で接続を閉じる。ブラウザが自動でつなぎ直し、そのときにログインと権限を確かめる（接続中の失効は、最長10分は「変化があった」ことだけが届く）。
+- 画面は、隠れたタブの接続を閉じる。取り直しにかかった時間の3倍（0.3〜5秒）は次の取得を待つ。
 - OpenShift Route のタイムアウト設定が必要。実環境での確認は Phase 4。

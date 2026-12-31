@@ -1,6 +1,6 @@
 import type { AttemptStatus, ControlIntent, StepStatus, Verdict } from '@pws/shared'
 import { sql } from 'drizzle-orm'
-import { bigint, boolean, check, date, foreignKey, index, integer, pgEnum, pgTable, primaryKey, text, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import { bigint, boolean, check, date, foreignKey, index, integer, pgEnum, pgTable, primaryKey, smallint, text, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
 import { assetRevision, planItem, stepKind, testCase, testPlan } from './asset.js'
 import { at, createdAt, emptyObject, id, json, version } from './common.js'
 import { environment, operationContract, sideEffect, systemEndpoint } from './environment.js'
@@ -45,7 +45,6 @@ export const execution = pgTable(
   {
     id: id(),
     projectId: uuid('project_id').notNull(),
-    batchId: uuid('batch_id').notNull(),
     planItemId: uuid('plan_item_id'),
     caseId: uuid('case_id').notNull(),
     environmentId: uuid('environment_id').notNull(),
@@ -59,9 +58,7 @@ export const execution = pgTable(
   (t) => [
     unique().on(t.projectId, t.id),
     index().on(t.caseId, t.createdAt.desc()),
-    index().on(t.batchId),
     index().on(t.planItemId),
-    foreignKey({ columns: [t.projectId, t.batchId], foreignColumns: [runBatch.projectId, runBatch.id] }),
     foreignKey({ columns: [t.projectId, t.planItemId], foreignColumns: [planItem.projectId, planItem.id] }),
     foreignKey({ columns: [t.projectId, t.caseId], foreignColumns: [testCase.projectId, testCase.id] }),
     foreignKey({ columns: [t.projectId, t.environmentId], foreignColumns: [environment.projectId, environment.id] }),
@@ -74,6 +71,10 @@ export const executionAttempt = pgTable(
     id: id(),
     projectId: uuid('project_id').notNull(),
     executionId: uuid('execution_id').notNull(),
+    /** この試行を作った実行操作。再実行では、初回とは別の操作になる */
+    batchId: uuid('batch_id').notNull(),
+    /** 接続先が空くのを待つ順番 */
+    queueNo: bigint('queue_no', { mode: 'number' }).generatedAlwaysAsIdentity(),
     attemptNo: integer('attempt_no').notNull(),
     requestedBy: uuid('requested_by').notNull().references(() => appUser.id),
     specRevisionId: uuid('spec_revision_id').notNull(),
@@ -93,6 +94,8 @@ export const executionAttempt = pgTable(
     /** 同じ実行の試行を同時に二つ動かさない */
     uniqueIndex('execution_attempt_active').on(t.executionId).where(sql`${t.finishedAt} is null`),
     index().on(t.projectId, t.status),
+    index().on(t.batchId),
+    foreignKey({ columns: [t.projectId, t.batchId], foreignColumns: [runBatch.projectId, runBatch.id] }),
     foreignKey({ columns: [t.projectId, t.executionId], foreignColumns: [execution.projectId, execution.id] }),
     foreignKey({ columns: [t.projectId, t.specRevisionId], foreignColumns: [assetRevision.projectId, assetRevision.id] }),
     foreignKey({ columns: [t.projectId, t.caseRevisionId], foreignColumns: [assetRevision.projectId, assetRevision.id] }),
@@ -149,6 +152,7 @@ export const stepExecution = pgTable(
     unique().on(t.projectId, t.id),
     index('step_execution_due').on(t.nextCheckAt).where(sql`${t.nextCheckAt} is not null`),
     index('step_execution_in_flight').on(t.endpointId).where(sql`${t.status} in ('SUBMITTING', 'RUNNING')`),
+    index('step_execution_queue').on(t.endpointId).where(sql`${t.status} = 'READY'`),
     foreignKey({ columns: [t.projectId, t.endpointId], foreignColumns: [systemEndpoint.projectId, systemEndpoint.id] }),
     foreignKey({ columns: [t.projectId, t.attemptId], foreignColumns: [executionAttempt.projectId, executionAttempt.id] }),
   ],
@@ -166,13 +170,19 @@ export const stepSubmission = pgTable(
     submissionNo: integer('submission_no').notNull(),
     contractId: uuid('contract_id').references(() => operationContract.id),
     apiBaseUrl: text('api_base_url').notNull(),
+    /** 送ったときの認証。接続先の設定が変わった後も、送った先へ別の認証を渡さない */
+    authSecretId: uuid('auth_secret_id'),
     apiBuild: text('api_build'),
     externalRunId: text('external_run_id'),
+    /** 既存APIが返した、シナリオ内の手順ごとの結果 */
+    externalSteps: json('external_steps'),
     outcome: submissionOutcome('outcome').notNull().default('pending'),
     /** 照合の根拠: 業務キー、照会結果、確認者 */
     reconciliation: json('reconciliation'),
     reconciledBy: uuid('reconciled_by').references(() => appUser.id),
     submittedAt: at('submitted_at').notNull().defaultNow(),
+    /** これを過ぎても応答が記録されなければ、送信したWorkerが止まったとみなす */
+    deadlineAt: at('deadline_at').notNull(),
     settledAt: at('settled_at'),
   },
   (t) => [unique().on(t.stepExecutionId, t.submissionNo)],
@@ -251,7 +261,7 @@ export const assertionResult = pgTable(
 )
 
 export const artifactKind = pgEnum('artifact_kind', ['screenshot', 'trace', 'log', 'query_result', 'attachment'])
-export const artifactStatus = pgEnum('artifact_status', ['available', 'unavailable', 'withheld', 'expired'])
+export const artifactStatus = pgEnum('artifact_status', ['pending', 'available', 'unavailable', 'withheld', 'expired'])
 
 /** 取得できなかった証跡も行を残し、理由を示す */
 export const artifact = pgTable(
@@ -272,9 +282,13 @@ export const artifact = pgTable(
     restricted: boolean('restricted').notNull().default(false),
     expiresAt: at('expires_at'),
     createdAt: createdAt(),
+    /** 取り込みに失敗した回数と、次に試す時刻(取得中だけ) */
+    fetchAttempts: smallint('fetch_attempts').notNull().default(0),
+    fetchAfter: at('fetch_after'),
   },
   (t) => [
     index().on(t.stepExecutionId),
+    index('artifact_fetch_queue').on(t.fetchAfter).where(sql`${t.fetchAfter} is not null`),
     index().on(t.expiresAt),
     foreignKey({ columns: [t.projectId, t.stepExecutionId], foreignColumns: [stepExecution.projectId, stepExecution.id] }),
     check('artifact_available_has_file', sql`${t.status} <> 'available' or (${t.storageKey} is not null and ${t.sha256} is not null)`),

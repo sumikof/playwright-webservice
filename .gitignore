@@ -9,3 +9,5 @@ test-results/
 playwright-report/
 .data/
 *.log
+# ビルド時に playwright-core から複写する
+apps/web/public/trace/

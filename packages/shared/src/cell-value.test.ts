@@ -12,6 +12,14 @@ describe('parseCell', () => {
     expect(parseCell('NULL', text)).toEqual({ k: 'null' })
   })
 
+  it('文字しか入らない列では、特別な表記を解釈しない', () => {
+    const plain: ColumnRule = { type: 'text', plain: true }
+    for (const v of ['NULL', '""', "'001", '${a.b}']) {
+      expect(parseCell(v, plain)).toEqual({ k: 'text', v })
+      expect(formatCell({ k: 'text', v }, plain)).toBe(v)
+    }
+  })
+
   it('文字列列では先頭ゼロ・空白・数値風の文字をそのまま保持する', () => {
     for (const s of ['00123', ' 12 ', '1e5', '1,000', '2026/1/5']) {
       expect(parseCell(s, text)).toEqual({ k: 'text', v: s })

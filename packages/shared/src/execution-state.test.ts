@@ -28,6 +28,11 @@ describe('transition', () => {
     expect(transition(at('RUNNING', 'read'), { type: 'externalUnknown' }).status).toBe('READY')
   })
 
+  it('送る前に失敗した更新操作は、更新された可能性を残さない', () => {
+    expect(transition(at('READY'), { type: 'failedLocally' })).toEqual(at('ERROR'))
+    expect(() => transition(at('SUBMITTING'), { type: 'failedLocally' })).toThrow(InvalidTransitionError)
+  })
+
   it('副作用が未分類の操作は、更新操作と同じく再送しない', () => {
     expect(transition(at('SUBMITTING', 'unclassified'), { type: 'responseLost' }).status).toBe('RECONCILE')
     expect(transition(at('RUNNING', 'unclassified'), { type: 'externalFailed' }).outcomeUncertain).toBe(true)

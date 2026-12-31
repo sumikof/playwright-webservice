@@ -27,6 +27,8 @@ export type StepEvent =
   | { type: 'startWaiting' }
   /** 自システム内で完結する工程(変数設定・検証)の完了 */
   | { type: 'finishedLocally' }
+  /** 送る前に続けられないと分かった。前工程の出力がない、送信の許可がないなど */
+  | { type: 'failedLocally' }
   | { type: 'accepted' }
   /** 外部が「受け付けていない」と明確に答えた(キュー満杯の503など) */
   | { type: 'notAccepted' }
@@ -83,6 +85,7 @@ export function transition(state: StepState, event: StepEvent): StepState {
       if (event.type === 'submit') return to('SUBMITTING')
       if (event.type === 'startWaiting') return to('WAITING')
       if (event.type === 'finishedLocally') return to('COMPLETED')
+      if (event.type === 'failedLocally') return to('ERROR')
       if (event.type === 'cancel') return to('CANCELLED')
       break
     case 'SUBMITTING':

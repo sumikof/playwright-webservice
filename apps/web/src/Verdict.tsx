@@ -1,4 +1,4 @@
-import type { Verdict } from '@pws/shared'
+import type { AttemptStatus, Verdict } from '@pws/shared'
 import type { ReactNode } from 'react'
 
 const MARK: Record<Verdict, string> = { PASS: '✓', FAIL: '✕', ERROR: '!', SKIP: '–', PENDING: '○', REVIEW: '?' }
@@ -6,7 +6,14 @@ const MARK: Record<Verdict, string> = { PASS: '✓', FAIL: '✕', ERROR: '!', SK
 export const VERDICT_TEXT = (v: Verdict): string => (v === 'PENDING' ? '未実行' : v)
 
 /** 判定は色だけでなく記号と文字でも区別する */
-export function VerdictBadge({ verdict, running = false, stale = false }: { verdict: Verdict; running?: boolean; stale?: boolean }): ReactNode {
-  if (running) return <span className="v v-running"><i>▸</i>実行中</span>
-  return <span className={`v v-${verdict}${stale ? ' v-stale' : ''}`} title={stale ? '編集前の内容に対する結果です' : undefined}><i aria-hidden>{MARK[verdict]}</i>{VERDICT_TEXT(verdict)}{stale && <small>編集前</small>}</span>
+/** 終わっていない試行と、取り消した試行の表示。それ以外は判定を出す */
+const PROGRESS: Partial<Record<AttemptStatus, [mark: string, text: string, tone: string]>> = {
+  READY: ['…', '順番待ち', 'running'], RUNNING: ['▸', '実行中', 'running'], RECONCILE: ['?', '結果確認', 'REVIEW'], CANCELLING: ['▪', '取消中', 'running'], CANCELLED: ['▪', '取消', 'SKIP'],
+}
+
+export function VerdictBadge({ verdict, status = null, stale = false, environment }: { verdict: Verdict; status?: AttemptStatus | null; stale?: boolean; environment?: string | null }): ReactNode {
+  const title = [environment && `環境: ${environment}`, stale && '編集前の内容に対する結果です'].filter(Boolean).join('。') || undefined
+  const progress = status && PROGRESS[status]
+  if (progress && !(status === 'CANCELLED' && verdict !== 'PENDING')) return <span className={`v v-${progress[2]}`} title={title}><i aria-hidden>{progress[0]}</i>{progress[1]}</span>
+  return <span className={`v v-${verdict}${stale ? ' v-stale' : ''}`} title={title}><i aria-hidden>{MARK[verdict]}</i>{VERDICT_TEXT(verdict)}{stale && <small>編集前</small>}</span>
 }

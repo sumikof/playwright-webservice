@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm'
-import { boolean, check, date, foreignKey, index, integer, pgEnum, pgTable, primaryKey, text, unique, uuid } from 'drizzle-orm/pg-core'
+import { boolean, check, date, foreignKey, index, integer, json as orderedJson, pgEnum, pgTable, primaryKey, text, unique, uuid } from 'drizzle-orm/pg-core'
 import { at, emptyTexts, id, json, version } from './common.js'
 import { appUser, project } from './identity.js'
 
@@ -85,6 +85,8 @@ export const systemEndpoint = pgTable(
     apiBaseUrl: text('api_base_url').notNull(),
     authSecretId: uuid('auth_secret_id'),
     maxConcurrency: integer('max_concurrency').notNull().default(1),
+    /** 機密の値をこの接続先へ送ってよいか。既存APIは受け取った値を平文で保存するため、管理者が明示した場合だけ許す(Q-04) */
+    allowSensitive: boolean('allow_sensitive').notNull().default(false),
     enabled: boolean('enabled').notNull().default(true),
     /** 既存API側が対応済みの拡張(clientRequestId など)。未対応なら安全側の動作に切り替える */
     capabilities: text('capabilities').array().notNull().default(emptyTexts),
@@ -178,8 +180,9 @@ export const operationContract = pgTable(
     id: id(),
     operationId: uuid('operation_id').notNull().references(() => operation.id),
     contentHash: text('content_hash').notNull(),
-    inputSchema: json('input_schema').notNull(),
-    outputSchema: json('output_schema').notNull(),
+    // jsonb は項目の並びを変えるため使わない。画面ではシナリオに書かれた順に示す
+    inputSchema: orderedJson('input_schema').notNull(),
+    outputSchema: orderedJson('output_schema').notNull(),
     firstSeenAt: at('first_seen_at').notNull().defaultNow(),
   },
   (t) => [

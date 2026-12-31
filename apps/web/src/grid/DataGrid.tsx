@@ -42,6 +42,8 @@ export interface DataGridProps<R extends GridRow> {
   columns: readonly GridColumn<R>[]
   rows: readonly R[]
   rowHeight: number
+  /** 0件のときに示す文 */
+  empty: string
   checked: ReadonlySet<string>
   onCheck: (ids: string[], checked: boolean) => void
   onEdit: (edits: CellEdit[]) => void
@@ -134,7 +136,7 @@ function RowViewImpl<R extends GridRow>(p: RowViewProps<R>): ReactNode {
 const RowView = memo(RowViewImpl) as typeof RowViewImpl
 
 export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode {
-  const { label, columns, rows, rowHeight, checked, onCheck, onEdit, onPaste, onSelectionChange, onResizeColumn, onCommand, ref } = props
+  const { label, columns, rows, rowHeight, checked, onCheck, onEdit, onPaste, onSelectionChange, onResizeColumn, onCommand, empty, ref } = props
   const headerHeight = rowHeight + 2
   const scroller = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -521,7 +523,7 @@ export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode 
           />
         </div>
       </div>
-      {rows.length === 0 && <div className="g-empty">条件に一致するケースがありません</div>}
+      {rows.length === 0 && <div className="g-empty">{empty}</div>}
     </div>
   )
 }

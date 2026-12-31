@@ -15,6 +15,41 @@
       "when": 1798671265578,
       "tag": "0001_append_only",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798721778537,
+      "tag": "0002_endpoint_allow_sensitive",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798723758134,
+      "tag": "0003_ordered_contract",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798724438886,
+      "tag": "0004_attempt_batch",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798725526118,
+      "tag": "0005_artifact_fetch",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798726771826,
+      "tag": "0006_submission_auth",
+      "breakpoints": true
     }
   ]
 }

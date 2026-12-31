@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createLogger } from '../logger.js'
 import { createApp } from './app.js'
 
-const make = (checkReady = async (): Promise<void> => {}) => createApp({ logger: createLogger('silent', 'test'), checkReady })
+const make = (checkReady = async (): Promise<void> => {}) => createApp({ logger: createLogger('silent', 'test'), db: undefined as never, events: { subscribe: () => () => {}, close: async () => {} }, settings: { allowedHosts: [], enqueue: async () => {} }, checkReady })
 
 describe('HTTP基盤', () => {
   it('liveness はDBに依存しない', async () => {
@@ -18,7 +18,7 @@ describe('HTTP基盤', () => {
     expect(body).not.toContain('password')
   })
   it('未定義のパスも共通のエラー形式とリクエストIDで返す', async () => {
-    const res = await make().request('/api/v1/none', { headers: { 'x-request-id': 'req-1' } })
+    const res = await make().request('/api/none', { headers: { 'x-request-id': 'req-1' } })
     expect(res.status).toBe(404)
     expect(await res.json()).toEqual({ error: { code: 'NOT_FOUND', message: expect.any(String), requestId: 'req-1' } })
     expect(res.headers.get('content-security-policy')).toContain("default-src 'self'")

@@ -2,15 +2,13 @@ import { once } from 'node:events'
 import { type AddressInfo, createServer } from 'node:net'
 import { randomUUID } from 'node:crypto'
 import { eq, sql } from 'drizzle-orm'
-import { migrate } from 'drizzle-orm/node-postgres/migrator'
-import pg from 'pg'
+import type pg from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { createDb, createReadyCheck, type Db, migrationsFolder } from '../src/db/client.js'
+import { createDb, createReadyCheck, type Db } from '../src/db/client.js'
 import * as s from '../src/db/schema/index.js'
+import { createTestDb, type TestDb } from './harness.js'
 
-const adminUrl = process.env.DATABASE_URL ?? 'postgres://pws:pws@localhost:5432/pws_dev'
-const name = `pws_test_${randomUUID().slice(0, 8)}`
-const url = Object.assign(new URL(adminUrl), { pathname: `/${name}` }).href
+let test: TestDb
 let db: Db
 let pool: pg.Pool
 
@@ -44,9 +42,9 @@ async function seedProject() {
     await db.insert(s.runBatch).values({ projectId, environmentId: env.id, requestedBy: user.id, idempotencyKey: 'k1' }).returning(),
   )
   const execution = one(
-    await db.insert(s.execution).values({ projectId, batchId: batch.id, caseId: testCase.id, environmentId: env.id }).returning(),
+    await db.insert(s.execution).values({ projectId, caseId: testCase.id, environmentId: env.id }).returning(),
   )
-  const attemptValues = { projectId, executionId: execution.id, requestedBy: user.id, specRevisionId: revision.id, caseRevisionId: revision.id }
+  const attemptValues = { projectId, batchId: batch.id, executionId: execution.id, requestedBy: user.id, specRevisionId: revision.id, caseRevisionId: revision.id }
   const attempt = one(await db.insert(s.executionAttempt).values({ ...attemptValues, attemptNo: 1 }).returning())
   const step = one(
     await db.insert(s.stepExecution).values({ projectId, attemptId: attempt.id, stepPath: 'order', kind: 'operation', sideEffect: 'write' }).returning(),
@@ -55,20 +53,10 @@ async function seedProject() {
 }
 
 beforeAll(async () => {
-  const admin = new pg.Client({ connectionString: adminUrl })
-  await admin.connect()
-  await admin.query(`create database ${name}`)
-  await admin.end()
-  ;({ db, pool } = createDb(url))
-  await migrate(db, { migrationsFolder })
+  test = await createTestDb()
+  ;({ db, pool } = test)
 })
-afterAll(async () => {
-  await pool.end()
-  const admin = new pg.Client({ connectionString: adminUrl })
-  await admin.connect()
-  await admin.query(`drop database ${name}`)
-  await admin.end()
-})
+afterAll(() => test.drop())
 
 describe('プロジェクト分離', () => {
   it('他プロジェクトの資産を参照する行をDBが拒否する', async () => {

@@ -3,13 +3,28 @@
 | Phase | 状態 | ブランチ |
 |---|---|---|
 | 0 基本設計・UX | 完了（利用者承認 2026-12-31） | `test` に統合 |
-| 1 結合テスト | **開発中** | `develop/phase-1` |
+| 1 結合テスト | 完了（統合の承認 2026-12-31） | `test` に統合 |
 | 2 業務シナリオ | 未着手 | – |
 | 3 設計・品質 | 未着手 | – |
 | 4 企業利用・外部連携 | 未着手 | – |
 | 5 総合検証 | 未着手 | – |
 
-利用者が使える機能はまだない。Phase 0 の成果は、設計、開発基盤、方式の実証、模擬データの画面試作である。
+## Phase 1 の単位
+
+[実装計画](roadmap.md) の順に進める。
+
+| 単位 | 状態 | 証拠・残り |
+|---|---|---|
+| 1-0 前提の確認 | 一部 | Windows・IME・Excel の実機確認と担当者の操作観察は**未実施**（環境が必要） |
+| 1-1 ログインと権限 | 実装・試験済み | `auth.db.test.ts` `admin.db.test.ts` `account.spec.ts` |
+| 1-2 環境と操作の目録 | 実装・試験済み | `environment.db.test.ts` `client.test.ts` `environment.spec.ts`。実 playwright-api（937f3fb）との一覧・契約・送信・照会・証跡・DB照会を手動で確認 |
+| 1-3 仕様とケース表 | 実装・試験済み | `asset.db.test.ts` `assets.spec.ts` `cases.spec.ts` `layout.spec.ts`。2人の同時編集、応答を失った保存の再送、10,000件をサーバー接続で確認 |
+| 1-4 手順と検証 | 実装・試験済み | `evaluate.test.ts`（演算17×期待9×実測10の全組合せを含む）`input.test.ts` `steps.db.test.ts` `steps.spec.ts`。V-03（正規表現エンジン）を確認 |
+| 1-5 実行 | 実装・試験済み | `run.db.test.ts` `worker.db.test.ts` `run.spec.ts` `verify-real-engine.ts`（実物の playwright-api 937f3fb と製品のWorker。強制終了・再起動で二重送信なし）。10,000件の開始 1.9秒。未実装: 実行単位の同時実行数、要求IDによる自動照合（既存APIの改修待ち） |
+| 1-6 結果と証跡 | 実装・試験済み | `run.db.test.ts`「証跡」、`run.spec.ts`。実物の playwright-api の画像・Trace でも確認。V-04（閉域での Trace 表示）を確認。残り: 保持期間（E-06 の決定待ち、Phase 4）、複数 Pod での PVC 共有（E-01） |
+| 1-7 CSV | 実装・試験済み | `csv.test.ts`、`asset.db.test.ts`「CSV」、`cases.spec.ts`。実物の Excel での往復は未確認（V-01） |
+| 1-8 仕上げ | 実装・試験済み | 独立レビュー2件の指摘を修正（`security.db.test.ts`、`run.db.test.ts`「レビューで見つかった誤り」）、性能目標を達成（`perf.ts`）、実物との契約試験をCIに追加。[完了報告](phase-1/report.md) |
+
 
 ## 記録
 
@@ -17,3 +32,5 @@
 |---|---|
 | 2026-12-30 | 基準文書から `test`、`develop/phase-0` を作成。既存APIの調査、技術実証、スキーマ、状態機械、画面試作、CI、設計文書を作成。[完了報告](phase-0/report.md) |
 | 2026-12-31 | Phase 0 の承認と、★8件の決定。`test` へ統合。`playwright-api` に改修 Issue 2件を起票。Phase 1 を開始 |
+| 2026-12-31 | Phase 1 の実装、独立レビューと修正、性能計測を終え、[完了報告](phase-1/report.md)を作成。`test` への統合は確認後 |
+| 2026-12-31 | 利用者の承認を受け、Phase 1 を `test` へ統合。Windows・IME・Excel の実機確認（V-01）と Codex のレビューは未実施のまま残る。Phase 2 は未着手 |
