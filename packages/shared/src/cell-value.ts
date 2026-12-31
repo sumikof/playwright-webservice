@@ -24,6 +24,8 @@ export interface ColumnRule {
   type: ColumnType
   required?: boolean
   options?: readonly string[]
+  /** ケースIDや名称など、文字しか入らない列。NULLや参照の表記を解釈しない */
+  plain?: boolean
 }
 
 /** 空セルを貼り付けたときの扱い。Excelでは未設定と空文字を区別できないため、利用者が選ぶ */
@@ -59,6 +61,7 @@ function parseDate(raw: string): string | undefined {
  */
 export function parseCell(input: string, rule: ColumnRule): CellValue {
   if (input === '') return UNSET
+  if (rule.plain) return { k: 'text', v: input }
   if (input === '""') return { k: 'text', v: '' }
   if (input === 'NULL') return NULL
   const ref = REF.exec(input)
@@ -101,6 +104,7 @@ export function formatCell(value: CellValue, rule: ColumnRule = { type: 'text' }
     case 'null':
       return 'NULL'
     case 'text':
+      if (rule.plain) return value.v
       if (value.v === '') return '""'
       return parsesAs(value.v, rule) ? value.v : `'${value.v}`
     case 'boolean':

@@ -1,7 +1,7 @@
 import { type AttemptStatus, type ControlIntent, deriveAttemptStatus, type StepEvent, type StepStatus, transition } from '@pws/shared'
 import { type ReactNode, useState } from 'react'
 import { VerdictBadge } from '../Verdict'
-import { Workspace } from '../workspace/Workspace'
+import { Panes, Workspace } from '../workspace/Workspace'
 import { DAYS, PATTERNS, type Pattern, type ScenarioStep } from './mock'
 
 const STEP_TEXT: Record<StepStatus, string> = {
@@ -62,6 +62,7 @@ export function ScenarioWorkspace(): ReactNode {
           ))}
         </div>
       }
+    ><Panes
       center={
         <>
           <div className="bar">
@@ -130,7 +131,7 @@ export function ScenarioWorkspace(): ReactNode {
             <tbody>{Object.entries(pattern.variables).map(([k, v]) => <tr key={k}><td>{k}</td><td>{v}</td><td>{pattern.steps.find((s) => s.id === k.split('.')[0])?.name}</td></tr>)}</tbody></table></div>
         </div>
       }
-    />
+    /></Workspace>
   )
 }
 

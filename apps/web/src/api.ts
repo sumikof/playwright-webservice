@@ -31,6 +31,8 @@ interface Options {
   version?: number
   headers?: Record<string, string>
   signal?: AbortSignal
+  /** 画面を閉じても送信を続ける */
+  keepalive?: boolean
 }
 
 export async function api<T = void>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, o: Options = {}): Promise<T> {
@@ -46,6 +48,7 @@ export async function api<T = void>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | '
       },
       ...(o.body !== undefined && { body: JSON.stringify(o.body) }),
       ...(o.signal && { signal: o.signal }),
+      ...(o.keepalive && { keepalive: true }),
     })
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') throw err

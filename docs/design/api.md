@@ -1,7 +1,7 @@
 # REST API 設計
 
 - 対象: A05、F12 / 作成: Phase 0
-- **実装済み: 認証、利用者、プロジェクト、所属、個人設定**、環境、接続先、環境別の値、秘密値、操作の目録と同期（Phase 1 の単位 1-1・1-2）。一覧の他のAPIは設計で、各単位で実装する。
+- **実装済み: 認証、利用者、プロジェクト、所属、個人設定**、環境、接続先、環境別の値、秘密値、操作の目録と同期、フォルダ、テスト仕様、列の定義、ケース、共通データ、変更履歴（Phase 1 の単位 1-1〜1-3）。一覧の他のAPIは設計で、各単位で実装する。
 - 契約の正本は、実装後は Zod 定義から生成する OpenAPI（`/api/openapi.json`）とする。
 
 ## 1. 共通規約
@@ -18,7 +18,7 @@
 | 競合 | 単体は `ETag` と `If-Match`、一括は行ごとの `version`。不一致は 409 と現在の値 |
 | 冪等性 | 実行開始・一括更新・取込は `Idempotency-Key` 必須。同じキーで内容が違えば 422 |
 | 試し実行 | 一括更新・取込・生成は `?dryRun=true`。検証結果と差分だけを返す |
-| 本文の上限 | 通常 1 MB、一括 10 MB、取込ファイル 20 MB |
+| 本文の上限 | 通常 1 MB、一括 20 MB・20,000行、取込ファイル 20 MB |
 
 ### エラー
 
@@ -45,19 +45,24 @@
 
 10,000件を扱う中心部なので、方式を先に定める。
 
-1. `POST …/specs/{id}/cases/query` に検索・絞込・並べ替えを送ると、該当する**全件のIDと最新結果**を順序どおり返す（10,000件で DB 88 ms）。
-2. 画面は表示範囲の行だけを `POST …/cases/batchGet`（200件まで）で取得し、保持する。
-3. 編集は `POST …/cases/batchUpdate` で差分だけ送る。
+1. `POST …/specs/{id}/cases/query` は、該当する**全件のIDと最新結果**を順序どおり返す（10,000件で 42 ms）。
+2. 画面は `POST …/cases/batchGet`（1,000件まで）を先頭から順に呼び、届いた行から表示する。全件がそろうまで行の追加と保存は止める。
+3. 検索・絞り込み・貼り付け・元に戻すは、画面が持つ全件に対して行う。編集のたびにサーバーを待たない。
+4. 保存は `POST …/cases/batchUpdate` で差分だけを送る。
 
 ```json
-{ "creates": [{ "tempId": "n1", "afterId": "…", "values": {} }],
-  "updates": [{ "id": "…", "version": 3, "set": { "qty": { "k": "number", "v": "10" } } }],
+{ "creates": [{ "id": "画面が採番したUUID", "afterId": "直前の行のIDかnull", "code": "A-1", "name": "", "note": "", "tags": [], "values": {} }],
+  "updates": [{ "id": "…", "version": 3, "name": "変更した項目だけ", "values": { "qty": { "k": "number", "v": "10" }, "msg": { "k": "unset" } } }],
   "deletes": [{ "id": "…", "version": 1 }] }
 ```
 
+- 応答は `{ versions: { ID: 新しい版 } }`。
+- 行のIDは画面が決める。保存の前後でIDが変わらず、元に戻す操作や再送が単純になる。削除済みのIDを `creates` に入れると、その行を戻す。
+- 応答を失った保存は、同じ `Idempotency-Key` で送り直す。
+
 競合時は 409 で該当行の現在の値を返す。画面は「自分の値・相手の値」をセル単位で示し、利用者が選ぶ。別のセルを編集していた場合も、自動では統合しない（行単位の版を使うため）。頻度が高ければ Phase 3 でセル単位の統合を検討する。
 
-この方式の画面側の実証は未実施（プロトタイプは全件をメモリに持つ）。Phase 1 で計測する。
+計測（10,000件 × 40列、開発機）: 最初の行の表示 0.3秒、全件 0.5秒、10,000件の追加 2.8秒、10,000件の更新 1.8秒、100件の更新 39 ms。
 
 ## 3. 一覧
 
@@ -87,8 +92,9 @@
 | POST | `…/specs/{id}/cases/batchUpdate` | D | 2章 |
 | GET POST | `…/specs/{id}/cases/export` `/import` | V / D | CSV |
 | GET POST PATCH | `…/shared-data` `…/shared-data/{id}` | V / D | 共通データの集合 |
-| POST | `…/shared-data/{id}/rows/query` `/batchUpdate` | V / D | 共通データの行。ケースと同じ形式（環境別の上書きを含む） |
-| GET | `…/{asset}/{id}/history` `…/{asset}/{id}/revisions/{rev}` | V | 変更履歴、旧版の参照 |
+| GET POST | `…/shared-data/{id}/rows` `…/rows/batchUpdate` | V / D | 共通データの行。ケースと同じ形式（環境別の上書きを含む） |
+| GET | `…/references` | V | 参照できる値の一覧（共通データ、環境別の値） |
+| GET | `…/specs/{id}/history` `…/cases/{id}/history` `…/shared-data/{id}/history` | V | 変更履歴（項目ごとの前後） |
 | POST | `…/batches` | E | 実行開始（ケースIDの配列、または検索条件＋件数） |
 | GET | `…/batches/{id}` `…/executions` | V | 進捗、結果一覧 |
 | GET | `…/attempts/{id}` | V | 工程・検証結果・変数・証跡の一覧 |
@@ -108,7 +114,7 @@
 | 2 | `…/attempts/{id}/pause` `/resume` | 中断・再開 |
 | 2 | `…/wait-conditions/{id}/confirm` | 手動確認 |
 | 2 | `…/environments/{id}/signals/{key}` | 外部通知の受信（トークン） |
-| 2 | `…/{asset}/{id}/revisions/{rev}/restore` | 旧版を現在の内容として復元（履歴は残る） |
+| 2 | `…/{asset}/{id}/revisions/{rev}` `/restore` | 旧版の参照、旧版を現在の内容として復元（履歴は残る） |
 | 2 | `…/{asset}/{id}/usages` | 利用箇所。共通データ・共通手順の変更前に影響を示す |
 | 2 | `…/tokens` | APIトークンの発行・一覧・失効（外部通知の受信に必要） |
 | 2 | `…/plans` `…/plans/{id}/items` | 計画の対象と版の固定（[Q-08](../open-issues.md)） |

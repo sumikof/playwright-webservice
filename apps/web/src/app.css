@@ -94,7 +94,7 @@ legend + * { clear: both; }
 .field { display: grid; grid-template-columns: 96px 1fr; align-items: center; column-gap: 6px; margin-bottom: 2px; }
 .field > span { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .field em { color: var(--fail); font-style: normal; }
-.field textarea { font: inherit; line-height: 20px; resize: vertical; color: inherit; background: transparent; border: 1px solid; border-radius: 3px; }
+.field textarea { font: inherit; line-height: 20px; resize: none; color: inherit; background: transparent; border: 1px solid; border-radius: 3px; }
 .field input, .field select, .field textarea { width: 100%; height: 22px; padding: 0 5px; border-color: var(--line); }
 .field :is(input, textarea)[aria-invalid='true'] { border-color: var(--fail); background: var(--fail-bg); }
 .field small { grid-column: 2; }
@@ -168,3 +168,19 @@ pre { margin: 0; padding: 8px 10px; }
 .sync p, .sync ul { margin: 4px 0; }
 .wide { width: 420px; max-width: 100%; }
 .good { color: var(--good); }
+.tree-tools { display: flex; flex-wrap: wrap; gap: 4px; padding: 5px 6px; border-bottom: 1px solid var(--line); align-items: center; }
+.tree-tools input { flex: 1 1 100%; } .tree-tools b { flex: 1; } .tree-tools button { padding: 0 6px; white-space: nowrap; }
+.tree-row { display: flex; position: relative; } .tree-item.folder { font-weight: 600; }
+.tree-row .more { position: absolute; right: 2px; top: 2px; height: 20px; padding: 0 5px; opacity: 0; } .tree-row:hover .more, .more:focus-visible { opacity: 1; }
+.tree-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dialog { min-width: 420px; max-width: min(960px, 92vw); max-height: 86vh; color: var(--text); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 4px; padding: 14px 18px; }
+.dialog::backdrop { background: rgb(0 0 0 / .35); } .dialog h2 { font-size: 14px; margin: 0 0 10px; }
+.dialog .scroll { max-height: 55vh; overflow: auto; } .dialog label { display: inline-flex; gap: 5px; align-items: center; }
+.line.end { justify-content: flex-end; } .line .left { margin-right: auto; }
+.plain { border: 0; padding: 0; } .defs input:not([type]) { width: 150px; } .defs td { vertical-align: middle; }
+.field .input { display: flex; gap: 2px; min-width: 0; } .field .input > input, .field .input > textarea { flex: 1; min-width: 0; }
+.refpicker { position: relative; } .refpicker > button { height: 22px; padding: 0 4px; font-size: 11px; color: var(--muted); }
+.refs { top: 24px; right: 0; padding: 4px; } .refs li button { flex: 1; height: auto; text-align: left; border: 0; background: none; white-space: normal; }
+.history ul { margin: 0; padding: 0; list-style: none; } .history td { white-space: normal; }
+.ws-center > .page { padding-bottom: 48px; }
+.field textarea:focus { resize: vertical; }

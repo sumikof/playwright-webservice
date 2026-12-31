@@ -68,6 +68,8 @@ export class Client {
   }
   get = (path: string): Promise<TestResponse> => this.raw('GET', path)
   post = (path: string, body: unknown = {}, headers = {}): Promise<TestResponse> => this.raw('POST', path, body, headers)
+  /** 再送を見分けるキーを付けて送る */
+  batch = (path: string, body: unknown, key: string = randomUUID()): Promise<TestResponse> => this.raw('POST', path, body, { 'idempotency-key': key })
   put = (path: string, body: unknown, version?: number): Promise<TestResponse> => this.raw('PUT', path, body, version === undefined ? {} : { 'if-match': `"${version}"` })
   patch = (path: string, version: number, body: unknown): Promise<TestResponse> => this.raw('PATCH', path, body, { 'if-match': `"${version}"` })
   delete = (path: string): Promise<TestResponse> => this.raw('DELETE', path)

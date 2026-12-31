@@ -116,7 +116,7 @@ export function planPaste(o: PasteOptions): PastePlan {
       let value = parseCell(raw, column.rule)
       if (raw === '') {
         if (o.blank === 'keep') continue
-        value = o.blank === 'empty' ? { k: 'text', v: '' } : UNSET
+        value = o.blank === 'empty' && !column.rule.plain ? { k: 'text', v: '' } : UNSET
       }
       plan.cells.push({ row, col: column.key, value })
       if (validateCell(value, column.rule)) plan.invalid.push({ row, col: column.key })

@@ -46,5 +46,7 @@ export const ifMatch = z.object({
   'if-match': z.string().regex(/^"\d+"$/, 'If-Match に、取得した版("1" の形)を指定してください').openapi({ example: '"1"' }),
 })
 export const versionOf = (h: { 'if-match': string }): number => Number(h['if-match'].slice(1, -1))
+/** 再送を見分けるためのキー。要求ごとに新しい値を使う */
+export const idempotencyKey = z.object({ 'idempotency-key': z.string().min(8).max(200) })
 export const name = z.string().trim().min(1, '入力してください').max(200)
 export const timestamp = z.date().openapi({ type: 'string', format: 'date-time' })

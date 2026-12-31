@@ -9,6 +9,7 @@ import { createLogger } from '../src/logger.js'
 import { SecretBox } from '../src/service/secret-box.js'
 import { hashPassword } from '../src/service/password.js'
 import { startFakeEngine } from '../test/fake-engine.js'
+import { seedOrders } from './demo-data.js'
 
 /** 画面試験用のサーバー。起動のたびに専用DB(pws_e2e)を作り直し、画面とAPIを同じオリジンで提供する */
 const adminUrl = process.env.DATABASE_URL ?? 'postgres://pws:pws@localhost:5432/pws_dev'
@@ -29,8 +30,11 @@ const user = async (loginName: string, displayName: string, isSystemAdmin = fals
 }
 await user('admin', '管理 太郎', true)
 const tester = await user('tester', '試験 花子')
+const others = [await user('layout', '配置 次郎'), await user('partner', '同僚 三郎')]
 const [project] = await db.insert(s.project).values({ code: 'SALES', name: '販売管理刷新' }).returning()
-await db.insert(s.projectMember).values({ projectId: project!.id, userId: tester, role: 'admin' })
+await db.insert(s.projectMember).values([tester, ...others].map((userId) => ({ projectId: project!.id, userId, role: 'admin' as const })))
+
+await seedOrders(db, project!.id, tester, 10_000)
 
 const app = createApp({
   logger: createLogger('warn', 'e2e'), db, settings: { secrets: SecretBox.parse(`e2e:${Buffer.alloc(32, 1).toString('base64')}`), allowedHosts: ['localhost', '127.0.0.1'] }, checkReady: createReadyCheck(pool),

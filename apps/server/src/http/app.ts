@@ -1,5 +1,6 @@
 import { serveStatic } from '@hono/node-server/serve-static'
 import { createRoute, z } from '@hono/zod-openapi'
+import type { MiddlewareHandler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { HTTPException } from 'hono/http-exception'
 import { requestId } from 'hono/request-id'
@@ -10,6 +11,7 @@ import type { Settings } from '../service/context.js'
 import { AppError } from '../service/errors.js'
 import { type App, errorSchema, newRouter } from './kit.js'
 import { adminRoutes } from './routes/admin.js'
+import { assetRoutes } from './routes/assets.js'
 import { environmentRoutes } from './routes/environments.js'
 import { authenticate, authRoutes, loginRoute } from './routes/auth.js'
 
@@ -71,12 +73,15 @@ export function createApp({ logger, db, settings, checkReady, webRoot }: AppDeps
   )
   app.doc('/api/openapi.json', { openapi: '3.0.3', info: { title: 'playwright-webservice API', version: '1' } })
 
-  app.use('/api/v1/*', bodyLimit({ maxSize: MB, onError: () => { throw new AppError('VALIDATION_FAILED', '送信する内容が大きすぎます') } }))
+  const limit = (maxSize: number): MiddlewareHandler => bodyLimit({ maxSize, onError: () => { throw new AppError('VALIDATION_FAILED', `送信する内容が大きすぎます（上限 ${maxSize / MB} MB）`) } })
+  const [normal, bulk] = [limit(MB), limit(20 * MB)]
+  app.use('/api/v1/*', (c, next) => (/\/(batchUpdate|import)$/.test(c.req.path) ? bulk : normal)(c, next))
   loginRoute(app)
   app.use('/api/v1/*', authenticate)
   authRoutes(app)
   adminRoutes(app)
   environmentRoutes(app)
+  assetRoutes(app)
 
   app.all('/api/*', (c) => c.notFound())
   if (webRoot) app.use(serveStatic({ root: webRoot }))
