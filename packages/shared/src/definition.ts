@@ -63,6 +63,22 @@ export interface AssertionDef { name: string; rule: Rule; enabled: boolean }
 /** 先に終わる工程。分岐の枝から続くときは、枝の名前を添える */
 export interface Edge { key: string; branch?: string | undefined }
 
+/** 待つ条件。day は D0 からの営業日数 */
+export type WaitCheck =
+  /** 実日付での時刻。HH:MM */
+  | { kind: 'datetime'; day: number; time: string }
+  /** 環境の業務日付が、その営業日以降になる */
+  | { kind: 'business_date'; day: number }
+  /** その業務日付のバッチが正常に終わる */
+  | { kind: 'batch'; key: string; day: number }
+  /** 名前付きクエリの結果が、条件を満たす。結果は、その工程の出力として参照する */
+  | { kind: 'query'; operationId: string; inputs: Record<string, Binding>; until: Rule }
+  | { kind: 'signal'; key: Binding }
+  | { kind: 'manual'; label: string }
+export type WaitRule = WaitCheck | { all: WaitRule[] } | { any: WaitRule[] }
+/** 過ぎても待ち続け、画面で知らせる */
+export interface Deadline { day: number; time: string }
+
 interface StepBase {
   /** steps.<key> で参照する名前 */
   key: string
@@ -79,6 +95,8 @@ export type StepDef =
   | (StepBase & { kind: 'set_variable'; set: { name: string; value: Binding }[] })
   /** 上から順に調べ、最初に成り立った枝へ進む。どれも成り立たなければ otherwise */
   | (StepBase & { kind: 'branch'; cases: { branch: string; when: Rule }[]; otherwise: string })
+  | (StepBase & { kind: 'wait'; condition: WaitRule; deadline?: Deadline | undefined })
+  | (StepBase & { kind: 'manual'; instruction: string; requireComment: boolean; deadline?: Deadline | undefined })
   /** 共通手順の呼び出し。共通手順の変数を steps.<key>.<変数> で参照できる */
   | (StepBase & { kind: 'procedure'; procedureId: string; /** 共通手順の入力の列 → 値 */ inputs: Record<string, Binding> })
 

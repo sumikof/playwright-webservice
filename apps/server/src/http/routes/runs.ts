@@ -17,6 +17,7 @@ const start = z.object({
   specId: uuid, environmentId: uuid, caseIds: z.array(uuid).min(1).max(20_000).optional(),
   filter: z.object({ q: z.string().max(200).optional(), verdicts: z.array(verdict).optional(), expectedCount: z.number().int().min(1) }).optional()
     .openapi({ description: '条件で選ぶ場合。expectedCount が実際の件数と違えば 409' }),
+  businessDate: z.iso.date().optional().openapi({ description: '開始日（D0）の業務日付。省略時は環境の現在の業務日付' }),
   fresh: z.boolean().default(false).openapi({ description: 'true は新しい実行。false は再実行とし、初回の結果を残す' }),
 }).refine((v) => (v.caseIds === undefined) !== (v.filter === undefined), { message: 'caseIds か filter のどちらか一方を指定してください', path: ['caseIds'] }).openapi('RunStart')
 const batch = z.object({
@@ -30,11 +31,13 @@ const step = z.object({
   input: json, output: json, error: z.object({ message: z.string(), at: z.string().optional() }).nullable(), startedAt: time, finishedAt: time,
   submissions: z.array(z.object({ requestId: uuid, externalRunId: z.string().nullable(), outcome: z.string(), submittedAt: timestamp, settledAt: time, apiBaseUrl: z.string(), reconciliation: json, reconciledBy: z.string().nullable() })),
   externalSteps: json, assertions: z.array(z.object({ name: z.string(), rule: json, expected: json, actual: json, verdict, reason: z.string() })), neededOutputs: z.array(z.string()),
+  after: z.array(z.object({ key: z.string(), branch: z.string().optional() })), day: z.number(), plannedAt: time, expectedBusinessDate: z.string().nullable(), observedBusinessDate: z.string().nullable(), deadlineAt: time, requireComment: z.boolean(),
+  waits: z.array(z.object({ id: uuid, kind: z.string(), config: json, satisfiedAt: time, satisfiedBy: z.string().nullable(), lastEvaluatedAt: time, evidence: z.object({ message: z.string(), output: z.unknown().optional(), result: z.enum(['ok', 'ng']).optional(), comment: z.string().optional() }).nullable() })),
   artifacts: z.array(z.object({ id: uuid, kind: z.string(), name: z.string(), status: z.string(), statusReason: z.string().nullable(), contentType: z.string().nullable(), sizeBytes: z.number().nullable(), restricted: z.boolean() })),
 }).openapi('StepResult')
 const attempt = z.object({
   id: uuid, caseId: uuid, attemptNo: z.number(), status: attemptStatus, verdict, startedAt: time, finishedAt: time, environmentName: z.string(), requestedBy: z.string(), isLatest: z.boolean(),
-  caseRevision: z.number(), specRevision: z.number(), values: json, columns: z.array(z.any()), steps: z.array(step), variables: z.array(z.object({ name: z.string(), value: json })),
+  caseRevision: z.number(), specRevision: z.number(), intent: z.enum(['RUN', 'PAUSE', 'CANCEL']), businessDays: z.array(z.string()).nullable(), plannedDays: z.array(z.string()).nullable(), values: json, columns: z.array(z.any()), steps: z.array(step), variables: z.array(z.object({ name: z.string(), value: json })),
 }).openapi('Attempt')
 
 const comment = z.string().trim().min(1, '確認した内容を入力してください').max(2000)

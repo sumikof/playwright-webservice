@@ -21,7 +21,7 @@ const code = z.string().regex(/^[A-Za-z0-9_-]{1,40}$/, '英数字と _ - を使�
 const system = z.object({ id: uuid, code: z.string(), name: z.string(), version: z.number() }).openapi('System')
 const endpointFields = { apiBaseUrl: z.string().max(500), maxConcurrency: z.number().int().min(1).max(100), allowSensitive: z.boolean(), enabled: z.boolean() }
 const endpoint = z.object({ systemId: uuid, ...endpointFields, authSecret: z.string().nullable(), version: z.number(), lastSyncedAt: timestamp.nullable() })
-const environment = z.object({ id: uuid, name: z.string(), version: z.number(), endpoints: z.array(endpoint) }).openapi('Environment')
+const environment = z.object({ id: uuid, name: z.string(), calendarId: uuid.nullable(), version: z.number(), endpoints: z.array(endpoint) }).openapi('Environment')
 const operationRef = z.object({ kind: z.enum(['scenario', 'query']), externalId: z.string(), summary: z.string() })
 const syncResult = z
   .object({
@@ -64,7 +64,7 @@ export function environmentRoutes(app: App): void {
   app.openapi(
     createRoute({
       method: 'patch', path: `${P}/environments/{id}`, summary: '環境の変更・保管',
-      request: { params: envParam, headers: ifMatch, body: body(z.object({ name, archived: z.boolean() }).partial()) }, responses: noContent,
+      request: { params: envParam, headers: ifMatch, body: body(z.object({ name, archived: z.boolean(), calendarId: uuid.nullable() }).partial()) }, responses: noContent,
     }),
     async (c) => {
       const { pid, id } = c.req.valid('param')

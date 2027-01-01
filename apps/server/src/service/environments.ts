@@ -1,7 +1,7 @@
 import type { CellValue } from '@pws/shared'
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import {
-  endpointOperation, environment, environmentValue, operation, operationContract, secret, systemEndpoint, targetSystem, testSpec, testStep,
+  businessCalendar, endpointOperation, environment, environmentValue, operation, operationContract, secret, systemEndpoint, targetSystem, testSpec, testStep,
 } from '../db/schema/index.js'
 import { EngineError, isAllowedUrl, PlaywrightApiClient } from '../engine/client.js'
 import { contentHash, type ContractChange, diffContract } from '../engine/contract.js'
@@ -43,12 +43,12 @@ export type EndpointView = {
   systemId: string; apiBaseUrl: string; authSecret: string | null; maxConcurrency: number; allowSensitive: boolean; enabled: boolean
   version: number; lastSyncedAt: Date | null
 }
-export type EnvironmentView = { id: string; name: string; version: number; endpoints: EndpointView[] }
+export type EnvironmentView = { id: string; name: string; calendarId: string | null; version: number; endpoints: EndpointView[] }
 
 export async function listEnvironments({ db, actor }: Ctx, projectId: string): Promise<EnvironmentView[]> {
   await requireRole(db, actor, projectId, 'viewer')
   const envs = await db
-    .select({ id: environment.id, name: environment.name, version: environment.version })
+    .select({ id: environment.id, name: environment.name, calendarId: environment.calendarId, version: environment.version })
     .from(environment)
     .where(and(eq(environment.projectId, projectId), isNull(environment.archivedAt)))
     .orderBy(asc(environment.name))
@@ -77,15 +77,16 @@ export async function createEnvironment({ db, actor }: Ctx, projectId: string, i
 }
 
 export async function updateEnvironment(
-  { db, actor }: Ctx, projectId: string, id: string, version: number, patch: { name?: string | undefined; archived?: boolean | undefined },
+  { db, actor }: Ctx, projectId: string, id: string, version: number, patch: { name?: string | undefined; archived?: boolean | undefined; calendarId?: string | null | undefined },
 ): Promise<void> {
   await requireRole(db, actor, projectId, 'admin')
   await uniqueOr(
     db.transaction(async (tx) => {
       const where = and(eq(environment.projectId, projectId), eq(environment.id, id))
+      if (patch.calendarId && (await tx.$count(businessCalendar, and(eq(businessCalendar.projectId, projectId), eq(businessCalendar.id, patch.calendarId)))) === 0) throw invalid('calendarId', 'カレンダーが見つかりません')
       const rows = await tx
         .update(environment)
-        .set({ ...(patch.name !== undefined && { name: patch.name }), ...(patch.archived !== undefined && { archivedAt: patch.archived ? new Date() : null }), version: sql`${environment.version} + 1` })
+        .set({ ...(patch.name !== undefined && { name: patch.name }), ...(patch.calendarId !== undefined && { calendarId: patch.calendarId }), ...(patch.archived !== undefined && { archivedAt: patch.archived ? new Date() : null }), version: sql`${environment.version} + 1` })
         .where(and(where, eq(environment.version, version)))
         .returning({ id: environment.id })
       if (rows.length === 0) throw conflict(one(await tx.select({ name: environment.name, version: environment.version }).from(environment).where(where)))

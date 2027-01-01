@@ -1,0 +1,127 @@
+import { createRoute, z } from '@hono/zod-openapi'
+import { PROJECT_ROLES } from '@pws/shared'
+import * as calendars from '../../service/calendars.js'
+import * as runs from '../../service/runs.js'
+import * as signals from '../../service/signals.js'
+import * as state from '../../service/state.js'
+import * as tokens from '../../service/tokens.js'
+import { type App, body, ctxOf, ifMatch, listOf, name, noContent, ok, projectParam, timestamp, uuid, versionOf } from '../kit.js'
+import { binding } from './assets.js'
+
+const P = '/api/v1/projects/{pid}'
+const param = projectParam.extend({ id: uuid })
+const day = z.iso.date()
+const exception = z.object({ day, isBusinessDay: z.boolean(), note: z.string().max(200) })
+const calendarInput = z.object({ name, closedWeekdays: z.array(z.number().int().min(0).max(6)).max(7), exceptions: z.array(exception).max(5000) })
+const calendar = calendarInput.extend({ id: uuid, version: z.number() }).openapi('Calendar')
+
+const stateKind = z.enum(['business_date', 'batch'])
+const batchKey = z.string().regex(/^[\p{L}\p{N}_.-]{0,100}$/u, '文字、数字と _ . - を使ってください')
+const sourceInput = z.object({ operationId: uuid.nullable(), inputs: z.record(z.string().max(300), binding), valuePath: z.string().max(300).regex(/^([\w-]+(\.[\w-]+)*)?$/, '値の場所は rows.0.列名 の形で指定してください'), successValue: z.string().max(200) })
+const observed = z.object({ date: z.string(), status: z.string().optional(), done: z.boolean().optional() })
+const observation = z.object({ kind: stateKind, key: z.string(), value: observed.nullable(), error: z.string().nullable(), source: z.enum(['api', 'query', 'screen', 'manual', 'notification']), observedAt: timestamp, recordedBy: z.string().nullable() })
+const stateView = z.object({ sources: z.array(sourceInput.extend({ kind: stateKind, key: z.string(), version: z.number() })), observations: z.array(observation) }).openapi('EnvironmentState')
+const sourceQuery = z.object({ kind: stateKind, key: batchKey.default('') })
+const reading = z.object({ state: z.enum(['known', 'unknown', 'stale']), value: observed.optional(), reason: z.string().optional() })
+const signalKey = z.string().min(1).max(200)
+const changed = z.object({ changed: z.number() })
+const attention = z.object({
+  kind: z.enum(['reconcile', 'manual', 'overdue', 'date_passed']), attemptId: uuid, stepId: uuid, caseId: uuid, specId: uuid, specKind: z.string(), specName: z.string(), caseCode: z.string(), caseName: z.string(),
+  environmentName: z.string(), stepPath: z.string(), message: z.string().nullable(), since: timestamp, requestedBy: z.string(),
+}).openapi('Attention')
+const token = z.object({ id: uuid, name: z.string(), tokenPrefix: z.string(), role: z.enum(PROJECT_ROLES), owner: z.string(), expiresAt: timestamp, revokedAt: timestamp.nullable(), lastUsedAt: timestamp.nullable(), createdAt: timestamp }).openapi('ApiToken')
+
+export function scenarioRoutes(app: App): void {
+  // ---- 営業日カレンダー ----
+  app.openapi(createRoute({ method: 'get', path: `${P}/calendars`, summary: '営業日カレンダーの一覧', request: { params: projectParam }, responses: ok(listOf(calendar)) }), async (c) =>
+    c.json({ items: await calendars.listCalendars(ctxOf(c), c.req.valid('param').pid) }, 200))
+  app.openapi(createRoute({ method: 'post', path: `${P}/calendars`, summary: '営業日カレンダーの追加', request: { params: projectParam, body: body(calendarInput) }, responses: ok(z.object({ id: uuid })) }), async (c) =>
+    c.json(await calendars.createCalendar(ctxOf(c), c.req.valid('param').pid, c.req.valid('json')), 200))
+  app.openapi(createRoute({ method: 'put', path: `${P}/calendars/{id}`, summary: '営業日カレンダーの変更。動いている実行の日付は変わらない', request: { params: param, headers: ifMatch, body: body(calendarInput) }, responses: ok(z.object({ version: z.number() })) }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    return c.json(await calendars.updateCalendar(ctxOf(c), pid, id, versionOf(c.req.valid('header')), c.req.valid('json')), 200)
+  })
+  app.openapi(createRoute({ method: 'delete', path: `${P}/calendars/{id}`, summary: '使っていない営業日カレンダーの削除', request: { params: param, headers: ifMatch }, responses: noContent }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    await calendars.deleteCalendar(ctxOf(c), pid, id, versionOf(c.req.valid('header')))
+    return c.body(null, 204)
+  })
+
+  // ---- 環境の状態 ----
+  app.openapi(createRoute({ method: 'get', path: `${P}/environments/{id}/state`, summary: '業務日付とバッチの状態、取得の方法', request: { params: param }, responses: ok(stateView) }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    return c.json(await state.getState(ctxOf(c), pid, id), 200)
+  })
+  app.openapi(createRoute({ method: 'put', path: `${P}/environments/{id}/state/source`, summary: '状態の取得方法の設定（新規は If-Match: "0"）。operationId が null なら、手動登録か通知で知る', request: { params: param, query: sourceQuery, headers: ifMatch, body: body(sourceInput) }, responses: ok(z.object({ version: z.number() })) }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    const q = c.req.valid('query')
+    return c.json(await state.putSource(ctxOf(c), pid, id, q.kind, q.key, versionOf(c.req.valid('header')), c.req.valid('json')), 200)
+  })
+  app.openapi(createRoute({ method: 'delete', path: `${P}/environments/{id}/state/source`, summary: '状態の取得方法の削除', request: { params: param, query: sourceQuery, headers: ifMatch }, responses: noContent }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    const q = c.req.valid('query')
+    await state.deleteSource(ctxOf(c), pid, id, q.kind, q.key, versionOf(c.req.valid('header')))
+    return c.body(null, 204)
+  })
+  app.openapi(createRoute({
+    method: 'post', path: `${P}/environments/{id}/state`, summary: '業務日付・バッチの完了を登録する。APIトークンでも使える',
+    request: { params: param, body: body(z.object({ kind: stateKind, key: batchKey.default(''), date: day, done: z.boolean().optional(), note: z.string().max(1000).default('') })) }, responses: noContent,
+  }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    await state.recordState(ctxOf(c), pid, id, c.req.valid('json'))
+    return c.body(null, 204)
+  })
+  app.openapi(createRoute({ method: 'post', path: `${P}/environments/{id}/state/refresh`, summary: '照会で取得し直す', request: { params: param, body: body(z.object({ kind: stateKind, key: batchKey.default(''), date: day.optional() })) }, responses: ok(reading) }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    return c.json(await state.refreshState(ctxOf(c), pid, id, c.req.valid('json')), 200)
+  })
+
+  // ---- 外部通知 ----
+  app.openapi(createRoute({
+    method: 'post', path: `${P}/environments/{id}/signals/{key}`, summary: '外部からの完了通知。待機より先に届いてもよい。同じ dedupeKey の二度目は無視する',
+    request: { params: param.extend({ key: signalKey }), body: body(z.object({ dedupeKey: z.string().min(1).max(200), payload: z.record(z.string(), z.unknown()).default({}).refine((v) => JSON.stringify(v).length <= 10_000, '内容は1万文字までです') })) },
+    responses: ok(z.object({ duplicate: z.boolean() })),
+  }), async (c) => {
+    const { pid, id, key } = c.req.valid('param')
+    return c.json(await signals.receiveSignal(ctxOf(c), pid, id, key, c.req.valid('json')), 200)
+  })
+  app.openapi(createRoute({ method: 'get', path: `${P}/environments/{id}/signals`, summary: '最近の通知', request: { params: param }, responses: ok(listOf(z.object({ id: uuid, key: z.string(), dedupeKey: z.string(), payload: z.unknown().openapi({ type: 'object' }), receivedAt: timestamp }))) }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    return c.json({ items: await signals.listSignals(ctxOf(c), pid, id) }, 200)
+  })
+
+  // ---- APIトークン ----
+  app.openapi(createRoute({ method: 'get', path: `${P}/tokens`, summary: 'APIトークンの一覧', request: { params: projectParam }, responses: ok(listOf(token)) }), async (c) =>
+    c.json({ items: await tokens.listTokens(ctxOf(c), c.req.valid('param').pid) }, 200))
+  app.openapi(createRoute({
+    method: 'post', path: `${P}/tokens`, summary: 'APIトークンの発行。本文はこの応答でだけ返す',
+    request: { params: projectParam, body: body(z.object({ name, role: z.enum(PROJECT_ROLES).default('executor'), days: z.number().int().min(1).max(tokens.TOKEN_MAX_DAYS) })) }, responses: ok(z.object({ id: uuid, token: z.string() })),
+  }), async (c) => c.json(await tokens.createToken(ctxOf(c), c.req.valid('param').pid, c.req.valid('json')), 200))
+  app.openapi(createRoute({ method: 'post', path: `${P}/tokens/{id}/revoke`, summary: 'APIトークンの失効', request: { params: param }, responses: noContent }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    await tokens.revokeToken(ctxOf(c), pid, id)
+    return c.body(null, 204)
+  })
+
+  // ---- 実行中のシナリオ ----
+  for (const [target, key] of [['attempts', 'attemptId'], ['batches', 'batchId']] as const) {
+    for (const [action, paused, summary] of [['pause', true, '中断する。送信済みの操作は結果を回収してから止まる'], ['resume', false, '再開する']] as const) {
+      app.openapi(createRoute({ method: 'post', path: `${P}/${target}/{id}/${action}`, summary: `${target === 'batches' ? '実行全体を' : '1つの試行を'}${summary}`, request: { params: param }, responses: ok(changed) }), async (c) => {
+        const { pid, id } = c.req.valid('param')
+        return c.json(await runs.setPaused(ctxOf(c), pid, (key === 'attemptId' ? { attemptId: id } : { batchId: id }), paused), 200)
+      })
+    }
+  }
+  app.openapi(createRoute({ method: 'post', path: `${P}/wait-conditions/{id}/confirm`, summary: '人が確かめる条件を確定する', request: { params: param, body: body(z.object({ result: z.enum(['ok', 'ng']), comment: z.string().trim().max(5000).default('') })) }, responses: noContent }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    await runs.confirmWait(ctxOf(c), pid, id, c.req.valid('json'))
+    return c.body(null, 204)
+  })
+  app.openapi(createRoute({ method: 'post', path: `${P}/step-executions/{id}/accept-date`, summary: '予定を過ぎた業務日付のまま続ける', request: { params: param, body: body(z.object({ comment: z.string().trim().min(1, '理由を入力してください').max(2000) })) }, responses: noContent }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    await runs.acceptDate(ctxOf(c), pid, id, c.req.valid('json'))
+    return c.body(null, 204)
+  })
+  app.openapi(createRoute({ method: 'get', path: `${P}/attention`, summary: '人の対応を待っている工程', request: { params: projectParam, query: z.object({ limit: z.coerce.number().int().min(1).max(200).default(50) }) }, responses: ok(z.object({ items: z.array(attention), total: z.number() })) }), async (c) =>
+    c.json(await runs.listAttention(ctxOf(c), c.req.valid('param').pid, c.req.valid('query').limit), 200))
+}

@@ -1,4 +1,4 @@
-import type { Binding, ColumnDef, Definition, Edge, Rule, StepDef } from './definition.js'
+import type { Binding, ColumnDef, Definition, Edge, Rule, StepDef, WaitCheck, WaitRule } from './definition.js'
 import type { StepStatus } from './execution-state.js'
 
 /** 省略した依存を補う */
@@ -60,6 +60,38 @@ export const mapRule = (rule: Rule, fn: (b: Binding) => Binding): Rule => {
   return { ...rule, actual: fn(rule.actual), ...(rule.expected && { expected: fn(rule.expected) }), ...(rule.to && { to: fn(rule.to) }) }
 }
 
+export const mapWait = (rule: WaitRule, fn: (c: WaitCheck) => WaitCheck): WaitRule =>
+  'all' in rule ? { all: rule.all.map((r) => mapWait(r, fn)) } : 'any' in rule ? { any: rule.any.map((r) => mapWait(r, fn)) } : fn(rule)
+/** 待つ条件を、現れる順に並べる */
+export const waitChecks = (rule: WaitRule): WaitCheck[] => ('all' in rule ? rule.all : 'any' in rule ? rule.any : undefined)?.flatMap(waitChecks) ?? [rule as WaitCheck]
+/** waitChecks の順の成否から、全体が成り立つかを決める */
+export function waitMet(rule: WaitRule, met: readonly boolean[]): boolean {
+  let i = 0
+  const visit = (r: WaitRule): boolean => {
+    if ('all' in r) return r.all.map(visit).every(Boolean)
+    if ('any' in r) return r.any.map(visit).some(Boolean)
+    return met[i++] ?? false
+  }
+  return visit(rule)
+}
+/** 人の確認の工程も、待機として扱う。翌日以降の確認は、業務日付がその日になるまで終わらせない */
+export const conditionOf = (s: StepDef & { kind: 'wait' | 'manual' }): WaitRule =>
+  s.kind === 'wait' ? s.condition : { all: [...(s.day ? [{ kind: 'business_date', day: s.day } as const] : []), { kind: 'manual', label: s.instruction }] }
+
+/** 定義と値が使う最後の営業日。日付を使わなければ undefined */
+export function lastDay(def: Definition, values: readonly unknown[] = []): number | undefined {
+  const days: number[] = []
+  for (const s of def.steps) {
+    if (s.day) days.push(s.day)
+    if (s.kind !== 'wait' && s.kind !== 'manual') continue
+    // 今日の時刻だけを待つなら、業務日付は要らない
+    if (s.deadline?.day) days.push(s.deadline.day)
+    for (const c of waitChecks(conditionOf(s))) if ('day' in c && (c.day > 0 || c.kind !== 'datetime')) days.push(c.day)
+  }
+  for (const [, n] of JSON.stringify([def, values]).matchAll(/"path":"day\.(\d{1,3})"/g)) days.push(Number(n))
+  return days.length === 0 ? undefined : Math.max(...days)
+}
+
 /** 工程の中のすべての値の指定を置き換える */
 export function mapBindings(step: StepDef, fn: (b: Binding) => Binding): StepDef {
   const inputs = (i: Record<string, Binding>): Record<string, Binding> => Object.fromEntries(Object.entries(i).map(([k, b]) => [k, fn(b)]))
@@ -69,7 +101,9 @@ export function mapBindings(step: StepDef, fn: (b: Binding) => Binding): StepDef
     case 'procedure': return { ...base, inputs: inputs(base.inputs) }
     case 'set_variable': return { ...base, set: base.set.map((v) => ({ ...v, value: fn(v.value) })) }
     case 'branch': return { ...base, cases: base.cases.map((c) => ({ ...c, when: mapRule(c.when, fn) })) }
-    case 'verify': return base
+    case 'wait': return { ...base, condition: mapWait(base.condition, (c) => (c.kind === 'query' ? { ...c, inputs: inputs(c.inputs), until: mapRule(c.until, fn) } : c.kind === 'signal' ? { ...c, key: fn(c.key) } : c)) }
+    case 'verify':
+    case 'manual': return base
   }
 }
 
@@ -102,10 +136,13 @@ export function expand(def: Definition, procedures: ReadonlyMap<string, Procedur
       for (const c of columns.values()) if (c.required && !step.inputs[c.key]) issues.push({ key: step.key, message: `${step.name}: 入力「${c.title}」が割り当てられていません` })
       const inner = own.map((s, k): StepDef => {
         const edges = s.after ?? (k === 0 ? [] : [{ key: own[k - 1]!.key }])
-        const moved = mapBindings(s, (b) => rebind(b, step.key, step.inputs, columns))
+        const moved = mapBindings(s, (b) => rebind(b, step.key, step.inputs, columns, step.day ?? 0))
+        const later = (d: { day: number; time: string }) => ({ ...d, day: d.day + (step.day ?? 0) })
         return {
           ...moved, key: `${step.key}/${s.key}`, name: `${step.name} / ${s.name}`,
           ...(moved.kind === 'set_variable' && { set: moved.set.map((v) => ({ ...v, name: `${step.key}/${v.name}` })) }),
+          ...(moved.kind === 'wait' && step.day && { condition: mapWait(moved.condition, (c) => ('day' in c ? { ...c, day: c.day + step.day! } : c)) }),
+          ...((moved.kind === 'wait' || moved.kind === 'manual') && moved.deadline && { deadline: later(moved.deadline) }),
           after: edges.length === 0 ? entry : edges.map((e) => ({ ...e, key: `${step.key}/${e.key}` })),
           ...((s.day || step.day) && { day: (s.day ?? 0) + (step.day ?? 0) }),
         } as StepDef
@@ -118,11 +155,13 @@ export function expand(def: Definition, procedures: ReadonlyMap<string, Procedur
 }
 
 /** 共通手順の中の参照を、呼び出し元から見た参照に直す */
-function rebind(b: Binding, prefix: string, inputs: Record<string, Binding>, columns: ReadonlyMap<string, ColumnDef>): Binding {
+function rebind(b: Binding, prefix: string, inputs: Record<string, Binding>, columns: ReadonlyMap<string, ColumnDef>, days: number): Binding {
   const path = b.from === 'ref' ? b.path : b.value.k === 'ref' ? b.value.path : undefined
   if (path === undefined) return b
   const [head, name = ''] = path.split('.')
   if (head === 'steps') return { ...b, from: 'ref', path: `steps.${prefix}/${path.slice(6)}` }
+  // 共通手順の中の D0 は、呼び出す工程の日
+  if (head === 'day') return { ...b, from: 'ref', path: `day.${Number(name) + days}` }
   // id と date は、試行に1つの値
   if (head === 'run' && name !== 'id' && name !== 'date') return { ...b, from: 'ref', path: `run.${prefix}/${path.slice(4)}` }
   if (head !== 'input' && head !== 'expected') return b

@@ -23,10 +23,13 @@ export interface Scope {
   secrets?: ReadonlyMap<string, string> | undefined
   /** 組み込みの値と set_variable の値。undefined は実行前で未定 */
   run?: Readonly<Record<string, { value: Value; sensitive: boolean }>> | undefined
+  /** D0 から順に並べた業務日付。undefined は実行前で未定 */
+  days?: readonly string[] | undefined
   /** 工程の出力。undefined は実行前で未定 */
   outputs?: Readonly<Record<string, unknown>> | undefined
 }
 
+const DAY = /^\d{1,3}$/
 const own = <T>(o: Readonly<Record<string, T>>, k: string): T | undefined => (Object.hasOwn(o, k) ? o[k] : undefined)
 const missing = (message: string): Resolved => ({ state: 'missing', message })
 
@@ -53,7 +56,7 @@ export function resolvePath(path: string, scope: Scope, depth = 0): Resolved {
   const cell = (value: CellValue, sensitive: boolean): Resolved => {
     if (value.k !== 'ref') return { state: 'ok', value, sensitive }
     // セルから参照できるのは共通データ・環境・実行だけ。互いに参照し合う共通データは打ち切る
-    if (!/^(shared|env|run)\./.test(value.path)) return missing(`${value.path} はセルから参照できません（使えるのは shared・env・run）`)
+    if (!/^(shared|env|run|day)\./.test(value.path)) return missing(`${value.path} はセルから参照できません（使えるのは shared・env・run・day）`)
     if (depth >= 5) return missing(`参照が循環しているか、深すぎます（${value.path}）`)
     const r = resolvePath(value.path, scope, depth + 1)
     return r.state === 'ok' ? { ...r, sensitive: r.sensitive || sensitive } : r
@@ -88,6 +91,12 @@ export function resolvePath(path: string, scope: Scope, depth = 0): Resolved {
       if (!scope.run) return { state: 'deferred' }
       const v = own(scope.run, rest.join('.'))
       return v ? { state: 'ok', ...v } : missing(`実行時の値 ${rest.join('.')} がありません`)
+    }
+    case 'day': {
+      if (!DAY.test(rest.join('.'))) return missing('業務日付は day.0、day.1 の形で指定してください')
+      if (!scope.days) return { state: 'deferred' }
+      const day = scope.days[Number(first)]
+      return day ? { state: 'ok', value: { k: 'date', v: day }, sensitive: false } : missing(`D${first} の業務日付が決まっていません`)
     }
     case 'steps': {
       if (!scope.outputs) return { state: 'deferred' }
@@ -129,6 +138,7 @@ export function checkReference(path: string, def: Definition, steps: ReadonlySet
   if (head === 'input' || head === 'expected') return def.columns.some((c) => c.key === name) && rest.length === 0 ? undefined : `列 ${name} がありません`
   if (head === 'steps') return steps.has(name) ? (rest.length > 0 ? undefined : '出力の項目を選んでください') : `工程 ${name} は、この工程より前にありません`
   if (head === 'run') return variables.has(name) && rest.length === 0 ? undefined : `変数 ${name} は、この工程より前で設定されていません`
+  if (head === 'day') return DAY.test([name, ...rest].join('.')) ? undefined : '業務日付は day.0、day.1 の形で指定してください'
   if (head === 'shared') return rest.length === 2 && name ? undefined : '共通データは shared.コード.行.列 の形で指定してください'
   if (head === 'env') return name ? undefined : '環境別の値を選んでください'
   return `${path} は参照できません`

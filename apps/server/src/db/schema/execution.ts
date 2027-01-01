@@ -79,6 +79,9 @@ export const executionAttempt = pgTable(
     requestedBy: uuid('requested_by').notNull().references(() => appUser.id),
     specRevisionId: uuid('spec_revision_id').notNull(),
     caseRevisionId: uuid('case_revision_id').notNull(),
+    /** D0 から順に並べた業務日付と、予定の実日付。開始時に決め、後でカレンダーが変わっても動かさない */
+    businessDays: date('business_days').array(),
+    plannedDays: date('planned_days').array(),
     intent: controlIntent('intent').notNull().default('RUN'),
     /** deriveAttemptStatus の結果。一覧の検索用に保存し、工程更新と同じトランザクションで更新する */
     status: attemptStatus('status').notNull().default('READY'),
@@ -212,6 +215,7 @@ export const waitCondition = pgTable(
   {
     id: id(),
     stepExecutionId: uuid('step_execution_id').notNull().references(() => stepExecution.id),
+    position: integer('position').notNull().default(0),
     kind: waitKind('kind').notNull(),
     config: json('config').notNull(),
     satisfiedAt: at('satisfied_at'),

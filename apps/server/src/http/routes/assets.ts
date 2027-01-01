@@ -1,5 +1,5 @@
 import { createRoute, z } from '@hono/zod-openapi'
-import { COMPARE_OPS, KEY_PATTERN, ROUND_MODES, type Rule } from '@pws/shared'
+import { COMPARE_OPS, KEY_PATTERN, ROUND_MODES, type Rule, type WaitRule } from '@pws/shared'
 import { checkSpec } from '../../service/preflight.js'
 import { exportCases, planImport } from '../../service/case-csv.js'
 import * as cases from '../../service/cases.js'
@@ -25,7 +25,7 @@ const folder = z.object({ id: uuid, parentId: uuid.nullable(), name: z.string(),
 const specSummary = z.object({ id: uuid, folderId: uuid.nullable(), code: z.string(), name: z.string(), tags: z.array(z.string()), version: z.number() })
 
 const refPath = z.string().max(500).regex(/^[A-Za-z][\w-]*(\.[\w-]+)+$/, '参照の形式が正しくありません')
-const binding = z.discriminatedUnion('from', [z.object({ from: z.literal('const'), value: cellValue }), z.object({ from: z.literal('ref'), path: refPath })]).openapi('Binding')
+export const binding = z.discriminatedUnion('from', [z.object({ from: z.literal('const'), value: cellValue }), z.object({ from: z.literal('ref'), path: refPath })]).openapi('Binding')
 const check = z.object({
   op: z.enum(COMPARE_OPS), actual: binding, expected: binding.optional(), to: binding.optional(),
   options: z.object({
@@ -43,7 +43,22 @@ const stepBase = {
   key, name, after: z.array(z.object({ key, branch: key.optional() })).max(50).optional().openapi({ description: '先に終わる工程。省略時は直前の工程' }), day: z.number().int().min(0).max(366).optional().openapi({ description: '営業日。D0 からの営業日数' }),
    assertions: z.array(z.object({ name, rule: nested(3), enabled: z.boolean() })).max(200),
 }
+const inputs = z.record(z.string().max(300), binding)
+const day = z.number().int().min(0).max(366)
+const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, '時刻は 09:30 の形で入力してください')
+const waitCheck = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('datetime'), day, time }), z.object({ kind: z.literal('business_date'), day }), z.object({ kind: z.literal('batch'), key: z.string().min(1).max(100), day }),
+  z.object({ kind: z.literal('query'), operationId: uuid, inputs, until: nested(3) }), z.object({ kind: z.literal('signal'), key: binding }), z.object({ kind: z.literal('manual'), label: z.string().trim().min(1).max(500) }),
+])
+const waitRule = (depth: number): z.ZodType<WaitRule> => {
+  if (depth === 0) return waitCheck
+  const child = z.array(waitRule(depth - 1)).min(1).max(20)
+  return z.union([waitCheck, z.object({ all: child }), z.object({ any: child })])
+}
+const deadline = z.object({ day, time }).optional()
 const step = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('wait'), ...stepBase, condition: waitRule(2), deadline }),
+  z.object({ kind: z.literal('manual'), ...stepBase, instruction: z.string().trim().min(1, '確認する内容を入力してください').max(5000), requireComment: z.boolean(), deadline }),
   z.object({ kind: z.literal('operation'), ...stepBase, operationId: uuid, inputs: z.record(z.string().max(300), binding) }),
   z.object({ kind: z.literal('verify'), ...stepBase }),
   z.object({ kind: z.literal('set_variable'), ...stepBase, set: z.array(z.object({ name: key, value: binding })).min(1).max(50) }),
@@ -136,9 +151,10 @@ export function assetRoutes(app: App): void {
 
   app.openapi(
     createRoute({
-      method: 'post', path: `${P}/specs/{id}/check`, summary: '実行前検査', request: { params: param, body: body(z.object({ environmentId: uuid, caseIds: z.array(uuid).min(1).max(MAX_ROWS) })) },
+      method: 'post', path: `${P}/specs/{id}/check`, summary: '実行前検査', request: { params: param, body: body(z.object({ environmentId: uuid, caseIds: z.array(uuid).min(1).max(MAX_ROWS), businessDate: z.iso.date().optional() })) },
       responses: ok(z.object({
-        total: z.number(), runnable: z.number(), writes: z.array(z.object({ name: z.string(), unclassified: z.boolean() })), setup: z.array(finding), cases: z.array(z.object({ id: uuid, findings: z.array(finding) })),
+        total: z.number(), runnable: z.number(), writes: z.array(z.object({ name: z.string(), unclassified: z.boolean() })), setup: z.array(finding),
+        dates: z.object({ businessDays: z.array(z.string()), plannedDays: z.array(z.string()) }).nullable(), cases: z.array(z.object({ id: uuid, findings: z.array(finding) })),
       })),
     }),
     async (c) => {

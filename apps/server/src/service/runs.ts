@@ -1,9 +1,10 @@
-import { type AttemptStatus, type Definition, edgesOf, type ProjectRole, type StepStatus, type Values, type Verdict } from '@pws/shared'
+import { type AttemptStatus, conditionOf, type ControlIntent, type Definition, type Edge, edgesOf, type ProjectRole, type StepDef, type StepStatus, todayInTokyo, tokyoTime, type Values, type Verdict, waitMet } from '@pws/shared'
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
-import { appUser, artifact, assertionResult, assetRevision, attemptAsset, environment, execution, executionAttempt, operationContract, runBatch, runVariable, stepExecution, stepSubmission, testCase, testSpec } from '../db/schema/index.js'
+import { appUser, artifact, assertionResult, assetRevision, attemptAsset, environment, execution, executionAttempt, operationContract, runBatch, runVariable, stepExecution, stepSubmission, testCase, testSpec, waitCondition } from '../db/schema/index.js'
 import { contentHash } from '../engine/contract.js'
-import { Attempt, nest, notify, seconds, wake } from '../run/attempt.js'
+import { Attempt, gated, nest, notify, seconds, wake } from '../run/attempt.js'
+import { type Evidence, finishWait, loadWaits } from '../run/wait.js'
 import { MASK } from '../verify/evaluate.js'
 import { inputFields } from '../verify/input.js'
 import { referencedAssets } from '../verify/scope.js'
@@ -14,6 +15,8 @@ import { once } from './idempotency.js'
 import { checkCase, checkSetup, type Finding, loadAssets, loadTargets, pickEnv } from './preflight.js'
 import { freeze, lockRevisions } from './revisions.js'
 import { definitionHash, loadExpanded, lockProcedures } from './specs.js'
+import { planDates, refreshBusinessDate } from './dates.js'
+import { operationsIn } from './steps.js'
 
 export interface StartInput {
   specId: string
@@ -23,11 +26,17 @@ export interface StartInput {
   filter?: (CaseFilter & { expectedCount: number }) | undefined
   /** true なら新しい実行として数え直す。false は同じ実行の再実行とし、初回の結果を残す */
   fresh: boolean
+  /** 開始日（D0）の業務日付。省略時は環境の現在の業務日付 */
+  businessDate?: string | undefined
 }
 export type StartResult = { batchId: string; started: number; skipped: { id: string; reason: string }[] }
 
 export async function startRun(ctx: Ctx, projectId: string, key: string, input: StartInput): Promise<StartResult> {
   const role = await requireRole(ctx.db, ctx.actor, projectId, 'executor')
+  if (!input.businessDate) {
+    const values = await ctx.db.select({ values: testCase.values }).from(testCase).where(and(eq(testCase.projectId, projectId), eq(testCase.specId, input.specId), input.caseIds ? sql`${testCase.id} = any(${sql.param(input.caseIds)}::uuid[])` : undefined))
+    await refreshBusinessDate(ctx, input.environmentId, (await loadExpanded(ctx.db, projectId, input.specId)).definition, values)
+  }
   return ctx.db.transaction((tx) => once(tx, ctx.actor, key, { run: projectId, ...input }, () => start(tx, ctx, role, projectId, key, input)))
 }
 
@@ -56,9 +65,10 @@ async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole, projec
   if (cases.length !== new Set(ids).size) throw notFound()
 
   const { definition: def, issues } = await loadExpanded(tx, projectId, specId)
-  const [targets, assets] = [await loadTargets(tx, projectId, environmentId, def), await loadAssets(tx, projectId, environmentId)]
+  const [targets, assets] = [await loadTargets(tx, projectId, environmentId, operationsIn(def)), await loadAssets(tx, projectId, environmentId)]
   const errors = (list: Finding[]): string[] => list.filter((f) => f.level === 'error').map((f) => f.message)
-  const setup = errors(checkSetup(def, targets, issues))
+  const { plan, findings } = await planDates(tx, environmentId, def, cases.map((c) => c.values), input.businessDate)
+  const setup = errors([...checkSetup(def, targets, issues), ...findings])
   if (setup.length > 0) throw new AppError('VALIDATION_FAILED', `実行できません。${setup.join('。')}`)
 
   // 工程のやり直しと同時に始めて、同じケースを二重に動かさないようにする
@@ -99,16 +109,17 @@ async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole, projec
   // 前工程のない工程だけを起動可能にする。自システム内で終わる工程も、件数が多いと時間がかかるため Worker が進める
   const edges = edgesOf(def.steps)
   const entries = new Set(def.steps.filter((s) => edges.get(s.key)!.length === 0).map((s) => s.key))
-  const local = new Set(def.steps.filter((s) => entries.has(s.key) && s.kind !== 'operation').map((s) => s.key))
+  const local = new Set(def.steps.filter((s) => entries.has(s.key) && (plan || s.kind !== 'operation')).map((s) => s.key))
   for (const chunk of chunks(runnable)) {
     const attempts = await tx.insert(executionAttempt).values(chunk.map((c) => {
       const e = executions.get(c.id)!
-      return { projectId, batchId, executionId: e.id, attemptNo: e.no, requestedBy: userId, specRevisionId, caseRevisionId: caseRevisions.get(c.id)! }
+      return { projectId, batchId, executionId: e.id, attemptNo: e.no, requestedBy: userId, specRevisionId, caseRevisionId: caseRevisions.get(c.id)!, plannedDays: [todayInTokyo()], ...plan }
     })).returning({ id: executionAttempt.id })
     const steps = attempts.flatMap((a) => def.steps.map((s) => {
       const target = s.kind === 'operation' ? targets.get(s.operationId)! : undefined
       return {
         projectId, attemptId: a.id, stepPath: s.key, kind: s.kind, endpointId: target?.endpoint!.id, sideEffect: target?.sideEffect ?? 'read',
+        ...(plan && { expectedBusinessDate: plan.businessDays[s.day ?? 0]!, plannedAt: tokyoTime(plan.plannedDays[s.day ?? 0]!) }),
         status: entries.has(s.key) ? 'READY' as const : 'BLOCKED' as const,
         // 操作の工程は wake が渡す。それ以外はジョブが失われても掃引が拾えるよう、期限を付ける
         nextCheckAt: local.has(s.key) ? seconds(60) : null,
@@ -121,7 +132,7 @@ async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole, projec
     const links = attempts.flatMap((a) => frozenAssets.map((revisionId) => ({ projectId, attemptId: a.id, revisionId })))
     for (const part of chunks(links)) await tx.insert(attemptAsset).values(part)
   }
-  for (const id of new Set(def.steps.flatMap((s) => (entries.has(s.key) && s.kind === 'operation' ? [targets.get(s.operationId)!.endpoint!.id] : [])))) await wake(tx, settings, id)
+  for (const id of new Set(def.steps.flatMap((s) => (entries.has(s.key) && !local.has(s.key) && s.kind === 'operation' ? [targets.get(s.operationId)!.endpoint!.id] : [])))) await wake(tx, settings, id)
   await audit(tx, actor, { action: 'run.start', projectId, targetType: 'batch', targetId: batchId, detail: { specId, environmentId, cases: runnable.length, skipped: skipped.length } })
   await notify(tx, projectId)
   return { batchId, started: runnable.length, skipped }
@@ -192,13 +203,17 @@ export interface StepView {
   submissions: { requestId: string; externalRunId: string | null; outcome: string; submittedAt: Date; settledAt: Date | null; apiBaseUrl: string; reconciliation: unknown; reconciledBy: string | null }[]
   externalSteps: unknown
   assertions: { name: string; rule: unknown; expected: unknown; actual: unknown; verdict: Verdict; reason: string }[]
+  after: Edge[]; /** D0 からの営業日数 */ day: number; plannedAt: Date | null; expectedBusinessDate: string | null; observedBusinessDate: string | null
+  /** 待つ条件と、最後に調べた結果 */
+  waits: { id: string; kind: string; config: unknown; satisfiedAt: Date | null; satisfiedBy: string | null; lastEvaluatedAt: Date | null; evidence: Evidence | null }[]
+  deadlineAt: Date | null; requireComment: boolean
   /** 結果を確定するとき、後の工程と検証のために入力が必要な項目 */
   neededOutputs: string[]
   artifacts: { id: string; kind: string; name: string; status: string; statusReason: string | null; contentType: string | null; sizeBytes: number | null; restricted: boolean }[]
 }
 export interface AttemptView {
   id: string; caseId: string; attemptNo: number; status: AttemptStatus; verdict: Verdict; startedAt: Date | null; finishedAt: Date | null; environmentName: string; requestedBy: string
-  isLatest: boolean; caseRevision: number; specRevision: number; values: Values; columns: Definition['columns']; steps: StepView[]; variables: { name: string; value: unknown }[]
+  isLatest: boolean; caseRevision: number; specRevision: number; intent: ControlIntent; businessDays: string[] | null; plannedDays: string[] | null; values: Values; columns: Definition['columns']; steps: StepView[]; variables: { name: string; value: unknown }[]
 }
 
 export async function getAttempt({ db, actor }: Ctx, projectId: string, id: string): Promise<AttemptView> {
@@ -217,15 +232,17 @@ export async function getAttempt({ db, actor }: Ctx, projectId: string, id: stri
   const def = row.spec.content as Definition
   const steps = await db.select().from(stepExecution).where(eq(stepExecution.attemptId, id))
   const stepIds = steps.map((s) => s.id)
-  const [submissions, assertions, artifacts, variables] = await Promise.all([
+  const edges = edgesOf(def.steps)
+  const [submissions, assertions, artifacts, variables, waits] = await Promise.all([
     db.select({ s: stepSubmission, by: appUser.displayName }).from(stepSubmission).leftJoin(appUser, eq(appUser.id, stepSubmission.reconciledBy)).where(inArray(stepSubmission.stepExecutionId, stepIds)).orderBy(asc(stepSubmission.submissionNo)),
     db.select().from(assertionResult).where(inArray(assertionResult.stepExecutionId, stepIds)),
     db.select().from(artifact).where(inArray(artifact.stepExecutionId, stepIds)).orderBy(asc(artifact.kind), asc(artifact.name)),
     db.select().from(runVariable).where(eq(runVariable.attemptId, id)),
+    db.select({ w: waitCondition, by: appUser.displayName }).from(waitCondition).leftJoin(appUser, eq(appUser.id, waitCondition.satisfiedBy)).where(inArray(waitCondition.stepExecutionId, stepIds)).orderBy(asc(waitCondition.position)),
   ])
   return {
     id, caseId: row.e.caseId, attemptNo: row.a.attemptNo, status: row.a.status, verdict: row.a.verdict, startedAt: row.a.startedAt, finishedAt: row.a.finishedAt, environmentName: row.env, requestedBy: row.by,
-    isLatest: row.a.attemptNo === row.e.attemptCount, caseRevision: row.case.no, specRevision: row.spec.no, columns: def.columns, values: Object.fromEntries(Object.entries((row.case.content as { values: Values }).values).map(([k, v]) => [k, def.columns.find((c) => c.key === k)?.sensitive ? { k: 'text', v: MASK } : v])),
+    isLatest: row.a.attemptNo === row.e.attemptCount, caseRevision: row.case.no, specRevision: row.spec.no, intent: row.a.intent, businessDays: row.a.businessDays, plannedDays: row.a.plannedDays, columns: def.columns, values: Object.fromEntries(Object.entries((row.case.content as { values: Values }).values).map(([k, v]) => [k, def.columns.find((c) => c.key === k)?.sensitive ? { k: 'text', v: MASK } : v])),
     variables: variables.map((v) => ({ name: v.name, value: v.value })),
     steps: def.steps.map((d) => {
       const s = steps.find((x) => x.stepPath === d.key)!
@@ -236,6 +253,8 @@ export async function getAttempt({ db, actor }: Ctx, projectId: string, id: stri
         input: s.input, output: s.output, error: s.error as StepView['error'], startedAt: s.startedAt, finishedAt: s.finishedAt, externalSteps: subs.at(-1)?.s.externalSteps ?? null,
         submissions: subs.map(({ s: x, by }) => ({ requestId: x.requestId, externalRunId: x.externalRunId, outcome: x.outcome, submittedAt: x.submittedAt, settledAt: x.settledAt, apiBaseUrl: x.apiBaseUrl, reconciliation: x.reconciliation, reconciledBy: by })),
         assertions: assertions.filter((a) => a.stepExecutionId === s.id).sort((a, b) => names.indexOf(a.name) - names.indexOf(b.name)).map(({ name, rule, expected, actual, verdict, reason }) => ({ name, rule, expected, actual, verdict, reason })),
+        after: edges.get(d.key)!, day: d.day ?? 0, plannedAt: s.plannedAt, expectedBusinessDate: s.expectedBusinessDate, observedBusinessDate: s.observedBusinessDate, deadlineAt: waits.find((x) => x.w.stepExecutionId === s.id)?.w.deadlineAt ?? null, requireComment: d.kind === 'manual' && d.requireComment,
+        waits: waits.filter((x) => x.w.stepExecutionId === s.id).map(({ w, by }) => ({ id: w.id, kind: w.kind, config: w.config, satisfiedAt: w.satisfiedAt, satisfiedBy: by, lastEvaluatedAt: w.lastEvaluatedAt, evidence: w.lastEvidence as Evidence | null })),
         neededOutputs: s.status === 'RECONCILE' ? neededOutputs(def, d.key) : [],
         artifacts: artifacts.filter((a) => a.stepExecutionId === s.id).map(({ id, kind, name, status, statusReason, contentType, sizeBytes, restricted }) => ({ id, kind, name, status, statusReason, contentType, sizeBytes, restricted })),
       }
@@ -350,18 +369,19 @@ export async function cancel(ctx: Ctx, projectId: string, target: { batchId: str
   return ctx.db.transaction(async (tx) => {
     const one = 'attemptId' in target
     const where = one ? eq(executionAttempt.id, target.attemptId) : eq(executionAttempt.batchId, target.batchId)
-    const rows = await tx.select({ id: executionAttempt.id, status: executionAttempt.status, finishedAt: executionAttempt.finishedAt }).from(executionAttempt).where(and(eq(executionAttempt.projectId, projectId), where)).orderBy(executionAttempt.id).for('update')
+    const rows = await tx.select({ id: executionAttempt.id, status: executionAttempt.status, startedAt: executionAttempt.startedAt, finishedAt: executionAttempt.finishedAt }).from(executionAttempt).where(and(eq(executionAttempt.projectId, projectId), where)).orderBy(executionAttempt.id).for('update')
     if (rows.length === 0) throw notFound()
     const active = rows.filter((r) => !r.finishedAt)
     if (active.length === 0) throw new AppError('INVALID_STATE', 'すでに終わっています')
     // まだ何も送っていない試行は件数が多いため、まとめて取り消す
-    const untouched = active.filter((r) => r.status === 'READY').map((r) => r.id)
+    const isUntouched = (r: (typeof rows)[number]): boolean => r.status === 'READY' || (r.status === 'PAUSED' && !r.startedAt)
+    const untouched = active.filter(isUntouched).map((r) => r.id)
     if (untouched.length > 0) {
       await tx.execute(sql`update step_execution set status = 'CANCELLED', reason = '利用者が取り消しました', next_check_at = null, finished_at = now(), version = version + 1 where attempt_id = any(${sql.param(untouched)}::uuid[])`)
       await tx.execute(sql`update execution_attempt set intent = 'CANCEL', status = 'CANCELLED', finished_at = now(), version = version + 1 where id = any(${sql.param(untouched)}::uuid[])`)
       await tx.execute(sql`update execution e set latest_verdict = 'PENDING', version = e.version + 1 from execution_attempt a where a.execution_id = e.id and a.id = any(${sql.param(untouched)}::uuid[])`)
     }
-    for (const { id } of active.filter((r) => r.status !== 'READY')) {
+    for (const { id } of active.filter((r) => !isUntouched(r))) {
       const a = (await Attempt.lock(tx, ctx.settings, id))!
       a.row.intent = 'CANCEL'
       await a.commit()
@@ -370,4 +390,108 @@ export async function cancel(ctx: Ctx, projectId: string, target: { batchId: str
     await notify(tx, projectId)
     return { cancelled: active.length }
   })
+}
+
+/** 中断と再開。送信済みの操作は結果を回収してから止まる。待機の条件は、中断中も調べて記録する */
+export async function setPaused(ctx: Ctx, projectId: string, target: { batchId: string } | { attemptId: string }, paused: boolean): Promise<{ changed: number }> {
+  await requireRole(ctx.db, ctx.actor, projectId, 'executor')
+  return ctx.db.transaction(async (tx) => {
+    const one = 'attemptId' in target
+    const t = executionAttempt
+    const rows = await tx.select({ id: t.id, status: t.status, startedAt: t.startedAt, finishedAt: t.finishedAt, intent: t.intent }).from(t).where(and(eq(t.projectId, projectId), one ? eq(t.id, target.attemptId) : eq(t.batchId, target.batchId))).orderBy(t.id).for('update')
+    if (rows.length === 0) throw notFound()
+    const wanted = rows.filter((r) => !r.finishedAt && r.intent === (paused ? 'RUN' : 'PAUSE'))
+    if (wanted.length === 0) throw new AppError('INVALID_STATE', paused ? '中断できる実行がありません。すでに終わったか、中断しています' : '中断している実行がありません')
+    // まだ始まっていない試行は件数が多いため、まとめて変える
+    const idle = wanted.filter((r) => !r.startedAt && (r.status === 'READY' || r.status === 'PAUSED')).map((r) => r.id)
+    if (idle.length > 0) await tx.update(t).set({ intent: paused ? 'PAUSE' : 'RUN', status: paused ? 'PAUSED' : 'READY', version: sql`${t.version} + 1` }).where(sql`${t.id} = any(${sql.param(idle)}::uuid[])`)
+    for (const { id } of wanted.filter((r) => !idle.includes(r.id))) {
+      const a = (await Attempt.lock(tx, ctx.settings, id))!
+      a.row.intent = paused ? 'PAUSE' : 'RUN'
+      await a.commit()
+    }
+    if (!paused) await kick(tx, ctx, wanted.map((r) => r.id))
+    await audit(tx, ctx.actor, { action: paused ? 'run.pause' : 'run.resume', projectId, targetType: one ? 'attempt' : 'batch', targetId: one ? target.attemptId : target.batchId, detail: { attempts: wanted.length } })
+    await notify(tx, projectId)
+    return { changed: wanted.length }
+  })
+}
+
+/** 起動できる工程を、もう一度Workerへ渡す */
+async function kick(tx: Tx, { settings }: Ctx, attemptIds: string[]): Promise<void> {
+  const ready = await tx.select().from(stepExecution).where(and(eq(stepExecution.status, 'READY'), sql`${stepExecution.attemptId} = any(${sql.param(attemptIds)}::uuid[])`))
+  await settings.enqueue(tx, ready.filter((s) => !s.endpointId || gated(s)).map((s) => s.id))
+  for (const id of new Set(ready.flatMap((s) => (s.endpointId && !gated(s) ? [s.endpointId] : [])))) await wake(tx, settings, id)
+}
+
+/** 人が確かめる条件を確定する。ほかの条件が残っていれば、続けて待つ */
+export async function confirmWait(ctx: Ctx, projectId: string, conditionId: string, input: { result: 'ok' | 'ng'; comment: string }): Promise<void> {
+  await requireRole(ctx.db, ctx.actor, projectId, 'executor')
+  await ctx.db.transaction(async (tx) => {
+    const [found] = await tx.select({ stepId: waitCondition.stepExecutionId }).from(waitCondition).innerJoin(stepExecution, eq(stepExecution.id, waitCondition.stepExecutionId)).where(and(eq(waitCondition.id, conditionId), eq(stepExecution.projectId, projectId)))
+    if (!found) throw notFound()
+    const { a, step } = await lockStep(tx, ctx, projectId, found.stepId)
+    const rows = await loadWaits(tx, step.id)
+    const row = rows.find((r) => r.id === conditionId)
+    if (!row) throw notFound()
+    if (row.kind !== 'manual' || step.status !== 'WAITING' || row.satisfiedAt) throw new AppError('INVALID_STATE', 'この確認は、すでに終わっているか、取り消されています。画面を読み込み直してください')
+    const def = a.definition(step) as StepDef & { kind: 'wait' | 'manual' }
+    if (!input.comment && (input.result === 'ng' || (def.kind === 'manual' && def.requireComment))) throw invalid('comment', '確認した内容を入力してください')
+    const evidence: Evidence = { message: input.result === 'ok' ? '確認しました' : '問題があります', result: input.result, comment: await a.mask(input.comment) }
+    Object.assign(row, { lastEvidence: evidence, satisfiedAt: new Date() })
+    if (def.kind === 'wait' && input.result === 'ng') {
+      // 条件が成り立たないと人が判断した。待ち続けても進まない
+      await tx.update(waitCondition).set({ lastEvidence: evidence, lastEvaluatedAt: new Date() }).where(eq(waitCondition.id, row.id))
+      await a.change(step, { type: 'waitFailed' }, { error: { message: `確認の結果、問題がありました: ${evidence.comment}` }, verdict: 'ERROR' })
+    } else {
+      await tx.update(waitCondition).set({ satisfiedAt: row.satisfiedAt, satisfiedBy: ctx.actor.userId, lastEvidence: evidence, lastEvaluatedAt: row.satisfiedAt }).where(eq(waitCondition.id, row.id))
+      if (waitMet(conditionOf(def), rows.map((r) => !!r.satisfiedAt))) await finishWait(a, step, def, rows)
+      else a.due.add(step.id)
+    }
+    await a.commit()
+    await audit(tx, ctx.actor, { action: 'run.confirm_wait', projectId, targetType: 'step_execution', targetId: step.id, detail: { result: input.result } })
+  })
+}
+
+/** 予定の業務日付を過ぎた工程を、現在の業務日付で続ける。同じ日に予定していた残りの工程も動かす */
+export async function acceptDate(ctx: Ctx, projectId: string, stepId: string, input: { comment: string }): Promise<void> {
+  await requireRole(ctx.db, ctx.actor, projectId, 'executor')
+  await ctx.db.transaction(async (tx) => {
+    const { a, step } = await lockStep(tx, ctx, projectId, stepId)
+    const [from, to] = [step.expectedBusinessDate, step.observedBusinessDate]
+    if (step.status !== 'READY' || !from || !to || to <= from) throw new AppError('INVALID_STATE', 'この工程は、業務日付を過ぎた状態ではありません。画面を読み込み直してください')
+    for (const s of a.steps) {
+      if ((s.status !== 'READY' && s.status !== 'BLOCKED') || !s.expectedBusinessDate || s.expectedBusinessDate >= to) continue
+      await tx.update(stepExecution).set({ expectedBusinessDate: to, observedBusinessDate: null, ...(s.status === 'READY' && { nextCheckAt: seconds(60), reason: null }) }).where(eq(stepExecution.id, s.id))
+      s.expectedBusinessDate = to
+      s.observedBusinessDate = null
+      if (s.status === 'READY') a.due.add(s.id)
+    }
+    await a.commit()
+    await audit(tx, ctx.actor, { action: 'run.accept_date', projectId, targetType: 'step_execution', targetId: stepId, detail: { from, to, comment: input.comment } })
+  })
+}
+
+// ---- 対応が必要なこと ----
+
+export type Attention = {
+  kind: 'reconcile' | 'manual' | 'overdue' | 'date_passed'; attemptId: string; stepId: string; caseId: string; specId: string; specKind: string
+  specName: string; caseCode: string; caseName: string; environmentName: string; stepPath: string; message: string | null; since: Date; requestedBy: string
+}
+/** 人が動かないと進まないもの。最新の試行だけを対象にする */
+export async function listAttention({ db, actor }: Ctx, projectId: string, limit: number): Promise<{ items: Attention[]; total: number }> {
+  await requireRole(db, actor, projectId, 'viewer')
+  const { rows } = await db.execute<Omit<Attention, 'since'> & { since: string; total: number }>(sql`
+    select x.kind, a.id as "attemptId", s.id as "stepId", c.id as "caseId", t.id as "specId", t.kind as "specKind", t.name as "specName", c.code as "caseCode", c.name as "caseName", n.name as "environmentName",
+      s.step_path as "stepPath", coalesce(x.message, s.reason) as message, x.since, u.display_name as "requestedBy", count(*) over ()::int as total
+    from execution_attempt a join step_execution s on s.attempt_id = a.id join execution e on e.id = a.execution_id and e.attempt_count = a.attempt_no
+      join test_case c on c.id = e.case_id join test_spec t on t.id = c.spec_id join environment n on n.id = e.environment_id join app_user u on u.id = a.requested_by
+    cross join lateral (
+      select 'reconcile' as kind, null::text as message, s.started_at as since where s.status = 'RECONCILE'
+      union all select 'date_passed', null, coalesce(s.planned_at, a.created_at) where s.status = 'READY' and s.observed_business_date > s.expected_business_date
+      union all (select case when w.deadline_at < now() then 'overdue' else 'manual' end, case when w.kind = 'manual' then w.config->>'label' end, coalesce(s.started_at, a.created_at)
+        from wait_condition w where s.status = 'WAITING' and w.step_execution_id = s.id and w.satisfied_at is null and (w.deadline_at < now() or w.kind = 'manual') order by (w.kind = 'manual') desc limit 1)) x
+    where a.project_id = ${projectId} and a.finished_at is null and a.intent <> 'CANCEL'
+    order by array_position(array['reconcile', 'overdue', 'date_passed', 'manual'], x.kind), x.since limit ${limit}`)
+  return { items: rows.map(({ total: _, ...r }) => ({ ...r, since: new Date(r.since) })), total: rows[0]?.total ?? 0 }
 }

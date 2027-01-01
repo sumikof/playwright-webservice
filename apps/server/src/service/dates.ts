@@ -1,0 +1,43 @@
+import { type Definition, lastDay, parseBusinessDate, todayInTokyo, waitChecks } from '@pws/shared'
+import { and, eq } from 'drizzle-orm'
+import { environment, environmentStateSource } from '../db/schema/index.js'
+import { loadCalendar, spread } from './calendars.js'
+import type { Ctx, Queryable } from './context.js'
+import type { Finding } from './preflight.js'
+import { freshState, readState } from './state.js'
+
+/** D0 から順に並べた業務日付と、予定の実日付 */
+export interface DatePlan { businessDays: string[]; plannedDays: string[] }
+
+/** 業務日付を使う手順なら、開始の前に取得し直しておく。通信するため、トランザクションの外で呼ぶ */
+export async function refreshBusinessDate(ctx: Ctx, environmentId: string, def: Definition, values: readonly unknown[]): Promise<void> {
+  if (lastDay(def, values) !== undefined) await freshState(ctx, environmentId, { kind: 'business_date', key: '' })
+}
+
+/** D0 を決め、使う日付をすべて計算する。日付を使わない手順では plan を返さない */
+export async function planDates(db: Queryable, environmentId: string, def: Definition, values: readonly unknown[], requested?: string): Promise<{ plan?: DatePlan; findings: Finding[] }> {
+  const findings: Finding[] = []
+  const error = (at: string, message: string): void => void findings.push({ level: 'error', at, message })
+  const batches = def.steps.flatMap((s) => (s.kind === 'wait' ? waitChecks(s.condition).flatMap((c) => (c.kind === 'batch' ? [{ at: s.key, name: s.name, key: c.key }] : [])) : []))
+  if (batches.length > 0) {
+    const known = new Set((await db.select({ key: environmentStateSource.key }).from(environmentStateSource).where(and(eq(environmentStateSource.environmentId, environmentId), eq(environmentStateSource.kind, 'batch')))).map((r) => r.key))
+    for (const b of batches) if (!known.has(b.key)) error(b.at, `${b.name}: バッチ「${b.key}」が、この環境に登録されていません`)
+  }
+  const last = lastDay(def, values)
+  if (last === undefined) return { findings }
+  const [env] = await db.select({ calendarId: environment.calendarId }).from(environment).where(eq(environment.id, environmentId))
+  // 直前に取得し直しているため、古さは問わない
+  const now = requested ? undefined : await readState(db, environmentId, { kind: 'business_date', key: '' }, 600)
+  const from = requested ? parseBusinessDate(requested) : now?.state === 'known' ? now.value.date : undefined
+  if (!from) {
+    error('', `開始日（D0）の業務日付が決まりません。${now?.state === 'unknown' ? now.reason : ''}「環境」で業務日付を登録するか、開始日の業務日付を指定してください`)
+    return { findings }
+  }
+  const calendar = env!.calendarId ? await loadCalendar(db, env!.calendarId) : undefined
+  const [business, planned] = [spread(calendar, from, last), spread(calendar, todayInTokyo(), last)]
+  if (typeof business === 'string' || typeof planned === 'string') {
+    error('', typeof business === 'string' ? business : (planned as string))
+    return { findings }
+  }
+  return { plan: { businessDays: business, plannedDays: planned }, findings }
+}

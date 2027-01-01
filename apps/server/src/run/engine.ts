@@ -7,9 +7,11 @@ import type { Settings, Tx } from '../service/context.js'
 import { AppError } from '../service/errors.js'
 import { endpointClient } from '../service/environments.js'
 import { checkSetup, loadTargets } from '../service/preflight.js'
+import { observe, readState } from '../service/state.js'
 import { MASK } from '../verify/evaluate.js'
 import { buildInput } from '../verify/input.js'
 import { Attempt, seconds, type StepRow, wake } from './attempt.js'
+import { evaluateWait, type Need, type Seen } from './wait.js'
 
 /** 単位は秒。根拠は docs/design/execution.md 5章 */
 export const TIMING = {
@@ -25,12 +27,18 @@ export const TIMING = {
   sweepGrace: 3,
   /** 内部エラーの後、やり直すまで */
   postponeDelay: 30,
+  /** 業務日付・バッチの観測を使い回す時間。多数のケースが待っていても、照会はこの間隔に1回程度で済む */
+  stateTtl: 30,
+  statePoll: 60,
+  /** 通知を受けたときに起こす。起こせなかった場合に備えた確認の間隔 */
+  signalPoll: 60,
 }
 const INTERNAL = '処理中に内部エラーが起きました。自動でやり直します'
 export interface EngineDeps { db: Db; settings: Settings; timing?: Partial<typeof TIMING> }
 
 type Submission = typeof stepSubmission.$inferSelect
 interface Send { kind: 'submit' | 'query'; runId?: never; client: PlaywrightApiClient; externalId: string; requestId: string; input: unknown }
+interface Ask { kind: 'ask'; needs: Need[] }
 interface Poll { kind: 'poll'; client: PlaywrightApiClient | EngineError; externalId: string; requestId: string; runId: string }
 
 export class Engine {
@@ -41,8 +49,14 @@ export class Engine {
 
   /** 工程を1歩進める。重複して呼ばれても、状態を確かめてから動くため二度目は何もしない */
   async handle(stepId: string): Promise<void> {
-    const work = await this.locked(stepId, (tx, a, step) => this.next(tx, a, step))
-    if (!work) return
+    const seen: Seen = new Map()
+    let work = await this.locked(stepId, (tx, a, step) => this.next(tx, a, step, seen))
+    if (work?.kind === 'ask') {
+      // 調べた結果を持って、もう一度だけ判断する
+      await Promise.all(work.needs.map(async (n) => seen.set(n.key, await n.run())))
+      work = await this.locked(stepId, (tx, a, step) => this.next(tx, a, step, seen))
+    }
+    if (!work || work.kind === 'ask') return
     // 通信の間は、DBの接続もロックも持たない
     if (work.kind === 'poll') {
       const found = work.client instanceof EngineError ? work.client : await work.client.getRun(work.externalId, work.runId).catch((err: unknown) => {
@@ -67,13 +81,17 @@ export class Engine {
     })
   }
 
-  private async next(tx: Tx, a: Attempt, step: StepRow): Promise<Send | Poll | undefined> {
+  private async next(tx: Tx, a: Attempt, step: StepRow, seen: Seen): Promise<Send | Poll | Ask | undefined> {
     if (step.kind !== 'operation') {
+      if (step.status === 'WAITING') {
+        const needs = await evaluateWait(tx, this.deps, a, step, seen, this.timing)
+        return needs.length > 0 ? { kind: 'ask', needs } : undefined
+      }
       if (step.status === 'READY') await a.commit()
       return undefined
     }
     if (!step.endpointId) return undefined
-    if (step.status === 'READY') return this.claim(tx, a, step, step.endpointId)
+    if (step.status === 'READY') return (await this.gate(tx, a, step, seen)) ?? this.claim(tx, a, step, step.endpointId)
     const sub = await lastSubmission(tx, step.id)
     if (step.status === 'SUBMITTING' && sub && sub.deadlineAt < new Date()) {
       // 送信したWorkerが、応答を記録する前に止まった
@@ -89,6 +107,26 @@ export class Engine {
     return undefined
   }
 
+  /** 環境の業務日付が予定の日でなければ、送らずに待つ。環境の日付は変えない */
+  private async gate(tx: Tx, a: Attempt, step: StepRow, seen: Seen): Promise<Ask | undefined> {
+    const expected = step.expectedBusinessDate
+    if (!expected || a.row.intent !== 'RUN') return undefined
+    const r = await readState(tx, a.environmentId, { kind: 'business_date', key: '' }, seen.has(step.id) ? Infinity : this.timing.stateTtl)
+    if (r.state === 'stale') return { kind: 'ask', needs: [{ key: step.id, run: () => observe(this.deps, r.sourceId, undefined).then(() => undefined) }] }
+    const observed = r.state === 'known' ? r.value.date : null
+    if (observed === expected) {
+      if (step.observedBusinessDate !== observed) {
+        step.observedBusinessDate = observed
+        await tx.update(stepExecution).set({ observedBusinessDate: observed, reason: null, nextCheckAt: null }).where(eq(stepExecution.id, step.id))
+        step.nextCheckAt = null
+      }
+      return undefined
+    }
+    step.observedBusinessDate = observed
+    await a.postpone(step, r.state === 'unknown' ? `送信していません。${r.reason}` : observed! < expected ? `業務日付 ${expected} になるまで送信しません（現在 ${observed}）` : `業務日付が予定の ${expected} を過ぎています（現在 ${observed}）。この日付で続けるか、取り消すかを選んでください`, this.timing.statePoll, { observedBusinessDate: observed })
+    return { kind: 'ask', needs: [] }
+  }
+
   /** 送ったときと同じ接続先・認証。使えなくなっていれば、照会できない状態として扱い、期限で打ち切る */
   private async openSent(tx: Tx, a: Attempt, sub: Submission): Promise<PlaywrightApiClient | EngineError> {
     try {
@@ -101,7 +139,7 @@ export class Engine {
 
   private async target(tx: Tx, a: Attempt, step: StepRow) {
     const def = a.definition(step)
-    return def.kind === 'operation' ? (await loadTargets(tx, a.row.projectId, a.environmentId, { columns: [], steps: [def] })).get(def.operationId) : undefined
+    return def.kind === 'operation' ? (await loadTargets(tx, a.row.projectId, a.environmentId, [def.operationId])).get(def.operationId) : undefined
   }
 
   /** 接続先の枠を取り、要求IDを記録してから送る内容を返す */
@@ -122,7 +160,7 @@ export class Engine {
     if (def.kind !== 'operation') return undefined
     const [requester] = await tx.select({ disabledAt: appUser.disabledAt }).from(appUser).where(eq(appUser.id, a.row.requestedBy))
     if (requester?.disabledAt) return reject('実行した利用者が無効になったため、送信しませんでした')
-    const targets = await loadTargets(tx, a.row.projectId, a.environmentId, { columns: [], steps: [def] })
+    const targets = await loadTargets(tx, a.row.projectId, a.environmentId, [def.operationId])
     const problem = checkSetup({ columns: [], steps: [def] }, targets).find((f) => f.level === 'error')
     if (problem) return reject(problem.message)
     const target = targets.get(def.operationId)!
@@ -231,7 +269,7 @@ export class Engine {
     const due = await db.transaction(async (tx) => {
       const rows = await tx.select({ id: stepExecution.id }).from(stepExecution).where(lt(stepExecution.nextCheckAt, seconds(-this.timing.sweepGrace))).orderBy(stepExecution.nextCheckAt).limit(500).for('update', { skipLocked: true })
       if (rows.length === 0) return 0
-      await tx.update(stepExecution).set({ nextCheckAt: sql`case when ${stepExecution.status} = 'READY' and ${stepExecution.endpointId} is not null then null else ${seconds(this.timing.submitDeadline).toISOString()}::timestamptz end` }).where(inArray(stepExecution.id, rows.map((r) => r.id)))
+      await tx.update(stepExecution).set({ nextCheckAt: sql`case when ${stepExecution.status} = 'READY' and ${stepExecution.endpointId} is not null and ${stepExecution.observedBusinessDate} is not distinct from ${stepExecution.expectedBusinessDate} then null else ${seconds(this.timing.submitDeadline).toISOString()}::timestamptz end` }).where(inArray(stepExecution.id, rows.map((r) => r.id)))
       await settings.enqueue(tx, rows.map((r) => r.id))
       return rows.length
     })
@@ -243,7 +281,8 @@ export class Engine {
   /** 想定外の例外。工程を放置せず、理由を示して少し後にやり直す。同じ失敗を繰り返すときは、接続先を占有し続けないよう終わらせる */
   async postpone(stepId: string): Promise<void> {
     await this.locked(stepId, async (tx, a, step) => {
-      if (step.status !== 'READY' && step.status !== 'RUNNING') return
+      // 待機は、外部に影響を与えないため、そのまま続ける
+      if (step.status !== 'READY' && step.status !== 'RUNNING' && step.status !== 'WAITING') return
       if (step.status === 'READY' && step.reason === INTERNAL) {
         await a.change(step, { type: 'failedLocally' }, { error: { message: '内部エラーのため、送信していません。管理者に連絡してください' }, verdict: 'ERROR' })
         return a.commit()

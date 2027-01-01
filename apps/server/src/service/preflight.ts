@@ -1,13 +1,14 @@
-import { type CellValue, conditionalSteps, type Definition, type ExpandIssue, ruleOf, type SideEffect, UNSET, validateCell, type Values } from '@pws/shared'
+import { type CellValue, conditionalSteps, type Definition, type ExpandIssue, ruleOf, type SideEffect, UNSET, validateCell, type Values, waitChecks } from '@pws/shared'
 import { and, eq, inArray, isNull, or } from 'drizzle-orm'
 import { endpointOperation, environment, environmentValue, operation, operationContract, sharedDataRow, sharedDataSet, systemEndpoint, targetSystem, testCase } from '../db/schema/index.js'
 import { EMPTY_EXPECTED, isMeaningless, SECRET_IN_CHECK } from '../verify/evaluate.js'
 import { buildInput } from '../verify/input.js'
 import { type EnvEntry, resolveBinding, type Scope, type SharedAsset } from '../verify/scope.js'
 import { type Ctx, type Queryable, requireRole } from './context.js'
+import { type DatePlan, planDates, refreshBusinessDate } from './dates.js'
 import { notFound } from './errors.js'
 import { loadExpanded } from './specs.js'
-import { bindingsIn, checksIn, rulesOf } from './steps.js'
+import { bindingsIn, callsOf, checksIn, operationsIn, rulesOf } from './steps.js'
 
 export interface Finding { level: 'error' | 'warning'; /** 工程の参照名、または列の参照名 */ at: string; message: string }
 export interface Assets { shared: Record<string, SharedAsset>; env: Record<string, EnvEntry> }
@@ -39,8 +40,7 @@ export interface Target {
   available: boolean
 }
 /** 工程が使う操作の、その環境での接続先と契約 */
-export async function loadTargets(db: Queryable, projectId: string, environmentId: string, def: Definition): Promise<Map<string, Target>> {
-  const ids = [...new Set(def.steps.flatMap((s) => (s.kind === 'operation' ? [s.operationId] : [])))]
+export async function loadTargets(db: Queryable, projectId: string, environmentId: string, ids: readonly string[]): Promise<Map<string, Target>> {
   if (ids.length === 0) return new Map()
   const rows = await db
     .select({ op: operation, system: targetSystem.name, endpoint: systemEndpoint, contract: operationContract, missingSince: endpointOperation.missingSince })
@@ -49,7 +49,7 @@ export async function loadTargets(db: Queryable, projectId: string, environmentI
     .leftJoin(systemEndpoint, and(eq(systemEndpoint.systemId, operation.systemId), eq(systemEndpoint.environmentId, environmentId)))
     .leftJoin(endpointOperation, and(eq(endpointOperation.operationId, operation.id), eq(endpointOperation.endpointId, systemEndpoint.id)))
     .leftJoin(operationContract, eq(operationContract.id, endpointOperation.contractId))
-    .where(and(eq(operation.projectId, projectId), inArray(operation.id, ids)))
+    .where(and(eq(operation.projectId, projectId), inArray(operation.id, [...ids])))
   return new Map(rows.map((r) => [r.op.id, {
     operationId: r.op.id, kind: r.op.kind, externalId: r.op.externalId, name: r.op.summary || r.op.externalId, sideEffect: r.op.sideEffect, systemName: r.system,
     endpoint: r.endpoint && { id: r.endpoint.id, enabled: r.endpoint.enabled, allowSensitive: r.endpoint.allowSensitive },
@@ -65,12 +65,14 @@ export function checkSetup(def: Definition, targets: ReadonlyMap<string, Target>
   if (def.steps.length === 0) add('error', '', '手順がありません。「手順」で操作を追加してください')
   else if (!def.steps.some((s) => s.assertions.some((a) => a.enabled))) add('warning', '', '検証がないため、合否は決まらず「要確認」になります')
   for (const s of def.steps) {
-    if (s.kind !== 'operation') continue
-    const t = targets.get(s.operationId)
+    for (const call of callsOf(s)) {
+    const t = targets.get(call.operationId)
     if (!t) add('error', s.key, '操作が見つかりません')
     else if (!t.endpoint) add('error', s.key, `この環境に「${t.systemName}」の接続先がありません`)
     else if (!t.endpoint.enabled) add('error', s.key, `「${t.systemName}」の接続先は無効になっています`)
     else if (!t.available) add('error', s.key, `操作「${t.name}」は、この環境では使えません。操作の同期を確認してください`)
+    else if (call.queryOnly && t.kind !== 'query') add('error', s.key, `${s.name}: 待機の条件に使えるのは、照会だけです`)
+    }
   }
   return out
 }
@@ -87,9 +89,10 @@ export function checkCase(def: Definition, targets: ReadonlyMap<string, Target>,
   const scope: Scope = { columns: def.columns, values, ...assets }
   for (const s of def.steps) {
     const from = out.length
-    const t = s.kind === 'operation' ? targets.get(s.operationId) : undefined
-    if (s.kind === 'operation' && t?.contract) {
-      const built = buildInput(s.inputs, t.contract.inputSchema, (b) => resolveBinding(b, scope))
+    for (const call of callsOf(s)) {
+      const t = targets.get(call.operationId)
+      if (!t?.contract) continue
+      const built = buildInput(call.inputs, t.contract.inputSchema, (b) => resolveBinding(b, scope))
       for (const i of built.issues) add(i.level, s.key, `${s.name}の入力 ${i.field}: ${i.message}`)
       if (built.sensitive.length > 0 && t.endpoint && !t.endpoint.allowSensitive) add('error', s.key, `${s.name}: 機密の値（${built.sensitive.join('、')}）を送る許可が、接続先にありません`)
     }
@@ -106,7 +109,8 @@ export function checkCase(def: Definition, targets: ReadonlyMap<string, Target>,
       const sides = [c.expected, c.to].flatMap((b) => (b ? [resolveBinding(b, scope)] : []))
       if (sides.some((r) => r.state === 'ok' && isMeaningless(c, r.value))) add('error', s.key, `${s.name}: ${EMPTY_EXPECTED}`)
     }
-    for (const b of [...(s.kind === 'set_variable' ? s.set.map((v) => v.value) : []), ...checks]) {
+    const signals = s.kind === 'wait' ? waitChecks(s.condition).flatMap((c) => (c.kind === 'signal' ? [c.key] : [])) : []
+    for (const b of [...(s.kind === 'set_variable' ? s.set.map((v) => v.value) : []), ...signals, ...checks]) {
       const r = resolveBinding(b, scope)
       if (r.state === 'missing') add('error', s.key, `${s.name}: ${r.message}`)
     }
@@ -124,11 +128,14 @@ export interface CheckResult {
   /** 業務データを変更しうる操作 */
   writes: { name: string; unclassified: boolean }[]
   setup: Finding[]
+  /** 業務日付を使う手順の、D0 からの日付。使わなければ null */
+  dates: DatePlan | null
   /** 問題のあるケースだけ */
   cases: { id: string; findings: Finding[] }[]
 }
 
-export async function checkSpec({ db, actor }: Ctx, projectId: string, specId: string, input: { environmentId: string; caseIds: string[] }): Promise<CheckResult> {
+export async function checkSpec(ctx: Ctx, projectId: string, specId: string, input: { environmentId: string; caseIds: string[]; businessDate?: string | undefined }): Promise<CheckResult> {
+  const { db, actor } = ctx
   await requireRole(db, actor, projectId, 'viewer')
   const [env] = await db.select({ id: environment.id }).from(environment).where(and(eq(environment.projectId, projectId), eq(environment.id, input.environmentId), isNull(environment.archivedAt)))
   if (!env) throw notFound()
@@ -138,12 +145,15 @@ export async function checkSpec({ db, actor }: Ctx, projectId: string, specId: s
     .where(and(eq(testCase.projectId, projectId), eq(testCase.specId, specId), isNull(testCase.deletedAt), inArray(testCase.id, input.caseIds)))
   if (cases.length !== new Set(input.caseIds).size) throw notFound()
   const { definition: def, issues } = await loadExpanded(db, projectId, specId)
-  const [targets, assets] = await Promise.all([loadTargets(db, projectId, input.environmentId, def), loadAssets(db, projectId, input.environmentId)])
-  const setup = checkSetup(def, targets, issues)
+  const [targets, assets] = await Promise.all([loadTargets(db, projectId, input.environmentId, operationsIn(def)), loadAssets(db, projectId, input.environmentId)])
+  const values = cases.map((c) => c.values)
+  if (!input.businessDate) await refreshBusinessDate(ctx, input.environmentId, def, values)
+  const dates = await planDates(db, input.environmentId, def, values, input.businessDate)
+  const setup = [...checkSetup(def, targets, issues), ...dates.findings]
   const checked = cases.map((c) => ({ id: c.id, findings: checkCase(def, targets, assets, c.values) }))
   const blocked = checked.filter((c) => c.findings.some((f) => f.level === 'error')).length
   return {
-    total: cases.length, runnable: setup.some((f) => f.level === 'error') ? 0 : cases.length - blocked, setup, cases: checked.filter((c) => c.findings.length > 0),
+    total: cases.length, runnable: setup.some((f) => f.level === 'error') ? 0 : cases.length - blocked, setup, dates: dates.plan ?? null, cases: checked.filter((c) => c.findings.length > 0),
     writes: [...targets.values()].filter((t) => t.sideEffect !== 'read').map((t) => ({ name: t.name, unclassified: t.sideEffect === 'unclassified' })),
   }
 }

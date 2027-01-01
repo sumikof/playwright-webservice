@@ -14,6 +14,7 @@ import { type App, errorSchema, newRouter } from './kit.js'
 import { adminRoutes } from './routes/admin.js'
 import { assetRoutes } from './routes/assets.js'
 import { runRoutes } from './routes/runs.js'
+import { scenarioRoutes } from './routes/scenario.js'
 import { environmentRoutes } from './routes/environments.js'
 import { authenticate, authRoutes, loginRoute } from './routes/auth.js'
 
@@ -104,6 +105,7 @@ export function createApp({ logger, db, settings, events, checkReady, webRoot }:
   environmentRoutes(app)
   assetRoutes(app)
   runRoutes(app, events)
+  scenarioRoutes(app)
 
   app.all('/api/*', (c) => c.notFound())
   if (webRoot) app.use(serveStatic({ root: webRoot }))
