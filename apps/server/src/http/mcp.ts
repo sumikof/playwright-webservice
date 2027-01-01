@@ -283,7 +283,7 @@ const TOOLS: Tool[] = [
     },
   }),
   tool({
-    name: 'control_run', role: 'executor', write: true, title: '中断・再開・取消・失敗の再実行', description: '実行全体（batchId）か1つの試行（attemptId）を操作する。rerun_failed は、batchId の中で結果が FAIL か ERROR のケースを実行し直す。同じ環境で後から実行し直したケースは含めない（idempotencyKey が必要）。バックアップから復元した実行は、人が画面から再開する。結果が不明な工程は再実行されず、人が画面で確定する。',
+    name: 'control_run', role: 'executor', write: true, title: '中断・再開・取消・失敗の再実行', description: '実行全体（batchId）か1つの試行（attemptId）を操作する。rerun_failed は、batchId の中で結果が FAIL か ERROR のケースを実行し直す。同じ環境で後から実行し直したケースは含めない（idempotencyKey が必要）。バックアップから復元した実行は、人が画面から再開するか実行し直す。結果が不明な工程は再実行されず、人が画面で確定する。',
     input: { dryRun, action: z.enum(['pause', 'resume', 'cancel', 'rerun_failed']), batchId: id.optional(), attemptId: id.optional(), idempotencyKey: z.string().min(8).max(200).optional() },
     run: async (call, a) => {
       if ((a.batchId === undefined) === (a.attemptId === undefined)) throw invalid('batchId か attemptId のどちらか一方を指定してください')

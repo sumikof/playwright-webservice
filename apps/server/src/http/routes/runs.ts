@@ -21,6 +21,7 @@ const start = z.object({
     .openapi({ description: '条件で選ぶ場合。expectedCount が実際の件数と違えば 409' }),
   businessDate: z.iso.date().optional().openapi({ description: '開始日（D0）の業務日付。省略時は環境の現在の業務日付' }),
   fresh: z.boolean().default(false).openapi({ description: 'true は新しい実行。false は再実行とし、初回の結果を残す' }),
+  confirmedRestored: z.boolean().optional().openapi({ description: 'バックアップから復元したケースについて、復元した時点の後に登録されたデータがないことを確かめた' }),
 }).refine((v) => (v.caseIds === undefined) !== (v.filter === undefined), { message: 'caseIds か filter のどちらか一方を指定してください', path: ['caseIds'] }).openapi('RunStart')
 const batch = z.object({
   id: uuid, planId: uuid.nullable(), specId: uuid, specKind: z.string(), specName: z.string(), environmentName: z.string(), requestedBy: z.string(), createdAt: timestamp, total: z.number(), finished: z.number(), needsAttention: z.number(), paused: z.number(), restored: z.number(), verdicts: z.partialRecord(verdict, z.number()), manual: z.number(),

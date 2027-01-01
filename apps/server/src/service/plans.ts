@@ -8,7 +8,7 @@ import { type DatePlan, lastUsedDay, planDates, refreshBusinessDate } from './da
 import { requireEnvironment } from './environments.js'
 import { AppError, conflict, invalid, notFound, uniqueOr } from './errors.js'
 import { once } from './idempotency.js'
-import { type Assets, checkSetup, loadAssets, loadTargets } from './preflight.js'
+import { type Assets, checkSetup, loadAssets, loadTargets, restoredCases } from './preflight.js'
 import { freeze, lockRevisions } from './revisions.js'
 import { freezeAssets, type Planned, start, type StartResult } from './runs.js'
 import { definitionHash, loadExpanded, lockProcedures } from './specs.js'
@@ -273,14 +273,14 @@ async function loadPlanned(db: Queryable, planId: string, caseIds: readonly stri
 export interface PlanCheck {
   /** いま固定している版で実行できるケースの数 */ total: number; executed: number
   writes: { name: string; unclassified: boolean }[]; setup: { specId: string; level: 'error' | 'warning'; message: string }[]
-  /** 仕様ごとの、D0 からの日付。最も長いものを返す */ dates: DatePlan | null; dated: boolean
+  /** 仕様ごとの、D0 からの日付。最も長いものを返す */ dates: DatePlan | null; dated: boolean; /** バックアップから復元した後、まだ確かめていない件数 */ restored: number
 }
 /** 実行の前に、固定した版と環境を調べる */
 export async function checkPlan(ctx: Ctx, projectId: string, id: string, input: { caseIds?: string[] | undefined; businessDate?: string | undefined }): Promise<PlanCheck> {
   const { db } = ctx
   await requireRole(db, ctx.actor, projectId, 'executor')
   const plan = await getPlan(ctx, projectId, id)
-  const out: PlanCheck = { total: 0, executed: 0, writes: [], setup: [], dates: null, dated: false }
+  const out: PlanCheck = { total: 0, executed: 0, writes: [], setup: [], dates: null, dated: false, restored: 0 }
   const writes = new Map<string, PlanCheck['writes'][number]>()
   for (const g of await loadPlanned(db, id, input.caseIds)) {
     const values = g.cases.map((c) => c.values)
@@ -290,6 +290,7 @@ export async function checkPlan(ctx: Ctx, projectId: string, id: string, input: 
     for (const t of targets.values()) if (t.sideEffect !== 'read') writes.set(t.name, { name: t.name, unclassified: t.sideEffect === 'unclassified' })
     out.setup.push(...[...checkSetup(g.def, targets), ...dates.findings].map((f) => ({ specId: g.specId, level: f.level, message: f.message })))
     out.total += g.cases.length
+    out.restored += (await restoredCases(db, plan.environmentId, g.cases.map((c) => c.id))).length
     out.dated ||= lastUsedDay(g.def, values, g.assets) !== undefined
     if ((dates.plan?.businessDays.length ?? 0) > (out.dates?.businessDays.length ?? 0)) out.dates = dates.plan!
   }
@@ -297,7 +298,7 @@ export async function checkPlan(ctx: Ctx, projectId: string, id: string, input: 
   return { ...out, executed: rows[0]!.n, writes: [...writes.values()] }
 }
 
-export interface PlanRunInput { caseIds?: string[] | undefined; fresh: boolean; businessDate?: string | undefined }
+export interface PlanRunInput { caseIds?: string[] | undefined; fresh: boolean; businessDate?: string | undefined; confirmedRestored?: boolean | undefined }
 export type PlanRunResult = { batches: (StartResult & { specId: string })[]; /** 仕様の全体が始められなかった理由 */ failed: { specId: string; reason: string }[] }
 /** 固定した版で実行する。1回の実行操作の対象は1つのテスト仕様なので、仕様ごとに分けて始める */
 export async function runPlan(ctx: Ctx, projectId: string, id: string, key: string, input: PlanRunInput): Promise<PlanRunResult> {
@@ -313,7 +314,7 @@ export async function runPlan(ctx: Ctx, projectId: string, id: string, key: stri
     // 仕様の数が違う順でロックして互いに待ち合わないよう、いつも同じ順に始める
     for (const g of groups.sort((a, b) => a.specId.localeCompare(b.specId))) {
       try {
-        const r = await tx.transaction((sp) => start(sp, ctx, role, projectId, `${key}:${g.specId}`, { specId: g.specId, environmentId: locked.environmentId, caseIds: g.cases.map((c) => c.id), fresh: input.fresh, businessDate: input.businessDate }, g))
+        const r = await tx.transaction((sp) => start(sp, ctx, role, projectId, `${key}:${g.specId}`, { specId: g.specId, environmentId: locked.environmentId, caseIds: g.cases.map((c) => c.id), fresh: input.fresh, confirmedRestored: input.confirmedRestored, businessDate: input.businessDate }, g))
         out.batches.push({ specId: g.specId, ...r })
       } catch (err) {
         if (!(err instanceof AppError)) throw err

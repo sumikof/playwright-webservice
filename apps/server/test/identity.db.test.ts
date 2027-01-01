@@ -179,6 +179,21 @@ describe('外部の認証', () => {
     expect((await admin.post(`/api/v1/pending-identities/${(await pending()).id}/accept`, {})).body).toEqual({ userId: me.id })
     expect(await pending()).toBeUndefined()
   })
+  it('登録と本人のログインが重なっても、互いに待ち合わない。同時の正しいログインを拒まない', async () => {
+    const admin = await h.user({ systemAdmin: true })
+    for (let n = 0; n < 15; n++) {
+      auth.unknownUser = 'reject'
+      const name = `race${n}`
+      person(name)
+      await ldapLogin(name)
+      const { id } = await pendingOf(admin, name)
+      auth.unknownUser = n % 2 ? 'create' : 'reject'
+      const [accepted, ...logins] = await Promise.all([admin.post(`/api/v1/pending-identities/${id}/accept`), ldapLogin(name), ldapLogin(name)])
+      expect([200, 404]).toContain(accepted.status)
+      for (const l of logins) expect([204, 403]).toContain(l.res.status)
+      expect((await Promise.all([1, 2, 3, 4].map(() => ldapLogin(name)))).map((l) => l.res.status)).toEqual([204, 204, 204, 204])
+    }
+  })
   it('一括の結び付けの間も、ほかの人はログインできる', async () => {
     auth.unknownUser = 'create'
     person('kato')

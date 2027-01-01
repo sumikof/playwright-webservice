@@ -45,7 +45,7 @@ export async function listAudit(ctx: Ctx, projectId: string | null, q: AuditFilt
   await authorize(ctx, projectId)
   const [, at, id] = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z)_([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(q.cursor ?? '') ?? []
   // 2月30日のような日付は、読み替えずに拒む
-  if (q.cursor && (!at || Number.isNaN(Date.parse(at)) || new Date(at).toISOString().slice(0, 19) !== at.slice(0, 19))) throw new AppError('VALIDATION_FAILED', '続きの位置が正しくありません')
+  if (q.cursor && (!at || at.startsWith('0000') || Number.isNaN(Date.parse(at)) || new Date(at).toISOString().slice(0, 19) !== at.slice(0, 19))) throw new AppError('VALIDATION_FAILED', '続きの位置が正しくありません')
   const rows = await select(ctx.db, projectId, q, q.limit + 1, at && id ? { at, id } : undefined)
   const last = rows[q.limit - 1]
   return { items: rows.slice(0, q.limit), nextCursor: rows.length > q.limit ? `${last!.at}_${last!.id}` : null }

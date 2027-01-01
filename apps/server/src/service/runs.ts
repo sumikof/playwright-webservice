@@ -15,7 +15,7 @@ import { audit, type Ctx, requireRole, type Tx } from './context.js'
 import { requireEnvironment } from './environments.js'
 import { AppError, invalid, notFound } from './errors.js'
 import { once } from './idempotency.js'
-import { type Assets, checkCase, checkSetup, type Finding, loadAssets, loadTargets, pickEnv } from './preflight.js'
+import { type Assets, checkCase, checkSetup, type Finding, loadAssets, loadTargets, pickEnv, restoredCases } from './preflight.js'
 import { freeze, lockRevisions } from './revisions.js'
 import { type FailureView, loadRecords, recordReview, type ReviewView } from './reviews.js'
 import { definitionHash, loadExpanded, lockProcedures } from './specs.js'
@@ -32,6 +32,8 @@ export interface StartInput {
   fresh: boolean
   /** 開始日（D0）の業務日付。省略時は環境の現在の業務日付 */
   businessDate?: string | undefined
+  /** バックアップから復元した後に登録されたデータがないことを、業務画面で確かめた */
+  confirmedRestored?: boolean | undefined
 }
 export type StartResult = { batchId: string; started: number; skipped: { id: string; reason: string }[] }
 
@@ -102,6 +104,13 @@ export async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole,
   })
   if (runnable.length === 0) throw new AppError('VALIDATION_FAILED', `実行できるケースがありません。${skipped[0]!.reason}`, { issues: skipped.slice(0, 100).map((s) => ({ path: s.id, message: s.reason })) })
 
+  const restored = await restoredCases(tx, environmentId, runnable.map((c) => c.id))
+  if (restored.length > 0) {
+    if (actor.token) throw new AppError('FORBIDDEN', `バックアップから復元した後、まだ確かめていないケースが${restored.length.toLocaleString()}件あります。人が業務画面を確かめて、画面から実行してください`)
+    if (!input.confirmedRestored) throw new AppError('INVALID_STATE', `バックアップから復元した後、まだ確かめていないケースが${restored.length.toLocaleString()}件あります。復元した時点の後に登録されたデータがないことを、業務画面で確かめてください`)
+    await tx.execute(sql`update execution_attempt a set restored_at = null from execution e where e.id = a.execution_id and a.restored_at is not null and e.environment_id = ${environmentId} and e.case_id = any(${sql.param(restored)}::uuid[])`)
+  }
+
   const { userId } = actor
   const specRevisionId = planned?.specRevisionId ?? (await freeze(tx, projectId, userId, 'spec', [{ assetId: specId, hash: definitionHash(def), content: def }])).get(specId)!
   const caseRevisions = planned ? new Map(planned.cases.map((c) => [c.id, c.revisionId])) : await freeze(tx, projectId, userId, 'case', runnable.map((c) => ({ assetId: c.id, hash: c.hash, content: { values: c.values } })))
@@ -148,7 +157,7 @@ export async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole,
     for (const part of chunks(links)) await tx.insert(attemptAsset).values(part)
   }
   for (const id of new Set(def.steps.flatMap((s) => (entries.has(s.key) && !local.has(s.key) && s.kind === 'operation' ? [targets.get(s.operationId)!.endpoint!.id] : [])))) await wake(tx, settings, id)
-  await audit(tx, actor, { action: 'run.start', projectId, targetType: 'batch', targetId: batchId, detail: { specId, environmentId, cases: runnable.length, skipped: skipped.length } })
+  await audit(tx, actor, { action: 'run.start', projectId, targetType: 'batch', targetId: batchId, detail: { specId, environmentId, cases: runnable.length, skipped: skipped.length, ...(restored.length > 0 && { confirmedRestored: restored.length }) } })
   await notify(tx, projectId)
   return { batchId, started: runnable.length, skipped }
 }
@@ -198,7 +207,8 @@ export async function listBatchAttempts({ db, actor }: Ctx, projectId: string, b
   const [batch] = await db.select({ id: runBatch.id }).from(runBatch).where(and(eq(runBatch.projectId, projectId), eq(runBatch.id, batchId)))
   if (!batch) throw notFound()
   return db
-    .select({ id: executionAttempt.id, caseId: execution.caseId, caseCode: testCase.code, caseName: testCase.name, attemptNo: executionAttempt.attemptNo, status: executionAttempt.status, verdict: executionAttempt.verdict, manualVerdict: executionAttempt.manualVerdict, startedAt: executionAttempt.startedAt, finishedAt: executionAttempt.finishedAt, isLatest: sql<boolean>`${executionAttempt.attemptNo} = ${execution.attemptCount}` })
+    .select({ id: executionAttempt.id, caseId: execution.caseId, caseCode: testCase.code, caseName: testCase.name, attemptNo: executionAttempt.attemptNo, status: executionAttempt.status, verdict: executionAttempt.verdict, manualVerdict: executionAttempt.manualVerdict, startedAt: executionAttempt.startedAt, finishedAt: executionAttempt.finishedAt, isLatest: sql<boolean>`${executionAttempt.attemptNo} = ${execution.attemptCount} and not exists (
+        select 1 from execution n where n.case_id = ${execution.caseId} and n.environment_id = ${execution.environmentId} and n.created_at > ${execution.createdAt} and n.plan_item_id is not distinct from ${execution.planItemId})` })
     .from(executionAttempt)
     .innerJoin(execution, eq(execution.id, executionAttempt.executionId))
     .innerJoin(testCase, eq(testCase.id, execution.caseId))
@@ -394,7 +404,7 @@ export async function retryStep(ctx: Ctx, projectId: string, stepId: string, inp
     if (a.row.intent === 'PAUSE' && !a.row.finishedAt) throw new AppError('INVALID_STATE', '中断しています。再開してから、やり直してください')
     // 中断の途中でエラーになって終わった。やり直しは、続きを進める指示でもある
     a.row.intent = 'RUN'
-    if (a.row.restoredAt && !input.confirmedNotExecuted) throw invalid('confirmedNotExecuted', 'バックアップから復元した実行です。この工程より後も含めて、復元した時点の後に登録されたデータがないことを、業務画面で確かめてください')
+    if (a.row.restoredAt && !input.confirmedNotExecuted) throw invalid('confirmedNotExecuted', 'バックアップから復元した実行です。この実行の全ての工程について、復元した時点の後に登録されたデータがないことを、業務画面で確かめてください')
     a.row.restoredAt = null
     if (step.outcomeUncertain && !input.confirmedNotExecuted) throw invalid('confirmedNotExecuted', '業務データが更新された可能性があります。未登録であることを確かめてください')
     // lockStep が実行をロックした後に調べる。同時に始まった新しい実行も見つかる

@@ -129,6 +129,10 @@ export async function listPending({ db, actor }: Ctx): Promise<PendingView[]> {
 export async function acceptPending({ db, actor }: Ctx, id: string, userId: string | undefined): Promise<{ userId: string }> {
   requireSystemAdmin(actor)
   return db.transaction(async (tx) => {
+    // ログインと同じ順（人、記録）にロックする
+    const [found] = await tx.select({ issuer: pendingIdentity.issuer, subject: pendingIdentity.subject }).from(pendingIdentity).where(eq(pendingIdentity.id, id))
+    if (!found) throw notFound()
+    await lockIdentity(tx, found.issuer, found.subject)
     const [p] = await tx.select().from(pendingIdentity).where(eq(pendingIdentity.id, id)).for('update')
     if (!p) throw notFound()
     const who = { ...p, provider: p.provider as External['provider'] }
@@ -136,7 +140,6 @@ export async function acceptPending({ db, actor }: Ctx, id: string, userId: stri
       await link(tx, actor, userId, who)
       return { userId }
     }
-    await lockIdentity(tx, p.issuer, p.subject)
     const [known] = await tx.select({ userId: userIdentity.userId }).from(userIdentity).where(and(eq(userIdentity.issuer, p.issuer), eq(userIdentity.subject, p.subject)))
     if (known) {
       // 待つ間に、別の方法で利用者になっていた

@@ -887,6 +887,31 @@ describe('バックアップからの復元', () => {
     await drain()
     expect(await s.attempt(id)).toMatchObject({ restored: false })
   })
+  it('取り消して実行し直しても、人が確かめるまで送らない。APIトークンでは実行し直せない', async () => {
+    const s = await setup({ maxConcurrency: 1 })
+    const [bad, wait, other] = await s.addCases(ok('CRASH'), ok('B'), ok('C')) as [string, string, string]
+    await s.run([bad]); await drain()
+    await s.run([wait]); jobs.length = 0
+    await afterRestore(t.db)
+    await s.p.executor.login(); await s.p.viewer.login()
+    const token = (await s.p.executor.post(`${s.p.base}/tokens`, { name: 'CI', scope: 'api', role: 'executor', days: 30 })).body.token as string
+    expect((await s.p.executor.post(`${s.p.base}/attempts/${(await s.attempt(wait)).id}/cancel`)).status).toBe(200)
+    const before = submits().length
+    for (const fresh of [false, true]) for (const more of [{}, { confirmedRestored: true }]) {
+      const r = await h.app.request(`${s.p.base}/batches`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'idempotency-key': crypto.randomUUID() }, body: JSON.stringify({ specId: s.specId, environmentId: s.envId, caseIds: [bad, wait], fresh, ...more }) })
+      expect(r.status).toBe(403)
+      if (!('confirmedRestored' in more)) expect((await s.run([bad, wait], { fresh })).body.error.message).toContain('2件')
+    }
+    expect((await s.p.executor.post(`${s.p.base}/specs/${s.specId}/check`, { environmentId: s.envId, caseIds: [bad, wait, other] })).body.restored).toBe(2)
+    expect((await s.run([other])).body.started).toBe(1)
+    await drain()
+    expect(submits()).toHaveLength(before + 1)
+    expect((await s.run([bad, wait], { confirmedRestored: true })).body.started).toBe(2)
+    await drain()
+    expect((await s.attempt(wait)).verdict).toBe('PASS')
+    // 確かめた後は、もう尋ねない
+    expect((await s.run([bad, wait])).body.started).toBe(2)
+  })
   it('証跡の記録とファイルを照合し、指定したときだけ直す。最近のファイルと、別のものには触らない', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'pws-restore-'))
     const store = new FileArtifactStore(dir)

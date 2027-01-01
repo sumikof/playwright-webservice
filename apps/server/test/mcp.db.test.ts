@@ -230,6 +230,10 @@ describe('実行', () => {
     // 同じ環境で後から実行し直したケースは、もう含めない
     await run([b])
     expect((await again()).body.started).toBe(1)
+    // 新しい実行として数え直したケースも、後から実行し直したものとして扱う
+    await spec.run([a], { fresh: true })
+    await finish()
+    expect((await again()).body.started).toBe(0)
   })
   it('確かめるだけの実行が業務日付を取得し直しても、同じ時のほかの人の実行は、新しい日付で始まる', async () => {
     const x = await w.setup(); await x.withDates()

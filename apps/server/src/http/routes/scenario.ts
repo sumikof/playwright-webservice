@@ -203,14 +203,14 @@ export function scenarioRoutes(app: App): void {
     method: 'post', path: `${P}/plans/{id}/check`, summary: '実行する前に、固定した版と環境を調べる', request: { params: param, body: body(z.object({ caseIds: z.array(uuid).min(1).max(20_000).optional(), businessDate: day.optional() })) },
     responses: ok(z.object({
       total: z.number(), executed: z.number().openapi({ description: 'この計画で、すでに実行したことのある件数' }), writes: z.array(z.object({ name: z.string(), unclassified: z.boolean() })), setup: z.array(z.object({ specId: uuid, level: z.enum(['error', 'warning']), message: z.string() })),
-      dates: z.object({ businessDays: z.array(z.string()), plannedDays: z.array(z.string()) }).nullable(), dated: z.boolean(),
+      dates: z.object({ businessDays: z.array(z.string()), plannedDays: z.array(z.string()) }).nullable(), dated: z.boolean(), restored: z.number(),
     })),
   }), async (c) => {
     const { pid, id } = c.req.valid('param')
     return c.json(await plans.checkPlan(ctxOf(c), pid, id, c.req.valid('json')), 200)
   })
   app.openapi(createRoute({
-    method: 'post', path: `${P}/plans/{id}/run`, summary: '固定した版で実行する', request: { params: param, headers: idempotencyKey, body: body(z.object({ caseIds: z.array(uuid).min(1).max(20_000).optional(), fresh: z.boolean().default(false), businessDate: day.optional() })) },
+    method: 'post', path: `${P}/plans/{id}/run`, summary: '固定した版で実行する', request: { params: param, headers: idempotencyKey, body: body(z.object({ caseIds: z.array(uuid).min(1).max(20_000).optional(), fresh: z.boolean().default(false), businessDate: day.optional(), confirmedRestored: z.boolean().optional().openapi({ description: 'バックアップから復元したケースについて、復元した時点の後に登録されたデータがないことを確かめた' }) })) },
     responses: ok(z.object({ batches: z.array(z.object({ specId: uuid, batchId: uuid, started: z.number(), skipped: z.array(z.object({ id: uuid, reason: z.string() })) })), failed: z.array(z.object({ specId: uuid, reason: z.string() })) })),
   }), async (c) => {
     const { pid, id } = c.req.valid('param')

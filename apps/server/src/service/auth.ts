@@ -83,11 +83,12 @@ export async function login(db: Db, origin: Origin, input: { loginName: string; 
 export async function throttled<T>(db: Db, issuer: string, name: string, work: () => Promise<T | undefined>): Promise<T | undefined> {
   const t = loginThrottle
   const key = digest(`${issuer}\n${name.trim().toLowerCase()}`)
-  await db.insert(t).values({ key }).onConflictDoNothing()
   const next = sql`case when ${t.lockedUntil} is null then ${t.failedCount} + 1 else 1 end`
-  const taken = await db.update(t)
-    .set({ failedCount: next, lockedUntil: sql`case when ${next} >= ${MAX_FAILURES} then now() + ${minutes(LOCK_MINUTES)} end`, updatedAt: new Date() })
-    .where(and(eq(t.key, key), sql`(${t.lockedUntil} is null or ${t.lockedUntil} <= now())`)).returning({ key: t.key })
+  // 1つの文で行う。分けると、同時に成功したログインが行を消し、正しいパスワードを拒むことがある
+  const taken = await db.insert(t).values({ key, failedCount: 1 }).onConflictDoUpdate({
+    target: t.key, setWhere: sql`${t.lockedUntil} is null or ${t.lockedUntil} <= now()`,
+    set: { failedCount: next, lockedUntil: sql`case when ${next} >= ${MAX_FAILURES} then now() + ${minutes(LOCK_MINUTES)} end`, updatedAt: new Date() },
+  }).returning({ key: t.key })
   if (taken.length === 0) return undefined
   // 認証サーバーにつながらない間の試みは、失敗に数えない
   const giveBack = (): Promise<unknown> => db.update(t).set({ failedCount: sql`greatest(${t.failedCount} - 1, 0)`, lockedUntil: null }).where(eq(t.key, key))

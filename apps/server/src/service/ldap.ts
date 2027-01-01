@@ -29,8 +29,8 @@ export function accountOf(input: string, domain: string): string | undefined {
   const at = name.lastIndexOf('@')
   if (at >= 0 && name.slice(at + 1).toLowerCase() !== domain.toLowerCase()) return undefined
   const account = (at < 0 ? name : name.slice(0, at)).trim()
-  // ADのアカウント名に使えない文字
-  return account === '' || /["/\\[\]:;|=,+*?<>@\p{Cc}]/u.test(account) ? undefined : account
+  // ADのアカウント名に使えない文字と、見えない文字。ADは見えない文字を無視して比べることがある
+  return account === '' || /["/\\[\]:;|=,+*?<>@\p{C}\p{Default_Ignorable_Code_Point}]/u.test(account) ? undefined : account
 }
 /** 試した回数を数える単位。ADが同じ人とみなす書き方（大文字・全角・アクセント記号・空白）を1つにまとめる */
 export const accountKey = (account: string): string => account.normalize('NFKD').replace(/\p{M}/gu, '').replace(/\s+/g, ' ').toLowerCase()
@@ -88,7 +88,9 @@ export class LdapDirectory implements Directory {
       filter: `(&(objectClass=user)(!(objectClass=computer))(sAMAccountName=${escapeFilter(account)}))`, sizeLimit: 2,
       attributes: ['objectGUID', 'sAMAccountName', 'displayName', 'mail'], explicitBufferAttributes: ['objectGUID'],
     })
-    return searchEntries.length === 1 ? searchEntries[0] : undefined
+    const [e] = searchEntries
+    // ADが同じとみなしても、試した回数を別に数えている書き方なら受けない
+    return searchEntries.length === 1 && accountKey(first(e!.sAMAccountName) ?? '') === accountKey(account) ? e : undefined
   }
 
   private async describe(client: Client, e: Entry): Promise<External> {

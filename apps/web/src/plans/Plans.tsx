@@ -2,7 +2,7 @@ import { type AttemptStatus, type CellValue, hasRole, type ProjectRole, todayInT
 import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { api, ApiError, messageOf } from '../api'
 import { RecordSelected } from '../cases/Records'
-import { AttemptResult } from '../cases/ResultPanel'
+import { AttemptResult, RESTORED } from '../cases/ResultPanel'
 import { useRunEvents } from '../cases/runEvents'
 import { type Dates, StartDate, useStartCheck } from '../cases/startCheck'
 import { ErrorNote, Field, Form, type Values } from '../form'
@@ -177,10 +177,10 @@ function PlanActions({ projectId, base, plan, role, canEdit, rows, actions: { ta
       setBusy(false)
     }
   }
-  const run = (ids: string[], fresh: boolean, businessDate?: string): void => {
+  const run = (ids: string[], fresh: boolean, businessDate: string | undefined, confirmedRestored: boolean): void => {
     setStarting(undefined)
     void act(async () => {
-      const body = { caseIds: ids, fresh, ...(businessDate && { businessDate }) }
+      const body = { caseIds: ids, fresh, ...(businessDate && { businessDate }), ...(confirmedRestored && { confirmedRestored }) }
       // 応答を失ったときは、同じ内容の押し直しを同じ要求として扱う
       const same = JSON.stringify(body)
       const key = lost.current?.body === same ? lost.current.key : crypto.randomUUID()
@@ -213,7 +213,7 @@ function PlanActions({ projectId, base, plan, role, canEdit, rows, actions: { ta
       <button disabled={busy || targets.size === 0} onClick={() => confirm(`選んだ${targets.size.toLocaleString()}件を、計画の対象から外しますか？ 結果は残ります`) && void act(async () => `${(await api<{ removed: number }>('POST', `${base}/items/batchUpdate`, { body: { removeCaseIds: [...targets] } })).removed.toLocaleString()}件を外しました`)}>対象から外す</button>
       <button className={plan.status === 'draft' || plan.unfrozen > 0 ? 'primary' : ''} disabled={busy || plan.items === 0} onClick={freeze}>{plan.status === 'draft' ? '版を固定して開始' : `改訂を取り込む${plan.outdated + plan.unfrozen > 0 ? `（${(plan.outdated + plan.unfrozen).toLocaleString()}件）` : ''}`}</button>
     </>}
-    {starting && <PlanStart {...{ plan }} first={starting.check} count={starting.ids.length} inspect={(date) => inspect(starting.ids, date)} onClose={() => setStarting(undefined)} onStart={(fresh, date) => run(starting.ids, fresh, date)} />}
+    {starting && <PlanStart {...{ plan }} first={starting.check} count={starting.ids.length} inspect={(date) => inspect(starting.ids, date)} onClose={() => setStarting(undefined)} onStart={(fresh, date, seen) => run(starting.ids, fresh, date, seen)} />}
     {scheduling && <ScheduleDialog {...{ projectId, base }} caseIds={scheduling} period={{ from: plan.startsOn, to: plan.endsOn }} onClose={() => setScheduling(undefined)} onDone={(text) => { setScheduling(undefined); notify({ text, tone: 'info' }); onChanged() }} />}
     {rows.length > 0 && <PlanFiles {...{ base, role, notify }} specs={[...new Map(rows.map((r) => [r.state.specId, { id: r.state.specId, name: r.state.specName }])).values()]} />}
     {canEdit && <button onClick={onEdit}>設定…</button>}
@@ -221,12 +221,13 @@ function PlanActions({ projectId, base, plan, role, canEdit, rows, actions: { ta
   </>
 }
 
-interface PlanCheck { total: number; executed: number; writes: { name: string; unclassified: boolean }[]; setup: { specId: string; level: 'error' | 'warning'; message: string }[]; dates: Dates | null; dated: boolean }
+interface PlanCheck { total: number; executed: number; writes: { name: string; unclassified: boolean }[]; setup: { specId: string; level: 'error' | 'warning'; message: string }[]; dates: Dates | null; dated: boolean; restored: number }
 /** 計画の実行の確認。固定した版で使う操作と、二重に登録するおそれ、開始日を示す */
-function PlanStart({ plan, first, count, inspect, onStart, onClose }: { plan: Plan; first: PlanCheck; count: number; inspect: (date?: string) => Promise<PlanCheck>; onStart: (fresh: boolean, businessDate?: string) => void; onClose: () => void }): ReactNode {
+function PlanStart({ plan, first, count, inspect, onStart, onClose }: { plan: Plan; first: PlanCheck; count: number; inspect: (date?: string) => Promise<PlanCheck>; onStart: (fresh: boolean, businessDate: string | undefined, seen: boolean) => void; onClose: () => void }): ReactNode {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => ref.current?.showModal(), [])
   const [fresh, setFresh] = useState(false)
+  const [seen, setSeen] = useState(false)
   const date = useStartCheck(inspect, first)
   const { check } = date
   const problems = [...new Set(check.setup.filter((f) => f.level === 'error').map((f) => f.message))]
@@ -237,8 +238,9 @@ function PlanStart({ plan, first, count, inspect, onStart, onClose }: { plan: Pl
       {check.dated && <StartDate value={date} />}
       {check.writes.length > 0 && <p>業務データを更新する操作: <b>{check.writes.map((w) => `${w.name}${w.unclassified ? '（未分類）' : ''}`).join('、')}</b></p>}
       {check.executed > 0 && check.writes.length > 0 && <p className="bad">{check.executed.toLocaleString()}件は実行済みです。もう一度更新するため、同じデータが二重に登録されることがあります</p>}
+      {check.restored > 0 && <><p className="restored">{check.restored.toLocaleString()}件は、{RESTORED}</p><p><label className="check"><input type="checkbox" checked={seen} onChange={(e) => setSeen(e.target.checked)} />業務画面で、登録されていないことを確かめました</label></p></>}
       {check.executed > 0 && <label className="check"><input type="checkbox" checked={fresh} onChange={(e) => setFresh(e.target.checked)} />再実行ではなく、新しい実行として数え直す（初回の結果を今回のものにする）</label>}
-      <div className="line end"><button onClick={onClose}>やめる</button><button className="primary" autoFocus disabled={date.pending} onClick={() => onStart(fresh, date.businessDate)}>{count.toLocaleString()}件を実行する</button></div>
+      <div className="line end"><button onClick={onClose}>やめる</button><button className="primary" autoFocus disabled={date.pending || (check.restored > 0 && !seen)} onClick={() => onStart(fresh, date.businessDate, seen)}>{count.toLocaleString()}件を実行する</button></div>
     </dialog>
   )
 }

@@ -1,5 +1,5 @@
 import { type CellValue, conditionalSteps, type Definition, type ExpandIssue, hasRole, ruleOf, type SideEffect, UNSET, validateCell, type Values, waitChecks } from '@pws/shared'
-import { and, eq, inArray, isNull, or } from 'drizzle-orm'
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import { endpointOperation, environment, environmentValue, operation, operationContract, sharedDataRow, sharedDataSet, systemEndpoint, targetSystem, testCase } from '../db/schema/index.js'
 import { EMPTY_EXPECTED, isMeaningless, SECRET_IN_CHECK } from '../verify/evaluate.js'
 import { buildInput } from '../verify/input.js'
@@ -146,10 +146,20 @@ export interface CheckResult {
   /** 業務データを変更しうる操作 */
   writes: { name: string; unclassified: boolean }[]
   setup: Finding[]
+  /** バックアップから復元した結果が残り、業務画面での確認が必要な件数 */
+  restored: number
   /** 業務日付を使う手順の、D0 からの日付。使わなければ null */
   dates: DatePlan | null
   /** 問題のあるケースだけ */
   cases: { id: string; findings: Finding[] }[]
+}
+
+/** バックアップから復元した試行が、人の確認を受けないまま残っているケース。復元した時点の後に登録された可能性がある */
+export async function restoredCases(db: Queryable, environmentId: string, caseIds: readonly string[]): Promise<string[]> {
+  const { rows } = await db.execute<{ id: string }>(sql`
+    select distinct e.case_id as id from execution e join execution_attempt a on a.execution_id = e.id where e.environment_id = ${environmentId} and e.case_id = any(${sql.param(caseIds)}::uuid[]) and a.restored_at is not null
+      and not exists (select 1 from execution o join execution_attempt t on t.execution_id = o.id where o.case_id = e.case_id and o.environment_id = e.environment_id and t.finished_at is null)`)
+  return rows.map((r) => r.id)
 }
 
 export async function checkSpec(ctx: Ctx, projectId: string, specId: string, input: { environmentId: string; caseIds: string[]; businessDate?: string | undefined }): Promise<CheckResult> {
@@ -172,7 +182,7 @@ export async function checkSpec(ctx: Ctx, projectId: string, specId: string, inp
   const checked = cases.map((c) => ({ id: c.id, findings: checkCase(def, targets, assets, c.values) }))
   const blocked = checked.filter((c) => c.findings.some((f) => f.level === 'error')).length
   return {
-    total: cases.length, runnable: setup.some((f) => f.level === 'error') ? 0 : cases.length - blocked, setup, dates: dates.plan ?? null, cases: checked.filter((c) => c.findings.length > 0),
+    total: cases.length, runnable: setup.some((f) => f.level === 'error') ? 0 : cases.length - blocked, setup, dates: dates.plan ?? null, restored: (await restoredCases(db, input.environmentId, input.caseIds)).length, cases: checked.filter((c) => c.findings.length > 0),
     writes: [...targets.values()].filter((t) => t.sideEffect !== 'read').map((t) => ({ name: t.name, unclassified: t.sideEffect === 'unclassified' })),
   }
 }

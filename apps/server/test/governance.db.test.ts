@@ -24,7 +24,7 @@ afterAll(async () => { await w.close(); await rm(root, { recursive: true }) })
 describe('監査', () => {
   it('存在しない日付は、誤りとして返す', async () => {
     const { p } = await w.setup()
-    for (const q of [`cursor=2026-02-30T00:00:00.000000Z_${randomUUID()}`, 'from=0000-01-01T00:00:00Z', 'cursor=x']) expect((await p.admin.get(`${p.base}/audit?${q}`)).status, q).toBe(400)
+    for (const q of [`cursor=2026-02-30T00:00:00.000000Z_${randomUUID()}`, `cursor=0000-01-01T00:00:00.000000Z_${randomUUID()}`, 'from=0000-01-01T00:00:00Z', 'cursor=x']) expect((await p.admin.get(`${p.base}/audit?${q}`)).status, q).toBe(400)
     expect((await p.viewer.get(`${p.base}/search?q=%00a`)).status).toBe(400)
   })
   it('件数が多くても、新しい順の索引を使う', async () => {
@@ -146,7 +146,10 @@ describe('証跡の保持期間', () => {
     await w.sql('update project set evidence_days = 30 where id = $1', [p.id])
     await w.sql(`update execution_attempt set finished_at = null, status = 'RUNNING' where id = $1`, [running.attemptId])
     await store.remove(`${p.id}/${stopped.artifactId}`)
-    expect(await expireEvidence(w.t.db, store, quiet)).toBe(1)
+    // 復元の後に「取得できない」とした記録も、ファイルが残っていれば期限で消す
+    const lost = await finished(100)
+    await w.sql(`update artifact set status = 'unavailable', status_reason = 'x' where id = $1`, [lost.artifactId])
+    expect(await expireEvidence(w.t.db, store, quiet)).toBe(2)
     expect(await files()).toEqual([running.artifactId])
   })
   it('ファイルを消せなければ、消したことにしない', async () => {

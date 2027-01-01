@@ -58,9 +58,10 @@ echo '入れ替え: OK'
 # 復元の後始末を、Web と Worker を止めたまま、同じ設定と通信先の制限で実行できる
 k -n pws scale deployment/pws-web deployment/pws-worker --replicas 0
 k -n pws wait --for delete pod -l app.kubernetes.io/part-of=pws --timeout 90s
-KUBECTL='kubectl --context kind-pws-test' "$here/../recover.sh" pws restored | tee /dev/stderr | grep -q '終わっていない実行を中断しました: 0 件'
-KUBECTL='kubectl --context kind-pws-test' "$here/../recover.sh" pws artifacts | grep -q 'そろっている証跡: 0 個'
-if KUBECTL='kubectl --context kind-pws-test' "$here/../recover.sh" pws unknown; then echo '失敗を成功として返している'; exit 1; fi
+export KUBECTL='kubectl --context kind-pws-test'
+out=$("$here/../recover.sh" pws restored); echo "$out"; grep -q '終わっていない実行を中断しました: 0 件' <<<"$out"
+out=$("$here/../recover.sh" pws artifacts); echo "$out"; grep -q 'そろっている証跡: 0 個' <<<"$out"
+if "$here/../recover.sh" pws unknown; then echo '失敗を成功として返している'; exit 1; fi
 k -n pws scale deployment/pws-web deployment/pws-worker --replicas 2
 k -n pws rollout status deployment/pws-web --timeout 150s
 echo '復元の後始末: OK'

@@ -4,7 +4,7 @@ import { accountKey, accountOf, escapeFilter, guidOf, LdapDirectory } from './ld
 
 it('入力された名前から、自分のドメインのアカウント名を取り出す', () => {
   expect(['tanaka', ' tanaka ', 'tanaka@CORP.example', 'CORP\\tanaka'].map((n) => accountOf(n, 'corp.example'))).toEqual(Array(4).fill('tanaka'))
-  expect(['tanaka@other.example', '', '@corp.example', 'CORP\\', 'A\\B\\tanaka', 'ta*aka'].map((n) => accountOf(n, 'corp.example'))).toEqual(Array(6).fill(undefined))
+  expect(['tanaka@other.example', '', '@corp.example', 'CORP\\', 'A\\B\\tanaka', 'ta*aka', 'ta\u00adnaka', 'ta\u200bnaka', 'tanaka\u2060', 'ta\u115fnaka'].map((n) => accountOf(n, 'corp.example'))).toEqual(Array(10).fill(undefined))
 })
 it('検索条件に使う文字を無害にする', () => {
   expect(escapeFilter('a*)(uid=*\\\0')).toBe('a\\2a\\29\\28uid=\\2a\\5c\\00')
@@ -33,4 +33,13 @@ it('ほかの人の userPrincipalName が先に認証されても、見つけた
   const ad = new LdapDirectory({ urls: ['ldaps://dc.example'], domain: 'corp.example', baseDn: 'DC=corp', label: 'AD' })
   expect(await ad.authenticate('yamada', 'other')).toBeUndefined()
   expect(await ad.authenticate('yamada2', 'other')).toMatchObject({ name: 'yamada2' })
+})
+it('試した回数を別に数える書き方は、ADが同じ人とみなしても受けない', async () => {
+  const search = vi.spyOn(Client.prototype, 'search').mockResolvedValue({ searchEntries: [{ dn: 'CN=gross', sAMAccountName: 'gross', objectGUID: Buffer.alloc(16, 1) }], searchReferences: [] })
+  const bind = vi.spyOn(Client.prototype, 'bind').mockResolvedValue()
+  vi.spyOn(Client.prototype, 'unbind').mockResolvedValue()
+  const ad = new LdapDirectory({ urls: ['ldaps://dc.example'], domain: 'corp.example', baseDn: 'DC=corp', label: 'AD', service: { dn: 'CN=search', password: 'x' } })
+  expect(await ad.authenticate('groß', 'guess')).toBeUndefined()
+  expect(search).toHaveBeenCalledOnce()
+  expect(bind).toHaveBeenCalledOnce()
 })

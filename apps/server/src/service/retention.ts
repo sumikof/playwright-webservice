@@ -8,10 +8,10 @@ import { conflict, notFound } from './errors.js'
 
 export type RetentionView = { evidenceDays: number | null; version: number; /** 保存している証跡 */ files: number; bytes: number }
 
-/** 期限を過ぎた証跡。動いている試行と、「残す」とした試行は含めない */
+/** 期限を過ぎた証跡。復元の後に「取得できない」とした記録も、後でファイルが戻ることがあるため含める。動いている試行と、「残す」とした試行は含めない */
 const overdue = (projectId: string, days: number) => sql`
   from artifact f join step_execution s on s.id = f.step_execution_id join execution_attempt a on a.id = s.attempt_id
-  where f.project_id = ${projectId} and f.status = 'available' and a.finished_at < now() - make_interval(days => ${days}) and not a.keep_evidence`
+  where f.project_id = ${projectId} and f.status in ('available', 'unavailable') and f.storage_key is not null and a.finished_at < now() - make_interval(days => ${days}) and not a.keep_evidence`
 
 async function view(db: Queryable, projectId: string): Promise<RetentionView> {
   const [row] = await db.select({ evidenceDays: project.evidenceDays, version: project.version }).from(project).where(eq(project.id, projectId))

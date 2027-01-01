@@ -11,7 +11,8 @@ k() { "${kubectl[@]}" -n "$ns" "$@"; }
 command=$(printf ',"%s"' "$@")
 name=pws-recover-$(date +%s)
 work=$(mktemp -d)
-trap 'k delete pod "$name" --ignore-not-found --wait=false >/dev/null; rm -rf "$work"' EXIT
+keep=
+trap '[ -n "$keep" ] || k delete pod "$name" --ignore-not-found --wait=false >/dev/null; rm -rf "$work"' EXIT
 # ラベルは Web と同じにし、同じ通信先の制限を受けさせる。readinessProbe を残すため、利用者の要求は届かない
 printf '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"%s","labels":%s},"spec":%s}' "$name" \
   "$(k get deployment pws-web -o jsonpath='{.spec.template.metadata.labels}')" "$(k get deployment pws-web -o jsonpath='{.spec.template.spec}')" > "$work/pod.json"
@@ -24,5 +25,9 @@ for _ in $(seq 1800); do
   case $phase in Succeeded | Failed) break ;; esac
   sleep 2
 done
+case $phase in
+  Succeeded | Failed) ;;
+  *) keep=1; echo "1時間たっても終わりません。止めずに残しています。終わったら logs で結果を見て、消してください: pod/$name" >&2; exit 1 ;;
+esac
 k logs "$name"
 [ "$phase" = Succeeded ]
