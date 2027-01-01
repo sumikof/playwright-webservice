@@ -386,7 +386,7 @@ erDiagram
 |---|---|---|---|
 | id | uuid | ○ | PK |
 | project_id | uuid | ○ | → project |
-| asset_type | asset_type（spec / case / shared_data / environment / suite / plan） | ○ |  |
+| asset_type | asset_type（spec / case / shared_data / environment / suite / plan / requirement / condition） | ○ |  |
 | asset_id | uuid | ○ |  |
 | to_version | integer | ○ |  |
 | diff | jsonb | ○ |  |
@@ -401,7 +401,7 @@ erDiagram
 |---|---|---|---|
 | id | uuid | ○ | PK |
 | project_id | uuid | ○ | → project |
-| asset_type | asset_type（spec / case / shared_data / environment / suite / plan） | ○ |  |
+| asset_type | asset_type（spec / case / shared_data / environment / suite / plan / requirement / condition） | ○ |  |
 | asset_id | uuid | ○ |  |
 | revision | integer | ○ |  |
 | content_hash | text | ○ |  |

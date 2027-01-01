@@ -19,6 +19,7 @@ import { RunControls } from './RunControls'
 import { useRunEvents } from './runEvents'
 import { type Edited, SpecTree } from './SpecTree'
 import { AddToPlan } from '../plans/AddToPlan'
+import { CaseConditions, LinkConditions, useLinks } from '../quality/LinkConditions'
 import { ScenarioProgress } from '../scenario/ScenarioProgress'
 import { Revisions, type Usage, Usages } from './Revisions'
 import { type SpecKind, Steps } from './Steps'
@@ -185,6 +186,7 @@ function SpecCases({ projectId, spec, rowHeight, canEdit, role, tabs, onChanged,
   const tick = useRunEvents(projectId, refreshStates)
   const { rows, dirty } = useSyncExternalStore(store.subscribe, store.getSnapshot)
   const active = rows.find((r) => r.id === activeId)
+  const links = useLinks(projectId, spec.id)
   const none = <p className="empty">ケースを選択してください</p>
 
   if (error) return <Panes center={<>{tabs}<ErrorNote error={error} /><p><button onClick={() => { setError(undefined); setRound((n) => n + 1) }}>読み込み直す</button></p></>} />
@@ -198,17 +200,17 @@ function SpecCases({ projectId, spec, rowHeight, canEdit, role, tabs, onChanged,
           empty={canEdit ? '「行追加」か、Excelからの貼り付けでケースを追加できます' : 'ケースがまだありません'}
           onSave={(pending, key) => saveCases(base, pending, key)} onSaved={() => { onChanged(); void refreshStates().catch(() => {}) }} onActive={setActiveId}
           actions={(a) => hasRole(role, 'executor') && <RunControls {...{ projectId, rows, tick }} specId={spec.id} scenario={spec.kind === 'scenario'} actions={a} busy={progress !== null} />}
-          tools={(a) => <>{canEdit && <AddToPlan projectId={projectId} actions={a} />}<CsvTools {...{ projectId, store, columns, dirty, canEdit }} specId={spec.id} actions={a} busy={progress !== null} /></>}
+          tools={(a) => <>{canEdit && <><AddToPlan projectId={projectId} actions={a} /><LinkConditions {...{ projectId, links }} specId={spec.id} actions={a} /></>}<CsvTools {...{ projectId, store, columns, dirty, canEdit }} specId={spec.id} actions={a} busy={progress !== null} /></>}
         />
       </>}
-      right={active ? <CaseDetail projectId={projectId} columns={columns} row={active} canEdit={canEdit} onEdit={(col, value) => store.edit('セルの編集', [{ id: active.id, col, value }])} /> : none}
+      right={active ? <CaseDetail conditions={<CaseConditions links={links} caseId={active.id} />} projectId={projectId} columns={columns} row={active} canEdit={canEdit} onEdit={(col, value) => store.edit('セルの編集', [{ id: active.id, col, value }])} /> : none}
       bottom={active ? <ResultPanel key={active.id} projectId={projectId} row={active} columns={columns} {...{ role, tick }} onChanged={() => void refreshStates().catch(() => {})} onRestored={canEdit && dirty === 0 ? () => setRound((n) => n + 1) : undefined}
         {...(spec.kind === 'scenario' && { onWatch: () => onWatch(active.id) })} /> : none}
     />
   )
 }
 
-function CaseDetail({ projectId, columns, row, canEdit, onEdit }: { projectId: string; columns: readonly TableColumn<State>[]; row: CaseRow; canEdit: boolean; onEdit: (col: string, value: CellValue) => void }): ReactNode {
+function CaseDetail({ projectId, columns, row, canEdit, onEdit, conditions }: { conditions: ReactNode; projectId: string; columns: readonly TableColumn<State>[]; row: CaseRow; canEdit: boolean; onEdit: (col: string, value: CellValue) => void }): ReactNode {
   const [showEmpty, setShowEmpty] = usePersisted('detail.showEmpty', true)
   const group = (title: string, tone: 'input' | 'expected' | undefined): ReactNode => {
     const list = columns.filter((c) => !c.render && c.tone === tone && (showEmpty || c.rule.required || (row.cells[c.key] ?? UNSET).k !== 'unset'))
@@ -257,6 +259,7 @@ function CaseDetail({ projectId, columns, row, canEdit, onEdit }: { projectId: s
       {group('ケース', undefined)}
       {group('入力値', 'input')}
       {group('期待値', 'expected')}
+      {conditions}
     </div>
   )
 }

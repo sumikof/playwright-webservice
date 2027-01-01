@@ -227,7 +227,7 @@ export function assetRoutes(app: App): void {
   )
 
   // ---- 履歴 ----
-  for (const [path, type] of [['specs', 'spec'], ['cases', 'case'], ['shared-data', 'shared_data']] as const) {
+  for (const [path, type] of [['specs', 'spec'], ['cases', 'case'], ['shared-data', 'shared_data'], ['requirements', 'requirement'], ['conditions', 'condition']] as const) {
     app.openapi(createRoute({ method: 'get', path: `${P}/${path}/{id}/history`, summary: '変更履歴（新しい順に200件）', request: { params: param }, responses: ok(listOf(historyItem)) }), async (c) => {
       const { pid, id } = c.req.valid('param')
       return c.json({ items: await specs.getHistory(ctxOf(c), pid, type, id) }, 200)

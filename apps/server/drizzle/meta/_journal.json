@@ -64,6 +64,13 @@
       "when": 1798766898468,
       "tag": "0008_scenario_state",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798793139980,
+      "tag": "0009_quality_history",
+      "breakpoints": true
     }
   ]
 }
