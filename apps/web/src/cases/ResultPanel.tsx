@@ -23,9 +23,9 @@ export interface Step {
   artifacts: Artifact[]
 }
 export interface Attempt {
-  id: string; attemptNo: number; status: AttemptStatus; verdict: Verdict; manualVerdict: Verdict | null; reviews: Review[]; failures: Failure[]; startedAt: string | null; finishedAt: string | null; environmentName: string; requestedBy: string; isLatest: boolean; steps: Step[]; variables: { name: string; value: CellValue }[]; intent: ControlIntent; businessDays: string[] | null; plannedDays: string[] | null
+  id: string; keepEvidence: boolean; evidenceExpiresAt: string | null; attemptNo: number; status: AttemptStatus; verdict: Verdict; manualVerdict: Verdict | null; reviews: Review[]; failures: Failure[]; startedAt: string | null; finishedAt: string | null; environmentName: string; requestedBy: string; isLatest: boolean; steps: Step[]; variables: { name: string; value: CellValue }[]; intent: ControlIntent; businessDays: string[] | null; plannedDays: string[] | null
 }
-type Summary = Omit<Attempt, 'reviews' | 'failures' | 'steps' | 'isLatest' | 'variables' | 'intent' | 'businessDays' | 'plannedDays'>
+type Summary = Omit<Attempt, 'keepEvidence' | 'evidenceExpiresAt' | 'reviews' | 'failures' | 'steps' | 'isLatest' | 'variables' | 'intent' | 'businessDays' | 'plannedDays'>
 
 const TABS = ['期待値・実測値', '証跡', '判定・原因', '工程と送受信'] as const
 export const STATUS: Record<StepStatus, string> = {
@@ -85,7 +85,7 @@ export function AttemptTabs({ projectId, attemptId, role, loaded: { data, error,
     if (extra) return extra.body(() => setTab(TABS[0]))
     if (!attemptId) return NOT_RUN
     if (!data) return error ? <ErrorNote error={error} /> : <p className="empty">読み込んでいます…</p>
-    if (tab === '証跡') return <Evidence {...{ projectId, files, role }} finished={data.finishedAt !== null} />
+    if (tab === '証跡') return <Evidence {...{ projectId, files, role }} attempt={data} onChanged={changed} finished={data.finishedAt !== null} />
     if (tab === '判定・原因') return <Records {...{ projectId }} attempt={data} canRecord={hasRole(role, 'executor')} onChanged={changed} />
     return tab === '工程と送受信' ? <Steps attempt={data} /> : <Checks {...{ projectId }} canRun={hasRole(role, 'executor')} attempt={data} onChanged={changed} />
   }

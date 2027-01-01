@@ -42,7 +42,7 @@ const ticketId = z.string().trim().min(1).max(100).nullable()
 const url = z.string().trim().max(2000).regex(/^https?:\/\/[^\s]+$/, 'http:// か https:// で始まるURLを入力してください').nullable()
 const attempt = z.object({
   reviews: z.array(z.object({ verdict: verdict.nullable(), comment: z.string(), by: z.string(), at: timestamp })), failures: z.array(z.object({ cause, ticketId, ticketUrl: z.string().nullable(), comment: z.string(), by: z.string(), at: timestamp })),
-  id: uuid, caseId: uuid, attemptNo: z.number(), status: attemptStatus, verdict, manualVerdict: verdict.nullable(), startedAt: time, finishedAt: time, environmentName: z.string(), requestedBy: z.string(), isLatest: z.boolean(),
+  id: uuid, caseId: uuid, keepEvidence: z.boolean(), evidenceExpiresAt: time, attemptNo: z.number(), status: attemptStatus, verdict, manualVerdict: verdict.nullable(), startedAt: time, finishedAt: time, environmentName: z.string(), requestedBy: z.string(), isLatest: z.boolean(),
   caseRevision: z.number(), specRevision: z.number(), intent: z.enum(['RUN', 'PAUSE', 'CANCEL']), businessDays: z.array(z.string()).nullable(), plannedDays: z.array(z.string()).nullable(), values: json, columns: z.array(z.any()), steps: z.array(step), variables: z.array(z.object({ name: z.string(), value: json })),
 }).openapi('Attempt')
 

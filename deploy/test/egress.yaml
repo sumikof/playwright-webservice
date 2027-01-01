@@ -1,0 +1,9 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: pws-egress }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/part-of: pws } }
+  policyTypes: [Egress]
+  egress:
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: pws-db } } }]
+      ports: [{ protocol: TCP, port: 5432 }]

@@ -12,6 +12,7 @@ import type { Settings } from '../service/context.js'
 import { AppError } from '../service/errors.js'
 import { type App, errorSchema, MCP_DB, newRouter } from './kit.js'
 import { mcpRoute } from './mcp.js'
+import { governanceRoutes } from './routes/governance.js'
 import { adminRoutes } from './routes/admin.js'
 import { assetRoutes } from './routes/assets.js'
 import { runRoutes } from './routes/runs.js'
@@ -108,6 +109,7 @@ export function createApp({ logger, db, settings, events, checkReady, webRoot }:
   authRoutes(app)
   adminRoutes(app)
   identityRoutes(app)
+  governanceRoutes(app)
   environmentRoutes(app)
   assetRoutes(app)
   runRoutes(app, events)

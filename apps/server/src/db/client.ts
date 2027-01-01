@@ -1,6 +1,8 @@
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres'
 import { readMigrationFiles } from 'drizzle-orm/migrator'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import type { Logger } from '../logger.js'
 import pg from 'pg'
 import * as schema from './schema/index.js'
 
@@ -25,4 +27,22 @@ export function createReadyCheck(pool: pg.Pool): () => Promise<void> {
     const applied = Number((await pool.query<{ at: string | null }>(query)).rows[0]?.at ?? 0)
     if (applied < required) throw new Error('database schema is older than this application')
   }
+}
+
+/** マイグレーションより先に起動しても、終わるまで待ってから処理を始める。待つ間の停止要求には、すぐに従う */
+export async function waitUntilReady(ready: () => Promise<void>, logger: Logger): Promise<void> {
+  const leave = (): void => process.exit(0)
+  process.once('SIGTERM', leave)
+  process.once('SIGINT', leave)
+  for (let warned = false; ; warned = true) {
+    try {
+      await ready()
+      break
+    } catch (err) {
+      if (!warned) logger.warn({ err }, 'waiting for the database')
+      await sleep(2000)
+    }
+  }
+  process.off('SIGTERM', leave)
+  process.off('SIGINT', leave)
 }

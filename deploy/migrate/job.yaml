@@ -1,0 +1,36 @@
+apiVersion: batch/v1
+kind: Job
+metadata: { name: pws-migrate }
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 1800
+  template:
+    metadata:
+      labels: { app.kubernetes.io/component: migrate }
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: migrate
+          image: playwright-webservice
+          command: [node, apps/server/dist/migrate.js]
+          env:
+            # 表を作る権限を持つ利用者。アプリの実行に使う利用者(pws-secret)とは分ける
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: pws-migrate-secret, key: DATABASE_URL } }
+            - { name: NODE_EXTRA_CA_CERTS, value: /etc/pws/ca/ca.crt }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts: [{ name: ca, mountPath: /etc/pws/ca, readOnly: true }]
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 512Mi }
+      volumes:
+        - name: ca
+          configMap: { name: pws-ca, optional: true }

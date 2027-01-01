@@ -1,0 +1,70 @@
+# 社内の GitLab 向け。ジョブで使うイメージと Registry は、社内のものを CI/CD の変数で指定する
+#   NODE_CI_IMAGE   Node.js 24 のイメージ
+#   E2E_CI_IMAGE    Node.js 24 と Chromium のイメージ(PW_CHROMIUM に実行ファイルの場所を指定する)
+#   BUILDAH_IMAGE   buildah のイメージ(Docker を使わずに、イメージを作る)
+#   NODE_IMAGE      本体のベースイメージ
+#   NPM_CONFIG_REGISTRY  npm の社内 Registry
+variables:
+  NODE_CI_IMAGE: node:24-bookworm
+  E2E_CI_IMAGE: mcr.microsoft.com/playwright:v1.66.1-noble
+  BUILDAH_IMAGE: quay.io/buildah/stable:latest
+  POSTGRES_CI_IMAGE: postgres:16-alpine
+  NODE_IMAGE: docker.io/library/node:24-bookworm-slim
+  NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+  NPM_CONFIG_CACHE: $CI_PROJECT_DIR/.npm
+  DATABASE_URL: postgres://pws:pws@db:5432/pws_dev
+
+stages: [check, image]
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_TAG
+    - if: $CI_COMMIT_BRANCH =~ /^(main|test|develop\/.+)$/
+
+.node:
+  stage: check
+  image: $NODE_CI_IMAGE
+  cache:
+    key: { files: [package-lock.json] }
+    paths: [.npm]
+  before_script: [npm ci --prefer-offline --no-audit --no-fund]
+.db:
+  services:
+    - name: $POSTGRES_CI_IMAGE
+      alias: db
+      variables: { POSTGRES_USER: pws, POSTGRES_PASSWORD: pws, POSTGRES_DB: pws_dev }
+
+static:
+  extends: .node
+  script: [npm run lint, npm run typecheck, npm run build, npm test]
+
+database:
+  extends: [.node, .db]
+  script:
+    - npm run build
+    - npm run test:db
+    - npm run db:generate && npm run db:doc && git add -AN . && git diff --exit-code
+    - npm run db:migrate && npm run db:migrate
+
+e2e:
+  extends: [.node, .db]
+  image: $E2E_CI_IMAGE
+  script: [npm run build, npm run test:e2e -- --trace off]
+  artifacts: { when: on_failure, paths: [playwright-report], expire_in: 7 days }
+
+sbom:
+  extends: .node
+  script: [npm sbom --sbom-format cyclonedx --omit dev > sbom.cdx.json]
+  artifacts: { paths: [sbom.cdx.json] }
+
+# 版のタグを付けたときに、イメージを社内 Registry へ置く。配備は手順書に従って人が行う
+image:
+  stage: image
+  image: $BUILDAH_IMAGE
+  rules: [{ if: $CI_COMMIT_TAG }]
+  variables: { STORAGE_DRIVER: vfs, BUILDAH_ISOLATION: chroot }
+  script:
+    - echo "$CI_REGISTRY_PASSWORD" | buildah login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - buildah build --format docker --build-arg NODE_IMAGE="$NODE_IMAGE" --build-arg NPM_CONFIG_REGISTRY="$NPM_CONFIG_REGISTRY" --build-arg VERSION="$CI_COMMIT_TAG" -t "$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG" .
+    - buildah push "$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG"

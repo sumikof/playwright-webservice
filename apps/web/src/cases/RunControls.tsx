@@ -79,7 +79,7 @@ export function RunControls({ projectId, specId, rows, tick, scenario = false, a
           <progress max={b.total} value={b.finished} />{b.environmentName} {b.finished.toLocaleString()} / {b.total.toLocaleString()}件
           {(['FAIL', 'ERROR'] as const).map((v) => b.verdicts[v] ? <span key={v} className="count"><VerdictBadge verdict={v} />{b.verdicts[v]}</span> : null)}
           {b.needsAttention > 0 && <span className="bad">結果確認 {b.needsAttention}</span>}
-          {scenario && ([['pause', '中断'], ['resume', '再開']] as const).filter(([action]) => (action === 'resume' ? b.paused > 0 : b.finished + b.paused < b.total)).map(([action, label]) => <button key={action} disabled={working} title={action === 'pause' ? '続きから再開できます。送信済みの操作は、結果を受け取ってから止まります' : '中断したところから続けます'} onClick={() => void guard(async () => {
+          {([['pause', '中断'], ['resume', '再開']] as const).filter(([action]) => (action === 'resume' ? b.paused > 0 : scenario && b.finished + b.paused < b.total)).map(([action, label]) => <button key={action} disabled={working} title={action === 'pause' ? '続きから再開できます。送信済みの操作は、結果を受け取ってから止まります' : '中断したところから続けます'} onClick={() => void guard(async () => {
             const { changed } = await api<{ changed: number }>('POST', `/projects/${projectId}/batches/${b.id}/${action}`)
             notify({ text: `${changed.toLocaleString()}件を${label}しました`, tone: 'info' })
           })}>{label}</button>)}

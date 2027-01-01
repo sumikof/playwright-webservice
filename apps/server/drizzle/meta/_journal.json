@@ -92,6 +92,13 @@
       "when": 1798811371232,
       "tag": "0012_enterprise",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798812309694,
+      "tag": "0013_governance",
+      "breakpoints": true
     }
   ]
 }

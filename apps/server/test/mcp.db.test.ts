@@ -253,7 +253,7 @@ describe('トークンでできない操作', () => {
     const reached: string[] = []
     for (const [path, methods] of Object.entries(doc.paths)) {
       for (const method of Object.keys(methods)) {
-        const url = (path.startsWith('/api') ? path : `/api/v1${path}`).replace('{pid}', p.id).replace(/\{[^}]+\}/g, randomUUID())
+        const url = (path.startsWith('/api') ? path : `/api/v1${path}`).replace('{pid}', p.id).replace('{name}', 'x1').replace('{key}', 'x1').replace(/\{[^}]+\}/g, randomUUID())
         const res = await w.h.app.request(url, { method: method.toUpperCase(), headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'if-match': '"1"' }, ...(method !== 'get' && { body: '{}' }) })
         await res.body?.cancel()
         if (res.status !== 403 && res.status !== 401) reached.push(`${method.toUpperCase()} ${path.replace('/api/v1', '').replace('/projects/{pid}', '')}`)

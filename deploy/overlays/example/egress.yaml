@@ -1,0 +1,17 @@
+# 本システムから外へ出る通信。ここに書いた宛先だけを許す。
+# 対象システムのDBは書かない。業務データの確認は、全て playwright-api の照会を通す
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: pws-egress }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/part-of: pws } }
+  policyTypes: [Egress]
+  egress:
+    - to: [{ ipBlock: { cidr: 192.0.2.10/32 } }] # 本システムの PostgreSQL
+      ports: [{ protocol: TCP, port: 5432 }]
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: playwright-api } } }] # playwright-api の名前空間
+      ports: [{ protocol: TCP, port: 3000 }]
+    # - to: [{ ipBlock: { cidr: 192.0.2.20/32 } }] # ドメインコントローラー(LDAPS)
+    #   ports: [{ protocol: TCP, port: 636 }]
+    # - to: [{ ipBlock: { cidr: 192.0.2.30/32 } }] # IdP(OIDC)
+    #   ports: [{ protocol: TCP, port: 443 }]

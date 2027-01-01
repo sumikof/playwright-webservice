@@ -3,6 +3,7 @@ import { expect, type Page, test } from '@playwright/test'
 test.use({ storageState: { cookies: [], origins: [] } })
 
 const login = async (page: Page, name: string, password = 'e2e password 123'): Promise<void> => {
+  await page.getByLabel('このシステムのアカウント').check()
   await page.getByLabel('利用者名').fill(name)
   await page.getByLabel('パスワード').fill(password)
   await page.getByRole('button', { name: 'ログイン' }).click()

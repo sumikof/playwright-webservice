@@ -61,7 +61,7 @@ const NOTIFY = /^\/environments\/[^/]+\/(signals\/[^/]+|state)$/
  * トークンに開かない操作。管理者の操作は権限(下の MAX_ROLE)でも拒むが、人が業務画面を見て決める操作は設計者にも許しているため、ここで拒む。
  * 確定・手動判定・人の確認を自動で行えると、確かめた記録としての意味がなくなる。
  */
-const HUMAN_ONLY = /^\/(attempts\/reviews|step-executions\/[^/]+\/(reconcile|accept-date)|wait-conditions\/[^/]+\/confirm|tokens(\/.*)?|members(\/.*)?|member-candidates|group-mappings(\/.*)?|audit(\/.*)?)$/
+const HUMAN_ONLY = /^\/(attempts\/reviews|step-executions\/[^/]+\/(reconcile|accept-date)|wait-conditions\/[^/]+\/confirm|tokens(\/.*)?|members(\/.*)?|member-candidates|group-mappings(\/.*)?|audit(\/.*)?|retention(\/.*)?)$/
 
 /** トークンで呼べる範囲かを確かめる。トークンでなければ何もしない */
 export function tokenMayUse(actor: Actor, method: string, path: string): void {

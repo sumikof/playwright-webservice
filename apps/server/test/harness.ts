@@ -93,7 +93,7 @@ export const settings: Settings = {
 
 export const noEvents = { subscribe: () => () => {}, close: async () => {} }
 export function createHarness({ db }: TestDb, events: Events = noEvents, more: Partial<Settings> = {}) {
-  const app = createApp({ logger: createLogger('silent', 'test'), db, settings: { ...settings, ...more }, events, checkReady: async () => {} })
+  const app = createApp({ logger: createLogger('silent', 'test'), db, settings: Object.keys(more).length > 0 ? { ...settings, ...more } : settings, events, checkReady: async () => {} })
   const user = async (opts: { systemAdmin?: boolean; login?: boolean } = {}): Promise<Client> => {
     const loginName = `u${randomUUID().slice(0, 8)}`
     const [u] = await db.insert(s.appUser).values({ displayName: `利用者 ${loginName}`, isSystemAdmin: opts.systemAdmin ?? false }).returning()

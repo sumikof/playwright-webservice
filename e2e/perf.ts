@@ -28,6 +28,7 @@ const context = await browser.newContext({ viewport: { width: 1920, height: 960 
 const page = await context.newPage()
 page.setDefaultTimeout(10_000)
 await page.goto(base)
+await page.getByLabel('このシステムのアカウント').check()
 await page.getByLabel('利用者名').fill('tester')
 await page.getByLabel('パスワード').fill('e2e password 123')
 await page.getByRole('button', { name: 'ログイン' }).click()

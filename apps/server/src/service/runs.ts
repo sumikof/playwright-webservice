@@ -10,6 +10,7 @@ import { MASK } from '../verify/evaluate.js'
 import { inputFields } from '../verify/input.js'
 import { referencedAssets } from '../verify/scope.js'
 import { type CaseFilter, selectCaseStates } from './cases.js'
+import { evidenceExpiry } from './retention.js'
 import { audit, type Ctx, requireRole, type Tx } from './context.js'
 import { requireEnvironment } from './environments.js'
 import { AppError, invalid, notFound } from './errors.js'
@@ -239,6 +240,7 @@ export interface StepView {
 }
 export interface AttemptView {
   id: string; caseId: string; attemptNo: number; status: AttemptStatus; verdict: Verdict; manualVerdict: Verdict | null; reviews: ReviewView[]; failures: FailureView[]; startedAt: Date | null; finishedAt: Date | null; environmentName: string; requestedBy: string
+  /** 期限が来ても証跡を残す */ keepEvidence: boolean; /** 証跡を消す予定の日時。消さないときは null */ evidenceExpiresAt: Date | null
   isLatest: boolean; caseRevision: number; specRevision: number; intent: ControlIntent; businessDays: string[] | null; plannedDays: string[] | null; values: Values; columns: Definition['columns']; steps: StepView[]; variables: { name: string; value: unknown }[]
 }
 
@@ -269,6 +271,7 @@ export async function getAttempt({ db, actor }: Ctx, projectId: string, id: stri
   ])
   return {
     id, caseId: row.e.caseId, attemptNo: row.a.attemptNo, status: row.a.status, verdict: row.a.verdict, manualVerdict: row.a.manualVerdict, ...records, startedAt: row.a.startedAt, finishedAt: row.a.finishedAt, environmentName: row.env, requestedBy: row.by,
+    keepEvidence: row.a.keepEvidence, evidenceExpiresAt: await evidenceExpiry(db, projectId, row.a),
     isLatest: row.a.attemptNo === row.e.attemptCount, caseRevision: row.case.no, specRevision: row.spec.no, intent: row.a.intent, businessDays: row.a.businessDays, plannedDays: row.a.plannedDays, columns: def.columns, values: Object.fromEntries(Object.entries((row.case.content as { values: Values }).values).map(([k, v]) => [k, def.columns.find((c) => c.key === k)?.sensitive ? { k: 'text', v: MASK } : v])),
     variables: variables.map((v) => ({ name: v.name, value: v.value })),
     steps: def.steps.map((d) => {

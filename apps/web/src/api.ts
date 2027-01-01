@@ -17,6 +17,9 @@ export interface Me {
   isSystemAdmin: boolean
   csrfToken: string
   mustChangePassword: boolean
+  /** 今回のログインの方法 */
+  provider: 'local' | 'ldap' | 'oidc'
+  identities: { provider: 'local' | 'ldap' | 'oidc'; name: string | null }[]
   projects: { id: string; code: string; name: string; role: ProjectRole }[]
   preferences: Record<string, unknown>
 }

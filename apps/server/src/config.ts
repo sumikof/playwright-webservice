@@ -50,6 +50,8 @@ export function authSettings(v: z.infer<typeof authSchema>): AuthSettings {
 const schema = z.object({
   DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
   PORT: z.coerce.number().int().min(1).max(65535).default(8080),
+  /** Worker の生存確認を受けるポート。省略時は受けない */
+  WORKER_HEALTH_PORT: z.coerce.number().int().min(1).max(65535).optional(),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
   /** 画面のビルド結果(apps/web/dist)。省略時はAPIだけを提供する */
   WEB_ROOT: z.string().optional(),

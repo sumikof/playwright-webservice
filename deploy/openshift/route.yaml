@@ -1,0 +1,15 @@
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: pws
+  annotations:
+    # 進捗の通知(SSE)は25秒ごとに信号を送る。取込・出力の大きな要求にも足りる長さにする
+    haproxy.router.openshift.io/timeout: 120s
+    haproxy.router.openshift.io/hsts_header: max-age=31536000
+    # 1つの接続元からの、要求の回数の上限(3秒あたり)。MCP とトークンの使いすぎ、総当たりを抑える
+    haproxy.router.openshift.io/rate-limit-connections: 'true'
+    haproxy.router.openshift.io/rate-limit-connections.rate-http: '600'
+spec:
+  to: { kind: Service, name: pws-web }
+  port: { targetPort: http }
+  tls: { termination: edge, insecureEdgeTerminationPolicy: Redirect }

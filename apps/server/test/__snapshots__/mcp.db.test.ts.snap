@@ -3,9 +3,7 @@
 exports[`トークンでできない操作 > REST の全ての入口について、管理と人の操作を拒む 1`] = `
 [
   "DELETE /environments/{id}/state/source",
-  "DELETE /environments/{id}/values/{key}",
   "DELETE /folders/{id}",
-  "DELETE /secrets/{name}",
   "GET /artifacts/{id}/content",
   "GET /assignees",
   "GET /attempts/{id}",
@@ -109,6 +107,7 @@ exports[`トークンでできない操作 > REST の全ての入口について
   "POST /suites",
   "POST /suites/{id}/items/batchUpdate",
   "POST /systems",
+  "PUT /attempts/{id}/keep-evidence",
   "PUT /calendars/{id}",
   "PUT /environments/{id}/endpoints/{systemId}",
   "PUT /environments/{id}/state/source",

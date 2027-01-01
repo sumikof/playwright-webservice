@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# 単独では使わない。環境ごとの overlay から、イメージ・設定・通信先を決めて使う
+labels:
+  - pairs: { app.kubernetes.io/name: playwright-webservice }
+    includeSelectors: false
+resources: [serviceaccount.yaml, web.yaml, worker.yaml, service.yaml, pvc.yaml, networkpolicy.yaml, pdb.yaml]
+configMapGenerator:
+  - name: pws-config
+    literals:
+      - LOG_LEVEL=info
+      - AUTH_LOCAL=all
+      - AUTH_UNKNOWN_USER=reject
+      - WORKER_CONCURRENCY=8
+      - EXTERNAL_RUN_LIMIT_MINUTES=30
+      - ARTIFACT_DIR=/var/lib/pws/artifacts
