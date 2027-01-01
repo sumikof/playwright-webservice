@@ -8,7 +8,7 @@ export const VERDICT_TEXT = (v: Verdict): string => (v === 'PENDING' ? '未実�
 /** 判定は色だけでなく記号と文字でも区別する */
 /** 終わっていない試行と、取り消した試行の表示。それ以外は判定を出す */
 const PROGRESS: Partial<Record<AttemptStatus, [mark: string, text: string, tone: string]>> = {
-  READY: ['…', '順番待ち', 'running'], RUNNING: ['▸', '実行中', 'running'], RECONCILE: ['?', '結果確認', 'REVIEW'], CANCELLING: ['▪', '取消中', 'running'], CANCELLED: ['▪', '取消', 'SKIP'],
+  READY: ['…', '順番待ち', 'running'], WAITING: ['…', '待機中', 'REVIEW'], PAUSING: ['‖', '中断中', 'SKIP'], PAUSED: ['‖', '中断中', 'SKIP'], RUNNING: ['▸', '実行中', 'running'], RECONCILE: ['?', '結果確認', 'REVIEW'], CANCELLING: ['▪', '取消中', 'running'], CANCELLED: ['▪', '取消', 'SKIP'],
 }
 
 export function VerdictBadge({ verdict, status = null, stale = false, environment }: { verdict: Verdict; status?: AttemptStatus | null; stale?: boolean; environment?: string | null }): ReactNode {

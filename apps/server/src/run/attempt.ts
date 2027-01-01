@@ -1,14 +1,16 @@
-import { aggregateVerdict, type Binding, type ColumnDef, type Definition, deriveAttemptStatus, type StepDef, type StepEvent, type StepStatus, transition, type Values, type Verdict } from '@pws/shared'
+import { aggregateVerdict, type Binding, type ColumnDef, decide, type Definition, deriveAttemptStatus, type Edge, edgesOf, type StepDef, type StepEvent, type StepStatus, todayInTokyo, transition, type Values, type Verdict } from '@pws/shared'
 import { eq, inArray, sql } from 'drizzle-orm'
 import { assertionResult, assetRevision, attemptAsset, execution, executionAttempt, runVariable, stepExecution, stepSubmission, systemEndpoint } from '../db/schema/index.js'
 import type { Settings, Tx } from '../service/context.js'
 import { AppError } from '../service/errors.js'
 import { type Access, openSecret } from '../service/environments.js'
-import type { Assets } from '../service/preflight.js'
-import { bindingsIn } from '../service/steps.js'
+import { type Assets, loadTargets } from '../service/preflight.js'
+import { bindingsIn, callsOf, valuesOf } from '../service/steps.js'
 import { ENGINE_VERSION, evaluateRule, MASK } from '../verify/evaluate.js'
 import { referencedAssets, resolveBinding, type Resolved, type Scope, type Value } from '../verify/scope.js'
 import { maskAll, masker } from './mask.js'
+import { openWait } from './wait.js'
+import { held, rouse } from './wake.js'
 
 export type StepRow = typeof stepExecution.$inferSelect
 export type AttemptRow = typeof executionAttempt.$inferSelect
@@ -30,6 +32,9 @@ export const notify = async (tx: Tx, projectId: string): Promise<void> => void (
 export class Attempt {
   /** 接続先に空きができたか、待つ工程が増えた */
   private readonly touched = new Set<string>()
+  /** コミットと同時に、Workerへ渡す工程 */
+  readonly due = new Set<string>()
+  private readonly edges: ReadonlyMap<string, Edge[]>
   private scopeCache: { scope: Scope; mask: <T>(v: T) => T } | undefined
 
   private constructor(
@@ -41,7 +46,9 @@ export class Attempt {
     private readonly values: Values,
     /** 手順の順に並んだ工程 */
     readonly steps: StepRow[],
-  ) {}
+  ) {
+    this.edges = edgesOf(def.steps)
+  }
 
   static async lock(tx: Tx, settings: Settings, attemptId: string): Promise<Attempt | undefined> {
     const [row] = await tx.select().from(executionAttempt).where(eq(executionAttempt.id, attemptId)).for('update')
@@ -83,7 +90,9 @@ export class Attempt {
       if ('secretId' in entry && used.has(key)) secrets.set(entry.secretId, await openSecret(this.access(), this.row.projectId, entry.secretId))
     }
     // 接続先が認証の情報をそのまま返しても、結果に残さない
-    const endpoints = this.steps.flatMap((s) => (s.endpointId ? [s.endpointId] : []))
+    const waiting = this.def.steps.filter((s) => s.kind === 'wait').flatMap(callsOf).map((c) => c.operationId)
+    const targets = waiting.length === 0 ? [] : [...(await loadTargets(this.tx, this.row.projectId, this.environmentId, waiting)).values()]
+    const endpoints = [...this.steps.flatMap((s) => (s.endpointId ? [s.endpointId] : [])), ...targets.flatMap((t) => (t.endpoint ? [t.endpoint.id] : []))]
     const auth = endpoints.length === 0 ? [] : await this.tx.selectDistinct({ id: systemEndpoint.authSecretId }).from(systemEndpoint).where(inArray(systemEndpoint.id, endpoints))
     const sent = endpoints.length === 0 ? [] : await this.tx.selectDistinct({ id: stepSubmission.authSecretId }).from(stepSubmission).where(inArray(stepSubmission.stepExecutionId, this.steps.map((s) => s.id)))
     const tokens: string[] = []
@@ -96,6 +105,7 @@ export class Attempt {
     const scope: Scope = {
       columns: this.def.columns, values: this.values, shared, env, secrets,
       run: { ...builtins(this.row), ...Object.fromEntries(variables.map((v) => [v.name, { value: v.value as Value, sensitive: v.sensitive }])) },
+      days: this.row.businessDays ?? undefined,
       outputs: Object.fromEntries(this.steps.filter((s) => s.status === 'COMPLETED' && s.output !== null).map((s) => [s.stepPath, s.output])),
     }
     this.scopeCache = { scope, mask: masker([...secrets.values(), ...tokens, ...sensitiveValues(this.def, scope)]) }
@@ -108,8 +118,24 @@ export class Attempt {
     return (b) => {
       const r = resolveBinding(b, scope)
       const masked = r.state === 'ok' && b.from === 'ref' && b.path.startsWith('steps.') && 'v' in r.value && JSON.stringify(r.value.v).includes(MASK)
+      if (r.state === 'missing' && b.from === 'ref' && this.steps.some((s) => s.status === 'SKIPPED' && b.path.startsWith(`steps.${s.stepPath}.`))) return { state: 'missing', message: `${b.path} の工程は、分岐で対象外になりました` }
       return masked ? { state: 'missing', message: `${b.path} は機密の値を含むため、後の工程では使えません` } : r
     }
+  }
+
+  /** その工程自身の出力も参照できるようにする。自分の出力はまだ伏せていない。後の工程からの参照だけを制限する */
+  async resolverWith(step: StepRow, output: unknown): Promise<(b: Binding) => Resolved> {
+    const { scope } = await this.scope()
+    const base = await this.resolver()
+    const own = { ...scope, outputs: { ...scope.outputs, ...(output !== undefined && { [step.stepPath]: output }) } }
+    return (b) => (b.from === 'ref' && b.path.startsWith(`steps.${step.stepPath}.`) ? resolveBinding(b, own) : base(b))
+  }
+
+  /** 状態を変えずに、理由と次に確認する時刻だけを記録する */
+  async postpone(step: StepRow, reason: string, after: number | undefined, patch: { observedBusinessDate?: string | null } = {}): Promise<void> {
+    await this.tx.update(stepExecution).set({ ...patch, reason, nextCheckAt: after === undefined ? null : seconds(after) }).where(eq(stepExecution.id, step.id))
+    if (after !== undefined) await this.settings.enqueue(this.tx, [step.id], after)
+    if (step.reason !== reason) await notify(this.tx, this.row.projectId)
   }
 
   async mask<T>(v: T): Promise<T> {
@@ -128,11 +154,13 @@ export class Attempt {
     const ended = ['COMPLETED', 'ERROR', 'CANCELLED', 'SKIPPED'].includes(next.status)
     const now = new Date()
     Object.assign(step, {
-      reason: null, nextCheckAt: null, ...patch, status: next.status, outcomeUncertain: next.outcomeUncertain, version: step.version + 1,
+      // 業務日付を確かめてから送る工程は、接続先の空きとは別に起こす
+      reason: null, nextCheckAt: next.status === 'READY' && gated(step) ? seconds(60) : null, ...patch, status: next.status, outcomeUncertain: next.outcomeUncertain, version: step.version + 1,
       startedAt: step.startedAt ?? (next.status === 'BLOCKED' || next.status === 'READY' ? null : now), finishedAt: ended ? now : null,
     })
     const { id: _, projectId: _p, attemptId: _a, ...set } = step
     await this.tx.update(stepExecution).set(set).where(eq(stepExecution.id, step.id))
+    if (step.status === 'READY' && gated(step)) this.due.add(step.id)
     if (step.endpointId && (inFlight(before) !== inFlight(step.status) || before === 'READY' || step.status === 'READY')) this.touched.add(step.endpointId)
   }
 
@@ -142,16 +170,14 @@ export class Attempt {
   }
 
   /** 工程を完了させ、検証する。検証は伏せ字にする前の出力で行い、保存する値は伏せ字にする */
-  async complete(step: StepRow, event: StepEvent, output: unknown): Promise<void> {
+  async complete(step: StepRow, event: StepEvent, output: unknown, judged?: Verdict): Promise<void> {
     const { scope, mask } = await this.scope()
     const def = this.definition(step)
     if (output !== undefined) scope.outputs = { ...scope.outputs, [step.stepPath]: output }
     const checks = def.assertions.filter((a) => a.enabled)
     const verdicts: Verdict[] = []
     if (checks.length > 0) {
-      const base = await this.resolver()
-      // 自分の出力はまだ伏せていない。後の工程からの参照だけを制限する
-      const resolve = (b: Binding): Resolved => (b.from === 'ref' && b.path.startsWith(`steps.${step.stepPath}.`) ? resolveBinding(b, scope) : base(b))
+      const resolve = await this.resolverWith(step, output)
       await this.tx.insert(assertionResult).values(checks.map((a) => {
         const r = evaluateRule(a.rule, resolve)
         verdicts.push(r.verdict)
@@ -160,8 +186,10 @@ export class Attempt {
       }))
     }
     const saved = output === undefined ? null : limit(mask(output))
+    // 枝の名前は定義の一部で、後続を選ぶのに使う。機密の値と同じ文字でも伏せない
+    if (def.kind === 'branch') (saved as { branch: string }).branch = (output as { branch: string }).branch
     if (saved !== null) scope.outputs = { ...scope.outputs, [step.stepPath]: saved }
-    await this.change(step, event, { output: saved, error: null, verdict: checks.length === 0 ? 'SKIP' : aggregateVerdict(verdicts) })
+    await this.change(step, event, { output: saved, error: null, verdict: judged ?? (checks.length === 0 ? 'SKIP' : aggregateVerdict(verdicts)) })
   }
 
   private async runLocally(step: StepRow): Promise<void> {
@@ -180,17 +208,58 @@ export class Attempt {
       // 途中で失敗したときに一部だけ残ると、やり直せなくなる
       if (rows.length > 0) await this.tx.insert(runVariable).values(rows)
     }
+    if (def.kind === 'wait' || def.kind === 'manual') return openWait(this.tx, this, step, def)
+    if (def.kind === 'branch') {
+      const resolve = await this.resolver()
+      for (const c of def.cases) {
+        const r = evaluateRule(c.when, resolve)
+        if (r.verdict !== 'PASS' && r.verdict !== 'FAIL') return this.fail(step, `枝「${c.branch}」の条件を判定できません: ${r.reason}`)
+        if (r.verdict === 'PASS') return this.complete(step, { type: 'finishedLocally' }, { branch: c.branch, reason: r.reason })
+      }
+      return this.complete(step, { type: 'finishedLocally' }, { branch: def.otherwise, reason: 'どの条件にも当てはまりませんでした' })
+    }
+    if (def.kind === 'procedure') {
+      // 共通手順の中で設定した変数だけを、外から使えるようにする
+      const { scope } = await this.scope()
+      const prefix = `${def.key}/`
+      const own = Object.entries(scope.run ?? {}).filter(([name]) => name.startsWith(prefix) && !name.slice(prefix.length).includes('/'))
+      return this.complete(step, { type: 'finishedLocally' }, Object.fromEntries(own.map(([name, { value }]) => [name.slice(prefix.length), toJson(value)])))
+    }
     await this.complete(step, { type: 'finishedLocally' }, undefined)
   }
 
-  /** 次の工程を起動する。自システム内で終わる工程は、その場で最後まで進める */
-  private async advance(): Promise<void> {
-    while (this.row.intent === 'RUN') {
-      const next = this.steps.find((s) => s.status !== 'COMPLETED' && s.status !== 'SKIPPED')
-      if (next?.status === 'BLOCKED') await this.change(next, { type: 'dependenciesMet' })
-      if (next?.status !== 'READY' || next.kind === 'operation') return
-      await this.runLocally(next)
+  private stateOf() {
+    return (key: string) => {
+      const s = this.steps.find((x) => x.stepPath === key)!
+      return { status: s.status, branch: s.kind === 'branch' ? (s.output as { branch?: string } | null)?.branch : undefined }
     }
+  }
+
+  /** 前の工程が終わった工程を起動する。自システム内で終わる工程は、その場で最後まで進める */
+  private async advance(): Promise<void> {
+    const stateOf = this.stateOf()
+    for (let moved = this.row.intent === 'RUN'; moved; ) {
+      moved = false
+      for (const s of this.steps) {
+        if (s.status === 'BLOCKED') {
+          const next = decide(this.edges.get(s.stepPath)!, stateOf)
+          if (!next) continue
+          await this.change(s, next === 'start' ? { type: 'dependenciesMet' } : { type: 'branchNotTaken' }, next === 'start' ? {} : { reason: '選ばれなかった枝のため、対象外です', verdict: 'SKIP' })
+          moved = true
+        }
+        if (s.status === 'READY' && s.kind !== 'operation') {
+          await this.runLocally(s)
+          moved = true
+        }
+      }
+    }
+  }
+
+  /** 中断の間に終わった工程があり、再開の後に、まだ進め直していない */
+  isBehind(): boolean {
+    if (this.row.intent !== 'RUN' || this.row.finishedAt) return false
+    const stateOf = this.stateOf()
+    return deriveAttemptStatus('RUN', this.steps.map((s) => s.status)) !== this.row.status || this.steps.some((s) => s.status === 'BLOCKED' && decide(this.edges.get(s.stepPath)!, stateOf))
   }
 
   /** 工程を変更した後に必ず呼ぶ。後続の起動、試行の状態と判定、空いた接続先の割り当てを行う */
@@ -209,11 +278,16 @@ export class Attempt {
     if (finished) {
       await this.tx.execute(sql`update execution set latest_verdict = ${verdict}, first_verdict = case when first_verdict = 'PENDING' then ${verdict}::verdict else first_verdict end, version = version + 1 where id = ${this.row.executionId}`)
     }
+    if (this.due.size > 0) await rouse(this.tx, this.settings, sql`s.id = any(${sql.param([...this.due])}::uuid[]) and ${held}`)
+    this.due.clear()
     for (const id of this.touched) await wake(this.tx, this.settings, id)
     this.touched.clear()
     await notify(this.tx, this.row.projectId)
   }
 }
+
+/** 環境の業務日付を確かめるまで、送ってはいけない工程 */
+export const gated = (s: Pick<StepRow, 'kind' | 'expectedBusinessDate' | 'observedBusinessDate'>): boolean => s.kind === 'operation' && !!s.expectedBusinessDate && s.observedBusinessDate !== s.expectedBusinessDate
 
 const inFlight = (s: StepStatus): boolean => s === 'SUBMITTING' || s === 'RUNNING'
 
@@ -225,22 +299,23 @@ export const attemptVerdict = (steps: readonly Verdict[], completed: boolean): V
 
 export const builtins = (a: Pick<AttemptRow, 'id' | 'createdAt'>): NonNullable<Scope['run']> => ({
   id: { value: { k: 'text', v: a.id.slice(0, 8) }, sensitive: false },
-  date: { value: { k: 'date', v: new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo' }).format(a.createdAt) }, sensitive: false },
+  date: { value: { k: 'date', v: todayInTokyo(a.createdAt) }, sensitive: false },
 })
 
 /** 手順が使う機密の値と、機密の列の値 */
 function sensitiveValues(def: Definition, scope: Scope): string[] {
   const columns = def.columns.filter((c: ColumnDef) => c.sensitive).map((c): Binding => ({ from: 'ref', path: `input.${c.key}` }))
-  const used = def.steps.flatMap((s) => [
-    ...(s.kind === 'operation' ? Object.values(s.inputs) : s.kind === 'set_variable' ? s.set.map((v) => v.value) : []), ...s.assertions.flatMap((a) => bindingsIn(a.rule)),
-  ])
+  const used = def.steps.flatMap((s) => [...valuesOf(s), ...s.assertions.flatMap((a) => bindingsIn(a.rule))])
   return [...columns, ...used].flatMap((b) => {
     const r = resolveBinding(b, scope)
     return r.state === 'ok' && r.sensitive && 'v' in r.value ? [typeof r.value.v === 'object' ? JSON.stringify(r.value.v) : String(r.value.v)] : []
   })
 }
 
-function limit(output: unknown): unknown {
+/** 変数の値を、操作の出力と同じ形にする。桁の多い数値は、値が変わらないよう文字のまま渡す */
+const toJson = (v: Value): unknown => (!('v' in v) ? null : v.k === 'number' && v.v.replace(/\D/g, '').length <= 15 ? Number(v.v) : v.v)
+
+export function limit(output: unknown): unknown {
   const o = output as { rows?: unknown[]; rowCount?: number }
   if (!Array.isArray(o.rows)) return output
   let rows = o.rows.slice(0, MAX_ROWS)
@@ -256,7 +331,8 @@ export async function wake(tx: Tx, settings: Pick<Settings, 'enqueue'>, endpoint
   const { rows } = await tx.execute<{ id: string }>(sql`
     select s.id from step_execution s join execution_attempt a on a.id = s.attempt_id
     where s.endpoint_id = ${endpointId} and s.status = 'READY' and a.intent = 'RUN'
-      and not exists (select 1 from step_execution d where d.endpoint_id = ${endpointId} and d.status = 'READY' and d.next_check_at > now())
+      and s.observed_business_date is not distinct from s.expected_business_date
+      and not exists (select 1 from step_execution d where d.endpoint_id = ${endpointId} and d.status = 'READY' and d.next_check_at > now() and d.observed_business_date is not distinct from d.expected_business_date)
     order by a.queue_no
     limit greatest(0, (select e.max_concurrency from system_endpoint e where e.id = ${endpointId})
       - (select count(*) from step_execution f where f.endpoint_id = ${endpointId} and f.status in ('SUBMITTING', 'RUNNING')))`)

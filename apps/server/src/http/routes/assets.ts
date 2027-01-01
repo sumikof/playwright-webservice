@@ -1,15 +1,16 @@
 import { createRoute, z } from '@hono/zod-openapi'
-import { COMPARE_OPS, KEY_PATTERN, ROUND_MODES, type Rule } from '@pws/shared'
+import { COMPARE_OPS, KEY_PATTERN, ROUND_MODES, type Rule, type WaitRule } from '@pws/shared'
 import { checkSpec } from '../../service/preflight.js'
 import { exportCases, planImport } from '../../service/case-csv.js'
 import * as cases from '../../service/cases.js'
+import * as restore from '../../service/restore.js'
 import * as shared from '../../service/shared-data.js'
 import * as specs from '../../service/specs.js'
 import { type App, body, ctxOf, idempotencyKey, ifMatch, listOf, name, noContent, ok, projectParam, timestamp, uuid, versionOf } from '../kit.js'
 import { cellValue } from './environments.js'
 
 const P = '/api/v1/projects/{pid}'
-const kind = z.enum(['integration', 'scenario'])
+const kind = z.enum(['integration', 'scenario', 'procedure'])
 const verdict = z.enum(['PASS', 'FAIL', 'ERROR', 'SKIP', 'PENDING', 'REVIEW'])
 const code = z.string().trim().regex(/^[\p{L}\p{N}_.-]{1,60}$/u, '文字、数字と _ . - を使い、60文字以内で入力してください')
 const key = z.string().regex(KEY_PATTERN, '英字で始まる英数字と _ - で入力してください')
@@ -25,7 +26,7 @@ const folder = z.object({ id: uuid, parentId: uuid.nullable(), name: z.string(),
 const specSummary = z.object({ id: uuid, folderId: uuid.nullable(), code: z.string(), name: z.string(), tags: z.array(z.string()), version: z.number() })
 
 const refPath = z.string().max(500).regex(/^[A-Za-z][\w-]*(\.[\w-]+)+$/, '参照の形式が正しくありません')
-const binding = z.discriminatedUnion('from', [z.object({ from: z.literal('const'), value: cellValue }), z.object({ from: z.literal('ref'), path: refPath })]).openapi('Binding')
+export const binding = z.discriminatedUnion('from', [z.object({ from: z.literal('const'), value: cellValue }), z.object({ from: z.literal('ref'), path: refPath })]).openapi('Binding')
 const check = z.object({
   op: z.enum(COMPARE_OPS), actual: binding, expected: binding.optional(), to: binding.optional(),
   options: z.object({
@@ -39,11 +40,33 @@ const nested = (depth: number): z.ZodType<Rule> => {
   const child = nested(depth - 1)
   return z.union([check, z.object({ all: z.array(child).min(1).max(50) }), z.object({ any: z.array(child).min(1).max(50) }), z.object({ not: child })])
 }
-const stepBase = { key, name, assertions: z.array(z.object({ name, rule: nested(3), enabled: z.boolean() })).max(200) }
+/** 枝の名前。式からは参照しないため、利用者の言葉で付けられる */
+const branchName = z.string().trim().min(1, '枝の名前を入力してください').max(50)
+const stepBase = {
+  key, name, after: z.array(z.object({ key, branch: branchName.optional() })).max(50).optional().openapi({ description: '先に終わる工程。省略時は直前の工程' }), day: z.number().int().min(0).max(366).optional().openapi({ description: '営業日。D0 からの営業日数' }),
+   assertions: z.array(z.object({ name, rule: nested(3), enabled: z.boolean() })).max(200),
+}
+const inputs = z.record(z.string().max(300), binding)
+const day = z.number().int().min(0).max(366)
+const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, '時刻は 09:30 の形で入力してください')
+const waitCheck = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('datetime'), day, time }), z.object({ kind: z.literal('business_date'), day }), z.object({ kind: z.literal('batch'), key: z.string().trim().min(1, 'バッチの名前を入力してください').max(100), day }),
+  z.object({ kind: z.literal('query'), operationId: z.uuid('照会を選んでください'), inputs, until: nested(3) }), z.object({ kind: z.literal('signal'), key: binding }), z.object({ kind: z.literal('manual'), label: z.string().trim().min(1, '人が確かめる内容を入力してください').max(500) }),
+])
+const waitRule = (depth: number): z.ZodType<WaitRule> => {
+  if (depth === 0) return waitCheck
+  const child = z.array(waitRule(depth - 1)).min(1, '待つ条件を追加してください').max(20)
+  return z.union([waitCheck, z.object({ all: child }), z.object({ any: child })])
+}
+const deadline = z.object({ day, time }).optional()
 const step = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('wait'), ...stepBase, condition: waitRule(2), deadline }),
+  z.object({ kind: z.literal('manual'), ...stepBase, instruction: z.string().trim().min(1, '確認する内容を入力してください').max(5000), requireComment: z.boolean(), deadline }),
   z.object({ kind: z.literal('operation'), ...stepBase, operationId: uuid, inputs: z.record(z.string().max(300), binding) }),
   z.object({ kind: z.literal('verify'), ...stepBase }),
   z.object({ kind: z.literal('set_variable'), ...stepBase, set: z.array(z.object({ name: key, value: binding })).min(1).max(50) }),
+  z.object({ kind: z.literal('branch'), ...stepBase, cases: z.array(z.object({ branch: branchName, when: nested(3) })).min(1).max(20), otherwise: branchName }),
+  z.object({ kind: z.literal('procedure'), ...stepBase, procedureId: uuid, inputs: z.record(z.string().max(300), binding) }),
 ]).openapi('Step')
 const definition = z.object({ columns: z.array(column).max(300), steps: z.array(step).max(100) })
 const finding = z.object({ level: z.enum(['error', 'warning']), at: z.string(), message: z.string() })
@@ -99,6 +122,10 @@ export function assetRoutes(app: App): void {
     createRoute({ method: 'post', path: `${P}/specs`, summary: 'テスト仕様の作成', request: { params: projectParam, body: body(z.object({ kind, folderId: uuid.nullable(), code, name })) }, responses: ok(z.object({ id: uuid })) }),
     async (c) => c.json(await specs.createSpec(ctxOf(c), c.req.valid('param').pid, c.req.valid('json')), 200),
   )
+  app.openapi(
+    createRoute({ method: 'get', path: `${P}/specs/{id}/usages`, summary: '共通手順を呼び出す仕様', request: { params: param }, responses: ok(listOf(z.object({ id: uuid, kind, code: z.string(), name: z.string(), indirect: z.boolean() }))) }),
+    async (c) => { const { pid, id } = c.req.valid('param'); return c.json({ items: await specs.listUsages(ctxOf(c), pid, id) }, 200) },
+  )
   app.openapi(createRoute({ method: 'get', path: `${P}/specs/{id}`, summary: 'テスト仕様と定義', request: { params: param }, responses: ok(spec) }), async (c) => {
     const { pid, id } = c.req.valid('param')
     return c.json(await specs.getSpec(ctxOf(c), pid, id), 200)
@@ -127,9 +154,10 @@ export function assetRoutes(app: App): void {
 
   app.openapi(
     createRoute({
-      method: 'post', path: `${P}/specs/{id}/check`, summary: '実行前検査', request: { params: param, body: body(z.object({ environmentId: uuid, caseIds: z.array(uuid).min(1).max(MAX_ROWS) })) },
+      method: 'post', path: `${P}/specs/{id}/check`, summary: '実行前検査', request: { params: param, body: body(z.object({ environmentId: uuid, caseIds: z.array(uuid).min(1).max(MAX_ROWS), businessDate: z.iso.date().optional() })) },
       responses: ok(z.object({
-        total: z.number(), runnable: z.number(), writes: z.array(z.object({ name: z.string(), unclassified: z.boolean() })), setup: z.array(finding), cases: z.array(z.object({ id: uuid, findings: z.array(finding) })),
+        total: z.number(), runnable: z.number(), writes: z.array(z.object({ name: z.string(), unclassified: z.boolean() })), setup: z.array(finding),
+        dates: z.object({ businessDays: z.array(z.string()), plannedDays: z.array(z.string()) }).nullable(), cases: z.array(z.object({ id: uuid, findings: z.array(finding) })),
       })),
     }),
     async (c) => {
@@ -192,7 +220,24 @@ export function assetRoutes(app: App): void {
     })
   }
 
+  for (const [path, type] of [['specs', 'spec'], ['cases', 'case'], ['shared-data', 'shared_data']] as const) {
+    const at = param.extend({ rev: z.coerce.number().int().min(1) })
+    app.openapi(createRoute({ method: 'get', path: `${P}/${path}/{id}/revisions/{rev}`, summary: '過去の版の内容。ケースと共通データは設計者以上', request: { params: at }, responses: ok(z.object({ content: z.unknown().openapi({ type: 'object' }) })) }), async (c) => {
+      const { pid, id, rev } = c.req.valid('param')
+      return c.json({ content: await restore.getRevision(ctxOf(c), pid, type, id, rev) }, 200)
+    })
+    app.openapi(createRoute({ method: 'post', path: `${P}/${path}/{id}/revisions/{rev}/restore`, summary: '過去の版を現在の内容にする。間の履歴は残る', request: { params: at, headers: ifMatch }, responses: ok(z.object({ version: z.number() })) }), async (c) => {
+      const { pid, id, rev } = c.req.valid('param')
+      const { version } = await restore.restoreRevision(ctxOf(c), pid, type, id, rev, versionOf(c.req.valid('header')))
+      return c.json({ version }, 200)
+    })
+  }
+
   // ---- 共通データ ----
+  app.openapi(
+    createRoute({ method: 'get', path: `${P}/shared-data/{id}/usages`, summary: '共通データを参照している仕様', request: { params: param }, responses: ok(listOf(z.object({ id: uuid, kind, code: z.string(), name: z.string(), inSteps: z.boolean(), cases: z.number() }))) }),
+    async (c) => { const { pid, id } = c.req.valid('param'); return c.json({ items: await shared.listSharedUsages(ctxOf(c), pid, id) }, 200) },
+  )
   const set = z.object({ id: uuid, code: z.string(), name: z.string(), columns: z.array(sharedColumn), version: z.number(), rowCount: z.number() }).openapi('SharedDataSet')
   const rowKey = z.string().regex(/^[\w-]{1,100}$/, '英数字と _ - で入力してください')
   const rowFields = { key: rowKey, environmentId: uuid.nullable() }

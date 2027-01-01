@@ -16,7 +16,9 @@ export type Enqueue = (tx: Tx, stepIds: readonly string[], afterSeconds?: number
 export interface Actor {
   userId: string
   isSystemAdmin: boolean
-  channel: 'web' | 'cli' | 'worker'
+  channel: 'web' | 'cli' | 'worker' | 'api'
+  /** APIトークンで来た要求。1つのプロジェクトの中で、決めた権限まで使える */
+  token?: { id: string; projectId: string; role: ProjectRole } | undefined
   requestId?: string
 }
 
@@ -47,9 +49,11 @@ export async function requireRole(db: Queryable, actor: Actor, projectId: string
     .innerJoin(project, eq(project.id, projectMember.projectId))
     .where(and(eq(projectMember.projectId, projectId), eq(projectMember.userId, actor.userId), isNull(project.archivedAt)))
   const role = strongestRole(rows.map((r) => r.role))
-  if (!role) throw notFound()
-  if (!hasRole(role, required)) throw new AppError('FORBIDDEN', 'この操作を行う権限がありません')
-  return role
+  if (!role || (actor.token && actor.token.projectId !== projectId)) throw notFound()
+  // トークンの権限は、発行した人の現在の権限を超えない
+  const allowed = actor.token && hasRole(role, actor.token.role) ? actor.token.role : role
+  if (!hasRole(allowed, required)) throw new AppError('FORBIDDEN', 'この操作を行う権限がありません')
+  return allowed
 }
 
 /**
@@ -76,7 +80,7 @@ export interface AuditEntry {
 /** 変更と同じトランザクションで呼ぶ。監査を残せない変更は成立させない */
 export async function audit(tx: Queryable, actor: Omit<Actor, 'userId' | 'isSystemAdmin'> & { userId?: string }, e: AuditEntry): Promise<void> {
   await tx.insert(auditLog).values({
-    actorId: actor.userId, channel: actor.channel, requestId: actor.requestId, action: e.action, projectId: e.projectId,
+    actorId: actor.userId, tokenId: actor.token?.id, channel: actor.channel, requestId: actor.requestId, action: e.action, projectId: e.projectId,
     targetType: e.targetType, targetId: e.targetId, outcome: e.outcome ?? 'success', detail: e.detail,
   })
 }

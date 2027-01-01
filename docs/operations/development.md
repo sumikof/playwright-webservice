@@ -32,7 +32,7 @@ read -rsp 'password: ' P && printf '%s' "$P" | npm run admin:set -- admin; unset
 npm run dev:web
 ```
 
-画面は http://localhost:5173 で開く。API（下の `dev:server`）へ中継する。「結合テスト」「シナリオテスト」のうち「試作（模擬データ）」と表示される画面は、サーバーのデータを使わない。
+画面は http://localhost:5173 で開く。API（下の `dev:server`）へ中継する。
 
 ```bash
 npm run dev:server
@@ -57,7 +57,7 @@ Worker がないと、実行は「順番待ち」のまま進まない。複数�
 | `npm run test:db` | 実DBでの制約試験。専用DBを作り、終了時に消す | PostgreSQL（DB作成権限） |
 | `npm run test:e2e` | 画面試験。専用DB `pws_e2e` を作り直し、実サーバーに接続する。先に `npm run build` が必要 | Chromium、PostgreSQL |
 
-実物の playwright-api と製品の Worker で通しの確認をする（約1分。専用DB `pws_real` を作り直す）。先に `npm run build` と、playwright-api 側の `npm ci` が必要。
+実物の playwright-api と製品の Worker で通しの確認をする（約2分、最長で4分ほど。専用DB `pws_real` を作り直す）。先に `npm run build` と、playwright-api 側の `npm ci` が必要。
 
 ```bash
 PLAYWRIGHT_API_DIR=../playwright-api DATABASE_URL=postgres://pws:pws@localhost:5432/pws_dev npx tsx --conditions=development apps/server/scripts/verify-real-engine.ts
@@ -74,6 +74,14 @@ Chromium は `npx playwright install chromium` で入れる。導入済みのも
 ## 接続するときの注意
 
 アプリはDBへの接続時に `jit=off` と `max_parallel_workers_per_gather=0` を指定する。間に PgBouncer などを置く場合は、`options` を受け付ける設定にするか、DBの利用者に同じ値を設定する。
+
+## 外部からの通知
+
+「環境・設定」で APIトークンを発行し、夜間バッチなどの最後に呼ぶ。同じ `dedupeKey` の再送は無視するため、失敗したら何度送ってもよい。環境のIDは `GET …/environments` で調べる。
+
+```bash
+curl --fail -X POST "$PWS_URL/api/v1/projects/$PROJECT_ID/environments/$ENVIRONMENT_ID/signals/NIGHT_DONE" -H "Authorization: Bearer $PWS_TOKEN" -H 'Content-Type: application/json' -d '{"dedupeKey":"2026-10-01"}'
+```
 
 ## スキーマの変更
 
@@ -101,4 +109,6 @@ Chromium は `npx playwright install chromium` で入れる。導入済みのも
 | 実行が「順番待ち」のまま | Worker の起動、接続先の同時実行数、接続先が 503 を返していないか（混雑時は最大5分の間隔で送り直す） |
 | `/readyz` が 503 | DBの起動、`DATABASE_URL`、`npm run db:migrate` |
 | 画面試験でブラウザが見つからない | `npx playwright install chromium` または `PW_CHROMIUM` |
+| シナリオの工程が「業務日付待ち」のまま | 「環境・設定」の業務日付とバッチ。取得できない理由が出ていれば、照会の設定か接続先を直す。手動登録の環境では、日付を進める登録が必要 |
+| 待機が進まない | 「進行状況」で工程を選び、成り立っていない条件と最終確認の時刻を見る。通知は「環境・設定」の「最近の通知」で、キーと届いた時刻を確かめる（実行を始める前に届いた通知は使わない） |
 | 画面の列やペインが初期状態と違う | 個人設定がブラウザに残っている。「列…」の初期化、またはサイトデータの削除 |

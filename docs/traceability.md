@@ -1,6 +1,6 @@
 # 要求仕様トレーサビリティ
 
-更新: 2026-12-31（Phase 1）
+更新: 2027-01-01（Phase 2）
 
 | 記号 | 意味 |
 |---|---|
@@ -14,18 +14,18 @@
 
 | ID | 現在 | 設計 | 部品・証拠 | 実装Phase |
 |---|---|---|---|---|
-| F01 仕様と操作の組合せ | 結合テストの仕様・順に並ぶ手順を実装。分岐・並列・共通手順は Phase 2 | [execution](design/execution.md) 9章、[連携](design/playwright-api-integration.md) | `test_step` `step_dependency` `operation` | 1、2 |
+| F01 仕様と操作の組合せ | 結合テストとシナリオ、分岐・並列・合流・共通手順を実装 | [execution](design/execution.md) 9章、[連携](design/playwright-api-integration.md) | `graph.test.ts` `scenario.db.test.ts` `scenario.spec.ts` | 1、2 |
 | F02 テストデータ | ケース表・列・共通データ・環境別の値を実装 | [value-rules](design/value-rules.md) 1〜3章、ADR-0006 | `cell-value.test.ts`、`cases.spec.ts` | 1 |
-| F03 実行制御 | 結合テストの選択・一括・失敗のみ再実行・取消・結果確認を実装。計画・中断・複数日は未着手 | [execution](design/execution.md) | `execution-state.test.ts` `run.db.test.ts` `worker.db.test.ts` `run.spec.ts` | 1、2 |
+| F03 実行制御 | 結合テストの選択・一括・失敗のみ再実行・取消・結果確認、複数営業日・待機・通知・中断と再開・計画からの実行を実装。応答消失の自動照合は未実装（既存API改修待ち） | [execution](design/execution.md) | `execution-state.test.ts` `run.db.test.ts` `worker.db.test.ts` `wait.db.test.ts` `review.db.test.ts` `run.spec.ts` | 1、2 |
 | F04 検証 | 1つの値の比較と組合せを実装。明細・計算式・登録済み検証は Phase 3 | [value-rules](design/value-rules.md) 4〜6章 | `evaluate.test.ts` `steps.db.test.ts` `steps.spec.ts` | 1、3 |
-| F05 資産と版 | 設計・基盤（DB） | [database](design/database.md) 2章 | 確定版の変更拒否を試験。旧版の復元・利用箇所は [api](design/api.md) に設計 | 1、2、3 |
+| F05 資産と版 | 実行と計画での固定、履歴、旧版の復元、利用箇所を実装 | [database](design/database.md) 2章 | `plan.db.test.ts` `settings.spec.ts` | 1、2、3 |
 | F06 設計・網羅性 | 設計・基盤（DB） | [database-tables](design/database-tables.md) | `case_generation` `coverage_link` | 3 |
-| F07 環境・日付 | 試作・設計・基盤（DB） | [execution](design/execution.md) 6・10章 | `environment_observation` | 1、2 |
+| F07 環境・日付 | カレンダー、業務日付・バッチの取得（照会・手動・通知）、日付の照合を実装。実際の業務システムでは未確認 | [execution](design/execution.md) 6・10章 | `wait.db.test.ts` `business-day.test.ts` `settings.spec.ts` | 1、2 |
 | F08 結果・証跡 | 結果・画像・Trace・試行履歴を実装。手動判定と原因は Phase 3 | [screens](design/screens.md) 5章、[security](design/security.md) 4章 | 証跡の理由必須、手動判定の追記を試験 | 1、3 |
-| F09 計画・進捗 | 設計・基盤（DB） | [api](design/api.md) 3章 | `test_plan` `plan_item` | 2、3 |
+| F09 計画・進捗 | 対象の選択・版の固定・実行を実装。担当・予定・進捗は Phase 3 | [api](design/api.md) 3章 | `plan.db.test.ts` `scenario.spec.ts` | 2、3 |
 | F10 入出力 | ケースのCSVを実装。Excel・JSON・ZIPは Phase 3 | [api](design/api.md)、[security](design/security.md) 5章 | `import_job` | 1、3 |
 | F11 権限・認証 | ローカル認証・役割・監査の記録を実装。LDAP・OIDC・監査の画面は Phase 4 | [security](design/security.md) | `spikes/auth`、プロジェクト分離の試験 | 1、4 |
-| F12 REST・MCP | 結合テストのRESTとOpenAPIを実装。MCPは Phase 4 | [api](design/api.md)、[mcp](design/mcp.md) | `spikes/mcp`、共通エラー形式 | 1〜4 |
+| F12 REST・MCP | Phase 2 までのRESTとOpenAPI、通知用のAPIトークンを実装。MCPは Phase 4 | [api](design/api.md)、[mcp](design/mcp.md) | `spikes/mcp`、共通エラー形式 | 1〜4 |
 
 ## アーキテクチャ
 
@@ -34,12 +34,12 @@
 | A01 専用クライアント | 実装。CIで実物と契約試験 | [連携設計](design/playwright-api-integration.md)、`spikes/durable` |
 | A02 React/Hono/TS | 実装 | `apps/`、CI |
 | A03 PostgreSQL＋PVC | 実装。複数Podでの共有は未検証（E-01） | マイグレーション、`schema.db.test.ts` |
-| A04 キュー＋永続実行 | 実装（結合テスト）。待機は Phase 2 | ADR-0002、`worker.db.test.ts`、`verify-real-engine.ts` |
+| A04 キュー＋永続実行 | 実装。待機・中断を含む | ADR-0002、`wait.db.test.ts`、`worker.db.test.ts`、`verify-real-engine.ts` |
 | A05 共通サービス | 実装（REST から利用）。MCP は Phase 4 | [api](design/api.md)、[mcp](design/mcp.md) |
 | A06 認証 | 実証 | ADR-0004、`spikes/auth` |
 | A07 分離配備・閉域 | 基盤（起動の分離）／配備は未着手 | `web.ts` `worker.ts`、外部通信なしの E2E |
-| A08 利用者中心のモデル | 設計・試作 | ADR-0006、[screens](design/screens.md) |
-| A09 高密度画面 | 試作 | E2E 24件、`spikes/grid` |
+| A08 利用者中心のモデル | 実装（シナリオ、計画を含む） | ADR-0006、[screens](design/screens.md) |
+| A09 高密度画面 | 実装（Phase 2 までの画面） | `e2e/`、性能計測 |
 | A10 段階実装 | 進行中 | [進捗](progress.md) |
 
 ## 受入シナリオ
@@ -49,9 +49,9 @@
 | AT-01 | サーバー接続で10,000件の表示・検索・スクロール | 利用者の端末、大量の資産 | 1、5 |
 | AT-02 | 貼り付け、エラー表示、元に戻す、保存、競合 | 実際の Excel と IME（V-01） | 1 |
 | AT-03 | 期待した業務エラーは PASS、取得できない値は ERROR、DB照会の検証（`run.db.test.ts` `evaluate.test.ts`）。応答は模擬の接続先 | 実際の業務システム | 1 |
-| AT-04 | 確定版を変更できないこと（DB） | 計画との連動 | 2、3 |
-| AT-05 | 画面の表現（模擬） | すべて | 2 |
-| AT-06 | 実証コードで、停止中の通知と変数の保持 | 製品コード | 2 |
+| AT-04 | 計画の開始後に手順・ケース・共通データ・共通手順を変えても、固定した版で動くこと（`plan.db.test.ts`） | 計画の進捗との連動 | 2、3 |
+| AT-05 | 製品コードで、時計を進めて3つの別の日に実行。週末と臨時休業をはさみ、前日のバッチを待ち、番号を引き継ぐ（`wait.db.test.ts`）。実物の playwright-api でも翌営業日まで確認 | 実際に日をまたぐ実行、実際の業務システム | 2 |
+| AT-06 | 製品コードで、待機中に Worker とジョブを失っても、理由・条件・変数を保って続けること。実物の playwright-api でも確認 | OpenShift での Pod の再起動 | 2、4 |
 | AT-07 | 製品コードと画面で、再送せず確認を求め、値を補って続けること | 自動照合（既存API改修）、複数日のシナリオ | 1、2 |
 | AT-08 | 手動判定の追記（DB） | 画面と集計 | 3 |
 | AT-09 | – | すべて | 3 |

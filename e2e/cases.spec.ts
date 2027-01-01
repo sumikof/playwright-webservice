@@ -173,8 +173,10 @@ test('外部のオリジンへ一切アクセスしない(閉域)', async ({ pag
     if (!r.url().startsWith('http://localhost:4173') && !r.url().startsWith('data:')) external.push(r.url())
   })
   await page.reload()
-  await page.getByRole('link', { name: 'シナリオテスト' }).click()
-  await expect(page.getByText('会計システム連携の完了待ち').first()).toBeVisible()
+  for (const [name, text] of [['ホーム', '対応が必要なものはありません'], ['シナリオテスト', '「＋シナリオ」からシナリオを作成してください'], ['テスト計画', '「＋計画」から作成してください'], ['環境・設定', '営業日カレンダー']] as const) {
+    await page.getByRole('link', { name }).click()
+    await expect(page.getByText(text).first()).toBeVisible()
+  }
   expect(external).toEqual([])
 })
 

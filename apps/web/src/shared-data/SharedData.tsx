@@ -7,6 +7,7 @@ import { ColumnDefs } from '../table/ColumnDefs'
 import type { RowConflict } from '../table/ConflictDialog'
 import { type Cells, type Pending, TableStore } from '../table/store'
 import { type TableColumn, TableEditor } from '../table/TableEditor'
+import { Revisions, Usages } from '../cases/Revisions'
 import { useLoad } from '../useLoad'
 import { Panes, Workspace } from '../workspace/Workspace'
 
@@ -17,7 +18,7 @@ const ALL = '全環境'
 const text = (v: string): CellValue => ({ k: 'text', v })
 
 /** S50 共通資産のうち、共通データ */
-export function SharedData({ projectId, role, rowHeight }: { projectId: string; role: ProjectRole; rowHeight: number }): ReactNode {
+export function SharedData({ projectId, role, rowHeight, head }: { head?: ReactNode; projectId: string; role: ProjectRole; rowHeight: number }): ReactNode {
   const base = `/projects/${projectId}`
   const canEdit = hasRole(role, 'designer')
   const { data, error, reload } = useLoad(useCallback(async (signal: AbortSignal) => {
@@ -25,12 +26,13 @@ export function SharedData({ projectId, role, rowHeight }: { projectId: string; 
     return { sets: sets.items, envs: envs.items }
   }, [base]))
   const [selected, setSelected] = useState<string>()
-  const [tab, setTab] = useState<'rows' | 'columns' | 'new'>('rows')
+  const [tab, setTab] = useState<'rows' | 'columns' | 'usages' | 'revisions' | 'new'>('rows')
   if (!data) return error ? <ErrorNote error={error} /> : <p className="empty">読み込んでいます…</p>
   const set = data.sets.find((s) => s.id === selected) ?? data.sets[0]
   const go = (next: () => void): void => { if (canLeave()) next() }
   const left = (
     <>
+      {head}
       <div className="tree-tools"><b>共通データ</b>{canEdit && <button onClick={() => go(() => setTab('new'))}>＋追加</button>}</div>
       <div role="listbox" aria-label="共通データ">
         {data.sets.map((s) => (
@@ -67,10 +69,14 @@ export function SharedData({ projectId, role, rowHeight }: { projectId: string; 
         <div className="tabs" role="tablist" aria-label="共通データの内容">
           <button role="tab" aria-selected={tab === 'rows'} onClick={() => tab !== 'rows' && go(() => setTab('rows'))}>データ</button>
           <button role="tab" aria-selected={tab === 'columns'} onClick={() => tab !== 'columns' && go(() => setTab('columns'))}>列の定義</button>
+          <button role="tab" aria-selected={tab === 'usages'} onClick={() => go(() => setTab('usages'))}>利用箇所</button>
+          <button role="tab" aria-selected={tab === 'revisions'} onClick={() => go(() => { reload(); setTab('revisions') })}>版の履歴</button>
           <span className="push muted"><code>{`\${shared.${set.code}.行の名前.列の参照名}`}</code></span>
         </div>
         {tab === 'columns'
           ? <SetColumns key={`${set.id}/${set.version}`} base={base} set={set} canEdit={canEdit} onSaved={reload} />
+          : tab === 'usages' ? <div className="page"><Usages path={`${base}/shared-data/${set.id}`} /></div>
+          : tab === 'revisions' ? <div className="page"><Revisions key={set.version} type="shared" path={`${base}/shared-data/${set.id}`} version={set.version} canEdit={canEdit} onRestored={reload} /></div>
           : <SetRows key={`${set.id}/${JSON.stringify(set.columns)}`} {...{ base, set, canEdit, rowHeight }} envs={data.envs} onSaved={reload} />}
       </>
     )

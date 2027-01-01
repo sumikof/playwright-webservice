@@ -53,6 +53,8 @@ Web/API/MCPとWorkerは同一イメージから別起動コマンドで起動す
 ### 1.3 既存Playwright API連携契約
 既存 main の確認時点の構成はHono/TypeScript/Playwright、Oracle/SQLite名前付きクエリ。各システムがforkしてシナリオを実装する運用を維持する。既存APIへのアクセスはPlaywrightApiClientに集約し、汎用Provider化はしない。
 
+**DB接続の範囲（利用者の確定要求 2027-01-01）**: 本システムが接続してよいDBは、本システム自身のDBだけ。テスト環境・テスト対象システムのDBへの直接接続は禁止し、検証・待機条件・業務日付・バッチ状態を含むすべての照会を Playwright API の名前付きクエリ経由で行う。対象システムのDBは Oracle に加えて PostgreSQL にも対応する（Playwright API 側の改修。[Issue 11](https://github.com/sumikof/playwright-api/issues/11)）。
+
 | API | 用途 |
 |---|---|
 | GET /scenarios | シナリオ一覧 |

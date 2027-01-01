@@ -1,7 +1,7 @@
 # データベース設計
 
 - 対象: A03、A08、F05 / 作成: Phase 0
-- 列・制約の一覧とドメイン別ER図: [database-tables.md](database-tables.md)（スキーマ定義から自動生成、56表）
+- 列・制約の一覧とドメイン別ER図: [database-tables.md](database-tables.md)（スキーマ定義から自動生成、57表）
 - 定義: `apps/server/src/db/schema`、マイグレーション: `apps/server/drizzle`
 - 検証: 実PostgreSQL 16に適用し、制約を [schema.db.test.ts](../../apps/server/test/schema.db.test.ts) で確認（13件）
 

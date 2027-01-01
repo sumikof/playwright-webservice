@@ -130,7 +130,7 @@ test('共通データを登録し、ケースから参照を選んで入れら�
   await page.getByLabel('1列目の参照名').fill('code')
   await page.getByRole('button', { name: '列の定義を保存' }).click()
   await expect(page.getByLabel('1列目の参照名')).toBeDisabled()
-  await page.getByRole('tab', { name: 'データ' }).click()
+  await page.getByRole('tab', { name: 'データ', exact: true }).click()
   await page.getByRole('button', { name: '行追加' }).click()
   await cell(page, 1, 'key').click()
   await paste(page, 'A\t全環境\t00001001')

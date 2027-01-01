@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm'
 import { boolean, check, date, foreignKey, index, integer, json as orderedJson, pgEnum, pgTable, primaryKey, text, unique, uuid } from 'drizzle-orm/pg-core'
-import { at, emptyTexts, id, json, version } from './common.js'
+import { at, emptyObject, emptyTexts, id, json, version } from './common.js'
 import { appUser, project } from './identity.js'
 
 /** 値は暗号文だけを保存する(AES-256-GCM)。鍵はDBの外に置き、key_id で世代を識別する */
@@ -209,5 +209,31 @@ export const endpointOperation = pgTable(
     foreignKey({ columns: [t.projectId, t.endpointId], foreignColumns: [systemEndpoint.projectId, systemEndpoint.id] }),
     foreignKey({ columns: [t.projectId, t.operationId], foreignColumns: [operation.projectId, operation.id] }),
     foreignKey({ columns: [t.operationId, t.contractId], foreignColumns: [operationContract.operationId, operationContract.id] }),
+  ],
+)
+
+/** 業務日付とバッチの状態を、環境ごとにどう知るか。操作がなければ、人の登録か外部からの通知で知る */
+export const environmentStateSource = pgTable(
+  'environment_state_source',
+  {
+    id: id(),
+    projectId: uuid('project_id').notNull(),
+    environmentId: uuid('environment_id').notNull(),
+    kind: stateKind('kind').notNull(),
+    /** バッチの名前。業務日付では空 */
+    key: text('key').notNull().default(''),
+    /** playwright-api の名前付きクエリ。対象のDBへは直接つながない */
+    operationId: uuid('operation_id'),
+    inputs: json('inputs').notNull().default(emptyObject),
+    /** 結果の中で値がある場所。rows.0.business_date など */
+    valuePath: text('value_path').notNull().default(''),
+    /** バッチが正常に終わったことを表す値 */
+    successValue: text('success_value').notNull().default(''),
+    version: version(),
+  },
+  (t) => [
+    unique().on(t.environmentId, t.kind, t.key),
+    foreignKey({ columns: [t.projectId, t.environmentId], foreignColumns: [environment.projectId, environment.id] }),
+    foreignKey({ columns: [t.projectId, t.operationId], foreignColumns: [operation.projectId, operation.id] }),
   ],
 )

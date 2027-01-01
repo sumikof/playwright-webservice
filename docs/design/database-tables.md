@@ -129,8 +129,10 @@ erDiagram
   business_calendar |o--o{ environment : calendar_id
   business_calendar ||--o{ calendar_exception : calendar_id
   environment ||--o{ environment_observation : environment_id
+  environment ||--o{ environment_state_source : environment_id
   environment ||--o{ environment_value : environment_id
   environment ||--o{ system_endpoint : environment_id
+  operation |o--o{ environment_state_source : operation_id
   operation ||--o{ endpoint_operation : operation_id
   operation ||--o{ operation_contract : operation_id
   operation_contract ||--o{ endpoint_operation : operation_id_contract_id
@@ -206,6 +208,23 @@ erDiagram
 | source | state_source（api / query / screen / manual / notification） | ○ |  |
 | observed_at | timestamp with time zone | ○ |  |
 | recorded_by | uuid |  | → app_user |
+
+### environment_state_source
+
+| 列 | 型 | 必須 | キー・参照 |
+|---|---|---|---|
+| id | uuid | ○ | PK |
+| project_id | uuid | ○ |  |
+| environment_id | uuid | ○ | → environment |
+| kind | state_kind（business_date / batch / health / build） | ○ |  |
+| key | text | ○ |  |
+| operation_id | uuid |  | → operation |
+| inputs | jsonb | ○ |  |
+| value_path | text | ○ |  |
+| success_value | text | ○ |  |
+| version | integer | ○ |  |
+
+一意: `environment_id, kind, key`
 
 ### environment_value
 
@@ -765,6 +784,8 @@ erDiagram
 | requested_by | uuid | ○ | → app_user |
 | spec_revision_id | uuid | ○ | → asset_revision |
 | case_revision_id | uuid | ○ | → asset_revision |
+| business_days | date[] |  |  |
+| planned_days | date[] |  |  |
 | intent | control_intent（RUN / PAUSE / CANCEL） | ○ |  |
 | status | attempt_status（READY / RUNNING / WAITING / RECONCILE / PAUSING / PAUSED / CANCELLING / CANCELLED / COMPLETED / ERROR） | ○ |  |
 | verdict | verdict（PASS / FAIL / ERROR / SKIP / PENDING / REVIEW） | ○ |  |
@@ -903,6 +924,7 @@ erDiagram
 |---|---|---|---|
 | id | uuid | ○ | PK |
 | step_execution_id | uuid | ○ | → step_execution |
+| position | integer | ○ |  |
 | kind | wait_kind（datetime / business_date / query / signal / manual / batch） | ○ |  |
 | config | jsonb | ○ |  |
 | satisfied_at | timestamp with time zone |  |  |

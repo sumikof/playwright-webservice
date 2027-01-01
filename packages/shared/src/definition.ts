@@ -22,7 +22,7 @@ export const KEY_PATTERN = /^[A-Za-z][\w-]{0,99}$/
 export type Values = Record<string, CellValue>
 
 /** 値の指定。式は使わず、固定値か参照だけを保存する */
-export type Binding = { from: 'const'; value: CellValue } | { from: 'ref'; path: string }
+export type Binding = ({ from: 'const'; value: CellValue } | { from: 'ref'; path: string }) & { /** 共通手順の機密の入力に渡した値。展開のときに付ける */ sensitive?: true }
 
 export const COMPARE_OPS = [
   'eq', 'ne', 'lt', 'lte', 'gt', 'gte', 'between', 'contains', 'notContains', 'startsWith', 'matches',
@@ -60,18 +60,47 @@ export type Rule = Check | { all: Rule[] } | { any: Rule[] } | { not: Rule }
 
 export interface AssertionDef { name: string; rule: Rule; enabled: boolean }
 
+/** 先に終わる工程。分岐の枝から続くときは、枝の名前を添える */
+export interface Edge { key: string; branch?: string | undefined }
+
+/** 待つ条件。day は D0 からの営業日数 */
+export type WaitCheck =
+  /** 実日付での時刻。HH:MM */
+  | { kind: 'datetime'; day: number; time: string }
+  /** 環境の業務日付が、その営業日以降になる */
+  | { kind: 'business_date'; day: number }
+  /** その業務日付のバッチが正常に終わる */
+  | { kind: 'batch'; key: string; day: number }
+  /** 名前付きクエリの結果が、条件を満たす。結果は、その工程の出力として参照する */
+  | { kind: 'query'; operationId: string; inputs: Record<string, Binding>; until: Rule }
+  | { kind: 'signal'; key: Binding }
+  | { kind: 'manual'; label: string }
+export type WaitRule = WaitCheck | { all: WaitRule[] } | { any: WaitRule[] }
+/** 過ぎても待ち続け、画面で知らせる */
+export interface Deadline { day: number; time: string }
+
 interface StepBase {
   /** steps.<key> で参照する名前 */
   key: string
   name: string
   assertions: AssertionDef[]
+  /** 省略時は直前の工程。空の配列は、最初から始める */
+  after?: Edge[] | undefined
+  /** 営業日。D0 からの営業日数。省略時は 0 */
+  day?: number | undefined
 }
 export type StepDef =
   | (StepBase & { kind: 'operation'; operationId: string; /** 契約の項目(address.city のように . で区切る) → 値 */ inputs: Record<string, Binding> })
   | (StepBase & { kind: 'verify' })
   | (StepBase & { kind: 'set_variable'; set: { name: string; value: Binding }[] })
+  /** 上から順に調べ、最初に成り立った枝へ進む。どれも成り立たなければ otherwise */
+  | (StepBase & { kind: 'branch'; cases: { branch: string; when: Rule }[]; otherwise: string })
+  | (StepBase & { kind: 'wait'; condition: WaitRule; deadline?: Deadline | undefined })
+  | (StepBase & { kind: 'manual'; instruction: string; requireComment: boolean; deadline?: Deadline | undefined })
+  /** 共通手順の呼び出し。共通手順の変数を steps.<key>.<変数> で参照できる */
+  | (StepBase & { kind: 'procedure'; procedureId: string; /** 共通手順の入力の列 → 値 */ inputs: Record<string, Binding> })
 
-/** 仕様の定義。工程は並びの順に実行する */
+/** 仕様の定義。工程は依存の順に実行する */
 export interface Definition { columns: ColumnDef[]; steps: StepDef[] }
 
 /** run.<名前> のうち、本システムが用意するもの */

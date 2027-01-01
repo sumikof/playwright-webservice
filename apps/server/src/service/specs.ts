@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { type CellValue, type ColumnDef, type Definition, formatCell, hasRole, parseCell, ruleOf, type StepDef, type Values } from '@pws/shared'
-import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm'
-import { appUser, assertion, assetChange, folder, sharedDataSet, specColumn, testCase, testSpec, testStep } from '../db/schema/index.js'
+import { type CellValue, type ColumnDef, type Definition, edgesOf, expand, type ExpandIssue, formatCell, hasRole, MAX_STEPS, normalizeSteps, parseCell, type Procedure, ruleOf, type StepDef, type Values } from '@pws/shared'
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { appUser, assertion, assetChange, folder, sharedDataSet, specColumn, stepDependency, testCase, testSpec, testStep } from '../db/schema/index.js'
 import { contentHash } from '../engine/contract.js'
 import { audit, type Ctx, hideUnless, type Queryable, requireRole, type Tx } from './context.js'
 import { checkSteps } from './steps.js'
@@ -121,11 +121,42 @@ export async function getSpec({ db, actor }: Ctx, projectId: string, id: string)
 async function loadSteps(db: Queryable, specId: string): Promise<StepDef[]> {
   const rows = await db.select().from(testStep).where(eq(testStep.specId, specId)).orderBy(asc(testStep.position))
   const checks = await db.select().from(assertion).where(eq(assertion.specId, specId)).orderBy(asc(assertion.position))
-  return rows.map((r) => ({
-    key: r.key, name: r.name, kind: r.kind, ...(r.operationId && { operationId: r.operationId }), ...(r.config as object),
+  const links = await db.select().from(stepDependency).where(eq(stepDependency.specId, specId))
+  const order = new Map(rows.map((r, i) => [r.id, i]))
+  links.sort((a, b) => order.get(a.fromStepId)! - order.get(b.fromStepId)!)
+  return normalizeSteps(rows.map((r) => ({
+    key: r.key, name: r.name, kind: r.kind, ...(r.operationId && { operationId: r.operationId }), ...(r.procedureId && { procedureId: r.procedureId }), ...(r.config as object), day: r.dayOffset,
+    after: links.filter((l) => l.toStepId === r.id).map((l) => ({ key: rows[order.get(l.fromStepId)!]!.key, ...(l.branch && { branch: l.branch }) })),
     assertions: checks.filter((a) => a.stepId === r.id).map(({ name, rule, enabled }) => ({ name, rule, enabled })),
-  }) as StepDef)
+  }) as StepDef))
 }
+
+/** 共通手順を、その中で呼ぶものも含めて読む */
+export async function loadProcedures(db: Queryable, projectId: string, def: Definition): Promise<Map<string, Procedure>> {
+  const found = new Map<string, Procedure>()
+  let wanted = proceduresIn(def)
+  while (wanted.length > 0) {
+    const specs = await db.select({ id: testSpec.id, name: testSpec.name }).from(testSpec).where(and(eq(testSpec.projectId, projectId), eq(testSpec.kind, 'procedure'), inArray(testSpec.id, wanted)))
+    const next: string[] = []
+    for (const s of specs) {
+      const definition = await loadDefinition(db, s.id)
+      found.set(s.id, { name: s.name, definition })
+      next.push(...proceduresIn(definition))
+    }
+    wanted = [...new Set(next)].filter((id) => !found.has(id))
+  }
+  return found
+}
+const proceduresIn = (def: Definition): string[] => [...new Set(def.steps.flatMap((s) => (s.kind === 'procedure' ? [s.procedureId] : [])))]
+
+/** 共通手順を展開した、実行する形の定義 */
+export async function loadExpanded(db: Queryable, projectId: string, specId: string): Promise<{ source: Definition; definition: Definition; issues: ExpandIssue[]; tooLarge?: true }> {
+  const source = await loadDefinition(db, specId)
+  return { source, ...expand(source, await loadProcedures(db, projectId, source)) }
+}
+/** 共通手順と、それを使う仕様の変更・実行が、互いの途中の状態を読まないようにする */
+export const lockProcedures = (tx: Tx, projectId: string): Promise<unknown> => tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('pws.procedure:' || ${projectId}, 0))`)
+
 export const loadDefinition = async (db: Queryable, specId: string): Promise<Definition> => ({ columns: await loadColumns(db, specId), steps: await loadSteps(db, specId) })
 /** 列名など、実行に影響しない見た目の違いは含めない */
 export const definitionHash = (d: Definition): string => contentHash({ ...d, columns: d.columns.map(({ title: _, ...c }) => c) })
@@ -146,7 +177,16 @@ export async function updateSpec({ db, actor }: Ctx, projectId: string, id: stri
     db.transaction(async (tx) => {
       const before = await lockSpec(tx, projectId, id, version)
       if (patch.folderId) await requireFolder(tx, projectId, patch.folderId, before.kind, 'folderId')
+      if (archived && before.kind === 'procedure') {
+        const users = await usersOf(tx, id)
+        if (users.length > 0) throw new AppError('INVALID_STATE', `この共通手順は使われています（${users.slice(0, 5).map((u) => u.code).join('、')}${users.length > 5 ? ' など' : ''}）`)
+      }
       const set = { ...patch, ...(archived !== undefined && { archivedAt: archived ? new Date() : null }) }
+      if (archived === false) {
+        // 保管している間に、使っている共通手順が変わったことがある
+        await lockProcedures(tx, projectId)
+        Object.assign(set, { contentHash: definitionHash((await loadExpanded(tx, projectId, id)).definition) })
+      }
       await tx.update(testSpec).set({ ...set, version: version + 1, updatedAt: new Date() }).where(eq(testSpec.id, id))
       const diff = Object.fromEntries(Object.entries({ ...patch, archived }).filter(([, v]) => v !== undefined).map(([k, v]) => [k, [k === 'archived' ? before.archivedAt !== null : before[k as keyof typeof before], v]]))
       await recordChange(tx, actor.userId, projectId, 'spec', [{ id, version: version + 1, diff }])
@@ -168,7 +208,7 @@ function checkColumns(columns: readonly ColumnDef[]): Issue[] {
   })
   return issues
 }
-const RESERVED = new Set(['code', 'name', 'note', 'tags', 'latest', 'first'])
+const RESERVED = new Set(['code', 'name', 'note', 'tags', 'latest', 'first', 'created', 'deleted', 'restored'])
 
 export const caseHash = (values: Values): string => contentHash(values)
 
@@ -177,11 +217,15 @@ export function reinterpret(value: CellValue, before: ColumnDef | undefined, aft
   return parseCell(formatCell(value, before ? ruleOf(before) : { type: 'text' }), ruleOf(after))
 }
 
-export async function saveDefinition({ db, actor }: Ctx, projectId: string, id: string, version: number, input: Definition): Promise<{ version: number; convertedCases: number }> {
+export async function saveDefinition({ db, actor }: Ctx, projectId: string, id: string, version: number, raw: Definition): Promise<{ version: number; convertedCases: number }> {
   await requireRole(db, actor, projectId, 'designer')
   return db.transaction(async (tx) => {
-    await lockSpec(tx, projectId, id, version)
-    const issues = [...checkColumns(input.columns), ...(await checkSteps(tx, projectId, input))]
+    await lockProcedures(tx, projectId)
+    const { kind } = await lockSpec(tx, projectId, id, version)
+    const input: Definition = { columns: raw.columns, steps: normalizeSteps(raw.steps) }
+    const procedures = await loadProcedures(tx, projectId, input)
+    if (kind === 'procedure') procedures.set(id, { name: 'この共通手順', definition: input })
+    const issues = [...checkColumns(input.columns), ...(await checkSteps(tx, projectId, input, { kind, procedures }))]
     if (issues.length > 0) throw new AppError('VALIDATION_FAILED', '定義に誤りがあります', { issues })
     const before = await loadDefinition(tx, id)
     await tx.delete(specColumn).where(eq(specColumn.specId, id))
@@ -195,20 +239,47 @@ export async function saveDefinition({ db, actor }: Ctx, projectId: string, id: 
       return !old || contentHash(ruleOf(old)) !== contentHash(ruleOf(c))
     })
     const convertedCases = await convertCases(tx, actor.userId, projectId, id, before.columns, changed)
-    await tx.update(testSpec).set({ contentHash: definitionHash(input), version: version + 1, updatedAt: new Date() }).where(eq(testSpec.id, id))
+    await tx.update(testSpec).set({ contentHash: definitionHash(expand(input, procedures).definition), version: version + 1, updatedAt: new Date() }).where(eq(testSpec.id, id))
+    if (kind === 'procedure') {
+      // 呼び出す側の結果も「編集前」になるよう、展開した内容のハッシュを計算し直す
+      for (const user of await usersOf(tx, id)) {
+        const { definition, tooLarge } = await loadExpanded(tx, projectId, user.id)
+        if (tooLarge) throw new AppError('VALIDATION_FAILED', `この共通手順を使う「${user.name}」の工程が、展開すると${MAX_STEPS}件を超えます`)
+        await tx.update(testSpec).set({ contentHash: definitionHash(definition) }).where(eq(testSpec.id, user.id))
+      }
+    }
     await recordChange(tx, actor.userId, projectId, 'spec', [{ id, version: version + 1, diff: { definition: [before, input] } }])
     await audit(tx, actor, { action: 'spec.update_definition', projectId, targetType: 'spec', targetId: id, detail: { version: version + 1, convertedCases } })
     return { version: version + 1, convertedCases }
   })
 }
 
+export type Usage = { id: string; kind: SpecKind; code: string; name: string; /** 別の共通手順を通して使っている */ indirect: boolean }
+/** 共通手順を呼び出す仕様。別の共通手順を通すものも含む */
+async function usersOf(db: Queryable, procedureId: string): Promise<Usage[]> {
+  const { rows } = await db.execute<Usage>(sql`
+    with recursive u(id, depth) as (
+      select distinct spec_id, 1 from test_step where procedure_id = ${procedureId}
+      union select t.spec_id, u.depth + 1 from test_step t join u on t.procedure_id = u.id where u.depth < 10)
+    select s.id, s.kind, s.code, s.name, min(u.depth) > 1 as indirect from u join test_spec s on s.id = u.id where s.archived_at is null group by s.id order by s.code`)
+  return rows
+}
+export async function listUsages({ db, actor }: Ctx, projectId: string, id: string): Promise<Usage[]> {
+  await requireRole(db, actor, projectId, 'viewer')
+  one(await db.select({ id: testSpec.id }).from(testSpec).where(and(eq(testSpec.projectId, projectId), eq(testSpec.id, id))))
+  return usersOf(db, id)
+}
+
 async function insertSteps(tx: Tx, projectId: string, specId: string, steps: readonly StepDef[]): Promise<void> {
   if (steps.length === 0) return
   const rows = steps.map(({ key, name, kind, assertions, ...rest }, position) => {
-    const { operationId, ...config } = rest as { operationId?: string }
-    return { id: randomUUID(), projectId, specId, key, name, kind, operationId, config, position, assertions }
+    const { operationId, procedureId, day, after: _, ...config } = rest as Omit<typeof rest, 'operationId'> & { operationId?: string; procedureId?: string }
+    return { id: randomUUID(), projectId, specId, key, name, kind, operationId, procedureId, dayOffset: day ?? 0, config, position, assertions }
   })
   await tx.insert(testStep).values(rows.map(({ assertions: _, ...r }) => r))
+  const ids = new Map(rows.map((r) => [r.key, r.id]))
+  const links = [...edgesOf(steps)].flatMap(([to, edges]) => edges.map((e) => ({ specId, fromStepId: ids.get(e.key)!, toStepId: ids.get(to)!, branch: e.branch ?? '' })))
+  if (links.length > 0) await tx.insert(stepDependency).values(links)
   const checks = rows.flatMap((r) => r.assertions.map((a, position) => ({ specId, stepId: r.id, ...a, position })))
   if (checks.length > 0) await tx.insert(assertion).values(checks)
 }

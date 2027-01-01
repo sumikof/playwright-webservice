@@ -5,10 +5,12 @@ import { createMiddleware } from 'hono/factory'
 import { timingSafeEqual } from 'node:crypto'
 import { changePassword, login, logout, resolveSession, SESSION_HOURS } from '../../service/auth.js'
 import { AppError } from '../../service/errors.js'
+import { resolveToken } from '../../service/tokens.js'
 import { getMe, setPreference } from '../../service/projects.js'
 import { type App, body, ctxOf, type Env, noContent, ok } from '../kit.js'
 
 const COOKIE = 'pws_session'
+const TOKEN_PATHS = /^\/api\/v1\/projects\/[^/]+\/environments\/[^/]+\/(signals\/[^/]+|state)$/
 const cookieOptions = { httpOnly: true, secure: true, sameSite: 'Lax', path: '/' } as const
 
 const same = (a: string, b: string): boolean => {
@@ -22,6 +24,16 @@ const rejectCrossSite = (site: string | undefined): void => {
 
 /** ログインと、更新系の要求元を確認する。/api/v1 のログイン以外すべてに適用する */
 export const authenticate = createMiddleware<Env>(async (c, next) => {
+  const bearer = /^Bearer (\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1]
+  if (bearer) {
+    const actor = await resolveToken(c.get('db'), c.get('requestId'), bearer)
+    if (!actor) throw new AppError('UNAUTHENTICATED', 'APIトークンが正しくないか、失効しています')
+    // 外部通知のためのトークン。ほかのAPIは、公開する範囲を決める Phase 4 まで使わせない
+    if (c.req.method !== 'POST' || !TOKEN_PATHS.test(c.req.path)) throw new AppError('FORBIDDEN', 'APIトークンで使えるのは、通知と環境の状態の登録だけです')
+    c.set('session', { actor, tokenHash: '', csrfToken: '', mustChangePassword: false })
+    c.header('Cache-Control', 'no-store')
+    return next()
+  }
   const token = getCookie(c, COOKIE, 'host')
   const session = token ? await resolveSession(c.get('db'), { channel: 'web', requestId: c.get('requestId') }, token) : undefined
   if (!session) throw new AppError('UNAUTHENTICATED', 'ログインしてください')

@@ -36,7 +36,6 @@ button[aria-pressed='true'] { background: var(--sel); border-color: var(--accent
 .top nav [aria-disabled] { color: var(--muted); opacity: .6; cursor: not-allowed; }
 .top label { display: flex; align-items: center; gap: 4px; }
 .ctx { color: var(--muted); }
-.mock { color: var(--error); border: 1px solid; border-radius: 3px; padding: 0 6px; }
 
 .ws { flex: 1; min-height: 0; display: flex; position: relative; }
 .ws-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -203,3 +202,11 @@ pre { margin: 0; padding: 8px 10px; }
 .reasons { max-height: 180px; overflow: auto; margin: 4px 0; padding-left: 18px; }
 .result pre { margin: 2px 0; max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; } .result .val { white-space: pre-wrap; overflow-wrap: anywhere; } .result td { vertical-align: top; }
 .errbox > button { margin-left: 12px; } .errbox.review { border-color: var(--review, var(--accent)); } .errbox form { align-items: end; } .errbox p { margin: 4px 0; }
+.chart { overflow: auto; padding: 6px 8px; border-bottom: 1px solid var(--line); max-height: 260px; } .chart svg { position: absolute; inset: 0; } .chart path { fill: none; stroke: var(--line-strong); stroke-width: 1.5; } .chart text { fill: var(--text-2); font-size: 10px; }
+.chart button { position: absolute; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; padding: 0 6px; line-height: 1.25; background: var(--surface); } .chart button.on { border-color: var(--accent); background: var(--checked); } .chart button span { width: 100%; overflow: hidden; text-overflow: ellipsis; text-align: left; } .chart small { font-size: 10px; color: var(--muted); } .steps .chart { border: 1px solid var(--line); margin-bottom: 8px; }
+.line.wrap { flex-wrap: wrap; align-items: flex-start; } .picks { display: flex; flex-wrap: wrap; gap: 0 12px; flex-basis: 100%; } .picks small { flex-basis: 100%; }
+.short { width: 56px !important; } .line > input[type='time'] { width: 90px; } .step-body textarea { width: min(640px, 100%); font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 3px; }
+.group { border-left: 3px solid var(--line-strong); padding-left: 10px; } .cond { display: flex; gap: 6px; align-items: flex-start; margin: 4px 0; } .cond .line { margin: 0; } .cond .grow { flex: 1; } .cond .nested { flex: 1; } input.grow { min-width: 240px; } .cond table { width: auto; }
+.watch { flex: 1; min-height: 0; display: flex; } .watch-list { width: 230px; flex: none; overflow: auto; border-right: 1px solid var(--line); padding: 2px 0; } .watch-list .check { padding: 0 8px; } .watch-main { flex: 1; min-width: 0; display: flex; flex-direction: column; } .watch-list .tree-item { gap: 6px; } .watch-list .v { flex: none; }
+.conds li { padding: 3px 0; } .conds small { display: block; color: var(--muted); padding-left: 1.2em; } .confirm { margin: 4px 0 4px 1.2em; display: grid; gap: 4px; color: var(--text); justify-items: start; } .confirm textarea { width: 100%; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line-strong); } .confirm label:not(.check) { width: 100%; } .confirm em { color: var(--fail); font-style: normal; }
+.note { padding: 4px 10px; margin: 0; } .kv { gap: 12px; } .kv b { text-align: right; overflow-wrap: anywhere; } .small { max-height: 180px !important; } .tabs .link-tab { color: var(--accent); }
