@@ -10,14 +10,15 @@ import type { TableActions } from '../table/TableEditor'
 import { useLoad } from '../useLoad'
 import type { Spec } from './api'
 import type { CaseRow } from './CaseWorkspace'
+import { METHOD_TEXT } from './methods'
 
 const METHODS: Record<GenerationMethod, [string, string]> = {
-  boundary: ['境界値', '範囲の端とその外側を、1列ずつ試します。ほかの列は代表値のままです'],
-  equivalence: ['同値分割', '同じ扱いになる値のまとまりから、代表を1つずつ試します。ほかの列は代表値のままです'],
-  decision_table: ['デシジョンテーブル', '条件の組合せごとに、決めた結果になるかを試します。規則1つにつき1件です'],
-  all_combinations: ['全組合せ', '選んだ値の全ての組合せを試します'],
-  pairwise: ['ペアワイズ', 'どの2つの列についても、値の全ての組が1度は現れるように、少ない件数で試します'],
-  state_transition: ['状態遷移', '状態と操作の組ごとに、次の状態になるかを試します'],
+  boundary: [METHOD_TEXT.boundary, '範囲の端とその外側を、1列ずつ試します。ほかの列は代表値のままです'],
+  equivalence: [METHOD_TEXT.equivalence, '同じ扱いになる値のまとまりから、代表を1つずつ試します。ほかの列は代表値のままです'],
+  decision_table: [METHOD_TEXT.decision_table, '条件の組合せごとに、決めた結果になるかを試します。規則1つにつき1件です'],
+  all_combinations: [METHOD_TEXT.all_combinations, '選んだ値の全ての組合せを試します'],
+  pairwise: [METHOD_TEXT.pairwise, 'どの2つの列についても、値の全ての組が1度は現れるように、少ない件数で試します'],
+  state_transition: [METHOD_TEXT.state_transition, '状態と操作の組ごとに、次の状態になるかを試します'],
 }
 interface Saved { id: string; method: GenerationMethod; seed: number; algorithmVersion: number; definition: Generation; createdAt: string; actor: string | null; cases: number }
 interface Form { method: GenerationMethod; seed: number; base: Values; factors: Factor[]; exclusions: { when: When[]; reason: string }[]; expectations: Expectation[]; ignored: string[]; gaps: boolean; transitions: string; columns: { from: string; event: string; next: string; to: string }; length: 1 | 2; undefined: boolean }

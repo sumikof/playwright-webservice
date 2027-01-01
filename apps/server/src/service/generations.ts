@@ -23,7 +23,7 @@ export async function createGeneration(ctx: Ctx, projectId: string, specId: stri
   if (result.cases.length === 0) throw new AppError('VALIDATION_FAILED', '作るケースがありません')
   return db.transaction(async (tx) => {
     const [row] = await tx.insert(caseGeneration).values({
-      projectId, specId, method: definition.method, algorithmVersion: GENERATION_VERSION, seed, definition, excluded: { reasons: result.excluded, infeasible: result.infeasible }, createdBy: actor.userId,
+      projectId, specId, method: definition.method, algorithmVersion: GENERATION_VERSION, seed, definition, excluded: { generated: result.cases.length, reasons: result.excluded, infeasible: result.infeasible }, createdBy: actor.userId,
     }).returning({ id: caseGeneration.id })
     await audit(tx, actor, { action: 'case.generate', projectId, targetType: 'spec', targetId: specId, detail: { generationId: row!.id, method: definition.method, cases: result.cases.length } })
     return { id: row!.id, ...result }

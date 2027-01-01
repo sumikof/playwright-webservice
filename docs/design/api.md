@@ -127,6 +127,7 @@
 | GET POST | `…/plans/{id}/items` `/items/batchUpdate` | V / D | 対象の一覧と、追加・除外 |
 | GET POST | `…/requirements` `…/conditions` `/batchUpdate` | V / D | 要求と観点。ケースの一括保存と同じ形式（版番号・再送キー） |
 | GET POST | `…/conditions/links` | V / D | 観点とケースの結び付け |
+| GET | `…/coverage?specId=&planId=` | V | 網羅性。率は `{ n, of }` の件数で返す。生成の条件は機密を含みうるため、件数だけを返す |
 | GET POST | `…/specs/{id}/generations` | D | 条件・乱数の種・版を記録し、作ったケースを返す。**ケースは保存しない**。保存は `cases/batchUpdate` に `generationId` を付けて行う |
 | POST | `…/attempts/reviews` | E | 手動判定。`attemptIds` でまとめて記録する。`verdict: null` は取り消し。終わった最新の試行だけが対象で、1件でも外れれば何も記録しない |
 | POST | `…/attempts/failure-notes` | E | 失敗の原因と外部障害票。障害票のURLは http(s) だけ |
@@ -142,7 +143,6 @@
 
 | Phase | パス | 内容 |
 |---|---|---|
-| 3 | `…/coverage` | 網羅性 |
 | 3 | `…/suites` `…/plans/{id}/progress` | スイート、進捗 |
 | 3 | `…/imports` `…/exports` | Excel・JSON・ZIP。取込は作成→確認→適用 |
 | 4 | `…/group-mappings` `…/audit` | トークン、グループ連携、監査 |

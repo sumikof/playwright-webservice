@@ -9,13 +9,14 @@ import { type TableColumn, TableEditor } from '../table/TableEditor'
 import { useLoad } from '../useLoad'
 import { VerdictBadge } from '../Verdict'
 import { Panes, Workspace } from '../workspace/Workspace'
+import { Coverage } from './Coverage'
 import { type Condition, loadConditions, loadLinks, loadRequirements, loadSpecs, type Requirement, setLinks, type SpecItem } from './api'
 
 type Common = { projectId: string; canEdit: boolean; rowHeight: number }
 const text = (v: string | null | undefined): CellValue => (v ? { k: 'text', v } : UNSET)
 const plain = { type: 'text', plain: true } as const
 const read = (cells: Cells, key: string): string => formatCell(cells[key] ?? UNSET, plain).trim()
-const VIEWS = { conditions: '観点', requirements: '要求' } as const
+const VIEWS = { conditions: '観点', requirements: '要求', coverage: '網羅性' } as const
 export const TECHNIQUES = ['同値分割', '境界値', 'デシジョンテーブル', '組合せ', '状態遷移', '業務フロー', '経験にもとづく']
 
 /** S50 共通資産のうち、要求と観点 */
@@ -29,7 +30,7 @@ export function Quality({ projectId, role, rowHeight, head }: { projectId: strin
     </div>
     <p className="muted pad">要求は、確かめるべき仕様です。観点は、それを確かめるための見方で、ケースと結び付けて網羅性を測ります。</p>
   </>
-  return <Workspace storageKey="quality" left={left}>{view === 'conditions' ? <Conditions {...common} /> : <Requirements {...common} />}</Workspace>
+  return <Workspace storageKey="quality" left={left}>{view === 'coverage' ? <Coverage projectId={projectId} /> : view === 'conditions' ? <Conditions {...common} /> : <Requirements {...common} />}</Workspace>
 }
 
 const EXCLUDED: TableColumn<object> = { key: 'excludedReason', title: '対象外の理由', width: 200, rule: plain }

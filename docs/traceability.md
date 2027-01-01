@@ -19,7 +19,7 @@
 | F03 実行制御 | 結合テストの選択・一括・失敗のみ再実行・取消・結果確認、複数営業日・待機・通知・中断と再開・計画からの実行を実装。応答消失の自動照合は未実装（既存API改修待ち） | [execution](design/execution.md) | `execution-state.test.ts` `run.db.test.ts` `worker.db.test.ts` `wait.db.test.ts` `review.db.test.ts` `run.spec.ts` | 1、2 |
 | F04 検証 | 1つの値の比較と組合せを実装。明細・集合・計算・登録済みの検証も実装 | [value-rules](design/value-rules.md) 4〜6章 | `evaluate.test.ts` `steps.db.test.ts` `steps.spec.ts` | 1、3 |
 | F05 資産と版 | 実行と計画での固定、履歴、旧版の復元、利用箇所を実装 | [database](design/database.md) 2章 | `plan.db.test.ts` `settings.spec.ts` | 1、2、3 |
-| F06 設計・網羅性 | 要求・観点・結び付け・ケース生成を実装。網羅性は 3-5 | [database-tables](design/database-tables.md) | `generate.test.ts` `quality.db.test.ts` `generate.db.test.ts` | 3 |
+| F06 設計・網羅性 | 要求・観点・結び付け・ケース生成を実装。網羅性（要求・設計・実行・成功・検証済み・業務フロー・組合せ）も実装 | [database-tables](design/database-tables.md) | `generate.test.ts` `quality.db.test.ts` `generate.db.test.ts` | 3 |
 | F07 環境・日付 | カレンダー、業務日付・バッチの取得（照会・手動・通知）、日付の照合を実装。実際の業務システムでは未確認 | [execution](design/execution.md) 6・10章 | `wait.db.test.ts` `business-day.test.ts` `settings.spec.ts` | 1、2 |
 | F08 結果・証跡 | 結果・画像・Trace・試行履歴を実装。手動判定・失敗の原因・障害票を実装 | [screens](design/screens.md) 5章、[security](design/security.md) 4章 | 証跡の理由必須、手動判定の追記を試験 | 1、3 |
 | F09 計画・進捗 | 対象の選択・版の固定・実行を実装。担当・予定・進捗は Phase 3 | [api](design/api.md) 3章 | `plan.db.test.ts` `scenario.spec.ts` | 2、3 |
@@ -54,7 +54,7 @@
 | AT-06 | 製品コードで、待機中に Worker とジョブを失っても、理由・条件・変数を保って続けること。実物の playwright-api でも確認 | OpenShift での Pod の再起動 | 2、4 |
 | AT-07 | 製品コードと画面で、再送せず確認を求め、値を補って続けること | 自動照合（既存API改修）、複数日のシナリオ | 1、2 |
 | AT-08 | 手動判定の追記、集計、取り消し（`run.db.test.ts` `run.spec.ts`） | – | 3 |
-| AT-09 | – | すべて | 3 |
+| AT-09 | 除外の理由と分母、再試行で増えないこと（`coverage.test.ts` `coverage.db.test.ts` `generate.db.test.ts`） | – | 3 |
 | AT-10 | – | すべて | 3 |
 | AT-11 | 実証コードで、内部UUIDの維持。DB制約 | 製品コード、実AD・実IdP | 4 |
 | AT-12 | 実証コードで、MCP の他プロジェクト拒否 | REST との一致 | 4 |

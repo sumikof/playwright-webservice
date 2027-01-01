@@ -10,6 +10,7 @@ import { RefPicker } from '../table/RefPicker'
 import { type Cells, type TableRow, TableStore } from '../table/store'
 import { ISSUE_TEXT, type TableColumn, TableEditor } from '../table/TableEditor'
 import { useLoad } from '../useLoad'
+import { Coverage } from '../quality/Coverage'
 import { VERDICT_TEXT, VerdictBadge } from '../Verdict'
 import { causeText, RecordSelected } from './Records'
 import { Panes, Workspace } from '../workspace/Workspace'
@@ -31,10 +32,10 @@ export type CaseRow = TableRow<State>
 /** 最新結果が、現在の内容ではなく編集前の内容に対するものか。未保存の編集も含める */
 export const isStale = (r: CaseRow): boolean => r.state.attempts > 0 && !r.state.running && (r.state.stale || (r.saved !== null && r.saved !== r.cells))
 
-const TAB_TEXT = { progress: '進行状況', cases: 'ケース', steps: '手順と検証', columns: '列の定義', usages: '利用箇所', revisions: '版の履歴' }
+const TAB_TEXT = { progress: '進行状況', cases: 'ケース', steps: '手順と検証', columns: '列の定義', coverage: '網羅性', usages: '利用箇所', revisions: '版の履歴' }
 type Tab = keyof typeof TAB_TEXT
 const TABS: Record<SpecKind, Tab[]> = {
-  integration: ['cases', 'steps', 'columns', 'revisions'], scenario: ['cases', 'progress', 'steps', 'columns', 'revisions'], procedure: ['steps', 'columns', 'usages', 'revisions'],
+  integration: ['cases', 'steps', 'columns', 'coverage', 'revisions'], scenario: ['cases', 'progress', 'steps', 'columns', 'coverage', 'revisions'], procedure: ['steps', 'columns', 'usages', 'revisions'],
 }
 
 export function CaseWorkspace({ projectId, role, rowHeight, specId, caseId, onSelect, kind = 'integration', head }: { kind?: SpecKind; /** 進行状況を開くケース */ caseId?: string | undefined; /** ツリーの上に置くもの */ head?: ReactNode; projectId: string; role: ProjectRole; rowHeight: number; specId: string | undefined; onSelect: (id: string | undefined, replace?: boolean) => void }): ReactNode {
@@ -65,6 +66,7 @@ export function CaseWorkspace({ projectId, role, rowHeight, specId, caseId, onSe
       </div>
     )
     if (tab === 'progress') return <ScenarioProgress key={spec.id} {...{ projectId, spec, role, tabs }} caseId={watching} onWatch={setWatching} />
+    if (tab === 'coverage') return <Coverage key={spec.id} {...{ projectId, tabs }} specId={spec.id} />
     if (tab === 'usages') return <Panes center={<>{tabs}<div className="page"><Usages path={`/projects/${projectId}/specs/${spec.id}`} /></div></>} />
     if (tab === 'revisions') return <Panes center={<>{tabs}<div className="page"><Revisions key={spec.version} type="spec" path={`/projects/${projectId}/specs/${spec.id}`} version={spec.version} canEdit={canEdit} onRestored={saved} /></div></>} />
     if (tab !== 'cases') return <Panes center={<>{tabs}<DefinitionEditor key={`${spec.id}/${loaded!.version}`} {...{ projectId, spec, canEdit, tab, kind }} onSaved={saved} /></>} />

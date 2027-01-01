@@ -1,6 +1,7 @@
 import { createRoute, z } from '@hono/zod-openapi'
 import { type Generation, GENERATION_METHODS } from '@pws/shared'
 import * as generations from '../../service/generations.js'
+import { getCoverage } from '../../service/coverage.js'
 import * as quality from '../../service/quality.js'
 import { type App, body, ctxOf, idempotencyKey, listOf, name, ok, projectParam, timestamp, uuid } from '../kit.js'
 import { cellValue } from './environments.js'
@@ -72,4 +73,20 @@ export function qualityRoutes(app: App): void {
     method: 'get', path: `${P}/conditions/links`, summary: '観点とケースの結び付き',
     request: { params: projectParam, query: z.object({ conditionId: uuid, specId: uuid }).partial() }, responses: ok(listOf(z.object({ conditionId: uuid, caseId: uuid, specId: uuid, code: z.string(), name: z.string(), latest: verdict }))),
   }), async (c) => c.json({ items: await quality.listLinks(ctxOf(c), c.req.valid('param').pid, c.req.valid('query')) }, 200))
+
+  const ratio = z.object({ n: z.number(), of: z.number() })
+  const counts = <K extends string>(keys: readonly K[]) => z.object(Object.fromEntries(keys.map((k) => [k, z.number()])) as Record<K, z.ZodNumber>)
+  const states = ['excluded', 'undesigned', 'failed', 'review', 'open', 'verified'] as const
+  app.openapi(createRoute({
+    method: 'get', path: `${P}/coverage`, summary: '網羅性。率は件数の組 { n, of } で返す。何度実行しても1ケースは1件と数える。specId か planId で絞れる',
+    request: { params: projectParam, query: z.object({ specId: uuid, planId: uuid }).partial() },
+    responses: ok(z.object({
+      summary: z.object({ designed: ratio, executed: ratio, passed: ratio, verified: ratio, excluded: z.number(), conditions: counts(states), cases: counts(['pass', 'fail', 'review', 'skip', 'stale', 'none'] as const), manual: z.number() }),
+      requirements: ratio.extend({ excluded: z.array(z.object({ code: z.string(), title: z.string(), reason: z.string() })), missing: z.array(z.object({ id: uuid, code: z.string(), title: z.string() })) }),
+      conditions: z.array(z.object({ id: uuid, code: z.string(), title: z.string(), requirement: z.string().nullable(), excluded: z.string().nullable(), state: z.enum(states), cases: z.array(z.number()).openapi({ description: 'cases の位置' }) })),
+      cases: z.array(z.object({ id: uuid, specId: uuid, code: z.string(), name: z.string(), latest: verdict, stale: z.boolean(), manual: z.boolean() })),
+      generations: z.array(z.object({ id: uuid, specId: uuid, method: z.enum(GENERATION_METHODS), createdAt: timestamp, kept: ratio, excluded: z.number(), infeasible: z.number() })),
+      flows: z.array(z.object({ specId: uuid, code: z.string(), name: z.string(), steps: ratio, missing: z.array(z.string()) })),
+    }).openapi('Coverage')),
+  }), async (c) => c.json(await getCoverage(ctxOf(c), c.req.valid('param').pid, c.req.valid('query')), 200))
 }
