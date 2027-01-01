@@ -5,7 +5,7 @@ export interface Calendar {
   exceptions: Readonly<Record<string, boolean>>
 }
 /** YYYY-MM-DD だけを扱い、時差の影響を受けない */
-const next = (day: string): string => new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)
+const next = (day: string, n = 1): string => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10)
 export const isBusinessDay = (c: Calendar, day: string): boolean => c.exceptions[day] ?? !c.closedWeekdays.includes(new Date(`${day}T00:00:00Z`).getUTCDay())
 
 /** D0 から n 営業日後までの日付。D0 は、休業日でもそのまま使う */
@@ -19,6 +19,17 @@ export function businessDays(c: Calendar, from: string, n: number): string[] {
     if (isBusinessDay(c, day)) days.push(day)
   }
   return days
+}
+
+/** n 営業日後(負なら前)の日付。0 はその日のまま */
+export function shiftBusinessDay(c: Calendar, from: string, n: number): string {
+  let day = from
+  for (let [left, i] = [Math.abs(n), 0]; left > 0; i++) {
+    if (i > 366 * 5) throw new RangeError('営業日カレンダーに営業日がありません')
+    day = next(day, n < 0 ? -1 : 1)
+    if (isBusinessDay(c, day)) left--
+  }
+  return day
 }
 
 /** 対象システムが返す日付。20261001、2026/10/01、2026-10-01T00:00:00 を読む。時差の付いた日時は、日本時間の日付にする */

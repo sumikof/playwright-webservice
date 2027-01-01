@@ -320,7 +320,7 @@ export async function writeCases(tx: Tx, userId: string, rows: readonly { id: st
 
 // ---- 変更履歴 ----
 
-export type AssetType = 'spec' | 'case' | 'shared_data'
+export type AssetType = 'spec' | 'case' | 'shared_data' | 'requirement' | 'condition'
 export async function recordChange(tx: Queryable, userId: string, projectId: string, assetType: AssetType, rows: readonly { id: string; version: number; diff: unknown }[]): Promise<void> {
   for (let i = 0; i < rows.length; i += 5000) {
     await tx.insert(assetChange).values(rows.slice(i, i + 5000).map((r) => ({ projectId, assetType, assetId: r.id, toVersion: r.version, diff: r.diff, actorId: userId })))
@@ -337,7 +337,7 @@ export async function getHistory({ db, actor }: Ctx, projectId: string, assetTyp
     .where(and(eq(assetChange.projectId, projectId), eq(assetChange.assetType, assetType), eq(assetChange.assetId, assetId)))
     .orderBy(desc(assetChange.toVersion))
     .limit(200)
-  if (hasRole(role, 'designer') || assetType === 'spec') return items
+  if (hasRole(role, 'designer') || (assetType !== 'case' && assetType !== 'shared_data')) return items
   return hideHistory(db, projectId, assetType, assetId, items)
 }
 

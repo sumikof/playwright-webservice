@@ -68,7 +68,8 @@ await environments.putEndpoint(ctx, project!.id, environmentId, systemId, 0, { a
 await environments.syncEndpoint(ctx, project!.id, environmentId, systemId, false)
 
 await seedOrders(db, project!.id, tester, 10_000)
-await seedRunnable(ctx, project!.id)
+await seedRunnable(ctx, project!.id, 'IT-RUN', '受注の実行', 30)
+await seedRunnable(ctx, project!.id, 'IT-PHONE', 'スマートフォンで確かめる実行', 2)
 
 // 業務シナリオは環境の業務日付を動かすため、プロジェクトと利用者を分ける
 const scenarioUser = await user('scenario', '業務 五郎')

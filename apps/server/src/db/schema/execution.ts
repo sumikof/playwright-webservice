@@ -51,6 +51,8 @@ export const execution = pgTable(
     /** 初回と最新を分けて保存し、成功率を区別して集計する */
     firstVerdict: verdict('first_verdict').notNull().default('PENDING'),
     latestVerdict: verdict('latest_verdict').notNull().default('PENDING'),
+    /** 最初に判定が出た時刻。計画の日別の実績に使い、やり直しても変えない */
+    firstJudgedAt: at('first_judged_at'),
     attemptCount: integer('attempt_count').notNull().default(0),
     createdAt: createdAt(),
     version: version(),
@@ -85,7 +87,10 @@ export const executionAttempt = pgTable(
     intent: controlIntent('intent').notNull().default('RUN'),
     /** deriveAttemptStatus の結果。一覧の検索用に保存し、工程更新と同じトランザクションで更新する */
     status: attemptStatus('status').notNull().default('READY'),
+    /** 自動の判定。手動判定で書き換えない */
     verdict: verdict('verdict').notNull().default('PENDING'),
+    /** manual_review の最新の判定。なければ NULL。集計は、あれば手動、なければ自動の判定を使う */
+    manualVerdict: verdict('manual_verdict'),
     startedAt: at('started_at'),
     finishedAt: at('finished_at'),
     createdAt: createdAt(),
@@ -308,7 +313,8 @@ export const manualReview = pgTable(
     projectId: uuid('project_id').notNull(),
     attemptId: uuid('attempt_id').notNull(),
     stepExecutionId: uuid('step_execution_id'),
-    verdict: verdict('verdict').notNull(),
+    /** NULL は、それまでの手動判定の取り消し */
+    verdict: verdict('verdict'),
     comment: text('comment').notNull(),
     reviewerId: uuid('reviewer_id').notNull().references(() => appUser.id),
     reviewedAt: at('reviewed_at').notNull().defaultNow(),

@@ -386,7 +386,7 @@ erDiagram
 |---|---|---|---|
 | id | uuid | ○ | PK |
 | project_id | uuid | ○ | → project |
-| asset_type | asset_type（spec / case / shared_data / environment / suite / plan） | ○ |  |
+| asset_type | asset_type（spec / case / shared_data / environment / suite / plan / requirement / condition） | ○ |  |
 | asset_id | uuid | ○ |  |
 | to_version | integer | ○ |  |
 | diff | jsonb | ○ |  |
@@ -401,7 +401,7 @@ erDiagram
 |---|---|---|---|
 | id | uuid | ○ | PK |
 | project_id | uuid | ○ | → project |
-| asset_type | asset_type（spec / case / shared_data / environment / suite / plan） | ○ |  |
+| asset_type | asset_type（spec / case / shared_data / environment / suite / plan / requirement / condition） | ○ |  |
 | asset_id | uuid | ○ |  |
 | revision | integer | ○ |  |
 | content_hash | text | ○ |  |
@@ -765,6 +765,7 @@ erDiagram
 | environment_id | uuid | ○ | → environment |
 | first_verdict | verdict（PASS / FAIL / ERROR / SKIP / PENDING / REVIEW） | ○ |  |
 | latest_verdict | verdict（PASS / FAIL / ERROR / SKIP / PENDING / REVIEW） | ○ |  |
+| first_judged_at | timestamp with time zone |  |  |
 | attempt_count | integer | ○ |  |
 | created_at | timestamp with time zone | ○ |  |
 | version | integer | ○ |  |
@@ -789,6 +790,7 @@ erDiagram
 | intent | control_intent（RUN / PAUSE / CANCEL） | ○ |  |
 | status | attempt_status（READY / RUNNING / WAITING / RECONCILE / PAUSING / PAUSED / CANCELLING / CANCELLED / COMPLETED / ERROR） | ○ |  |
 | verdict | verdict（PASS / FAIL / ERROR / SKIP / PENDING / REVIEW） | ○ |  |
+| manual_verdict | verdict（PASS / FAIL / ERROR / SKIP / PENDING / REVIEW） |  |  |
 | started_at | timestamp with time zone |  |  |
 | finished_at | timestamp with time zone |  |  |
 | created_at | timestamp with time zone | ○ |  |
@@ -834,7 +836,7 @@ erDiagram
 | project_id | uuid | ○ |  |
 | attempt_id | uuid | ○ | → execution_attempt → step_execution |
 | step_execution_id | uuid |  | → step_execution |
-| verdict | verdict（PASS / FAIL / ERROR / SKIP / PENDING / REVIEW） | ○ |  |
+| verdict | verdict（PASS / FAIL / ERROR / SKIP / PENDING / REVIEW） |  |  |
 | comment | text | ○ |  |
 | reviewer_id | uuid | ○ | → app_user |
 | reviewed_at | timestamp with time zone | ○ |  |

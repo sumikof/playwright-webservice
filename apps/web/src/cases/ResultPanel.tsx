@@ -6,6 +6,7 @@ import type { TableColumn } from '../table/TableEditor'
 import { type Loaded, useLoad } from '../useLoad'
 import { VerdictBadge } from '../Verdict'
 import type { CaseState } from './api'
+import { type Failure, Records, type Review } from './Records'
 import { type CaseRow, isStale } from './CaseWorkspace'
 import { type Artifact, Evidence } from './Evidence'
 import { History } from './History'
@@ -22,11 +23,11 @@ export interface Step {
   artifacts: Artifact[]
 }
 export interface Attempt {
-  id: string; attemptNo: number; status: AttemptStatus; verdict: Verdict; startedAt: string | null; finishedAt: string | null; environmentName: string; requestedBy: string; isLatest: boolean; steps: Step[]; variables: { name: string; value: CellValue }[]; intent: ControlIntent; businessDays: string[] | null; plannedDays: string[] | null
+  id: string; attemptNo: number; status: AttemptStatus; verdict: Verdict; manualVerdict: Verdict | null; reviews: Review[]; failures: Failure[]; startedAt: string | null; finishedAt: string | null; environmentName: string; requestedBy: string; isLatest: boolean; steps: Step[]; variables: { name: string; value: CellValue }[]; intent: ControlIntent; businessDays: string[] | null; plannedDays: string[] | null
 }
-type Summary = Omit<Attempt, 'steps' | 'isLatest' | 'variables' | 'intent' | 'businessDays' | 'plannedDays'>
+type Summary = Omit<Attempt, 'reviews' | 'failures' | 'steps' | 'isLatest' | 'variables' | 'intent' | 'businessDays' | 'plannedDays'>
 
-const TABS = ['期待値・実測値', '証跡', '工程と送受信'] as const
+const TABS = ['期待値・実測値', '証跡', '判定・原因', '工程と送受信'] as const
 export const STATUS: Record<StepStatus, string> = {
   BLOCKED: '前工程待ち', READY: '順番待ち', SUBMITTING: '送信中', RUNNING: '実行中', WAITING: '条件待ち', RECONCILE: '結果確認が必要', COMPLETED: '完了', ERROR: 'エラー', SKIPPED: '対象外', CANCELLED: '取消済み',
 }
@@ -48,7 +49,7 @@ export function ResultPanel({ projectId, row, columns, role, tick, onChanged, on
   if (latestSeen !== state.attemptId) { setLatestSeen(state.attemptId); setChosen(undefined) }
   const attemptId = chosen ?? state.attemptId
   return (
-    <AttemptResult {...(onWatch && { onWatch })} {...{ projectId, attemptId, role, tick, onChanged }} stale={isStale(row)} badge={<VerdictBadge verdict={state.latest} status={state.status} stale={isStale(row)} environment={state.environment} />}
+    <AttemptResult {...(onWatch && { onWatch })} {...{ projectId, attemptId, role, tick, onChanged }} stale={isStale(row)} badge={<VerdictBadge verdict={state.latest} manual={state.manual} status={state.status} stale={isStale(row)} environment={state.environment} />}
       more={[
         { name: '試行履歴', body: (open) => (attemptId ? <Attempts {...{ projectId, tick }} caseId={row.id} current={attemptId} onOpen={(id) => { setChosen(id); open() }} /> : NOT_RUN) },
         { name: '変更履歴', body: () => (row.saved ? <History {...(onRestored && { onRestored })} path={`/projects/${projectId}/cases/${row.id}`} titles={new Map(columns.map((c) => [c.key, c.title]))} reloadKey={row.saved} /> : <p className="empty">まだ保存していないケースです</p>) },
@@ -85,14 +86,15 @@ export function AttemptTabs({ projectId, attemptId, role, loaded: { data, error,
     if (!attemptId) return NOT_RUN
     if (!data) return error ? <ErrorNote error={error} /> : <p className="empty">読み込んでいます…</p>
     if (tab === '証跡') return <Evidence {...{ projectId, files, role }} finished={data.finishedAt !== null} />
+    if (tab === '判定・原因') return <Records {...{ projectId }} attempt={data} canRecord={hasRole(role, 'executor')} onChanged={changed} />
     return tab === '工程と送受信' ? <Steps attempt={data} /> : <Checks {...{ projectId }} canRun={hasRole(role, 'executor')} attempt={data} onChanged={changed} />
   }
   return (
     <div className="result">
       <div className="tabs" role="tablist" aria-label="結果の内容">
-        {[...TABS, ...more.map((m) => m.name)].map((t) => <button key={t} role="tab" aria-selected={t === tab} onClick={() => setTab(t)}>{t}{t === '証跡' && files.length > 0 && `（${files.length}）`}</button>)}
+        {[...TABS, ...more.map((m) => m.name)].map((t) => <button key={t} role="tab" aria-selected={t === tab} onClick={() => setTab(t)}>{t}{t === '証跡' && files.length > 0 && `（${files.length}）`}{t === '判定・原因' && data && data.reviews.length + data.failures.length > 0 && `（${data.reviews.length + data.failures.length}）`}</button>)}
         {onWatch && data && <button className="link-tab" onClick={onWatch}>進行状況を開く →</button>}
-        <span className="push">{data ? <VerdictBadge verdict={data.verdict} status={data.status} stale={stale && data.isLatest} /> : badge}</span>
+        <span className="push">{data ? <>{data.manualVerdict && '自動 '}<VerdictBadge verdict={data.verdict} status={data.status} stale={stale && data.isLatest} />{data.manualVerdict && <> 手動 <VerdictBadge verdict={data.manualVerdict} /></>}</> : badge}</span>
         <span className="muted">
           {data ? `${data.environmentName}　${time(data.finishedAt ?? data.startedAt)}　試行${data.attemptNo}回目${data.isLatest ? '' : '（最新ではありません）'}　${data.requestedBy}` : ''}
         </span>
@@ -125,13 +127,27 @@ function Checks({ projectId, attempt, canRun, onChanged }: { projectId: string; 
           <thead><tr><th>判定</th><th>工程</th><th>検証</th><th>期待値</th><th>実測値</th><th>理由</th></tr></thead>
           <tbody>{attempt.steps.flatMap((s) => s.assertions.map((a, i) => (
             <tr key={`${s.id}/${i}`} className={a.verdict === 'FAIL' || a.verdict === 'ERROR' ? 'bad' : ''}>
-              <td><VerdictBadge verdict={a.verdict} /></td><td>{s.name}</td><td>{a.name}</td><td className="val">{show(a.expected)}</td><td className="val">{show(a.actual)}</td><td>{a.verdict === 'PASS' ? '' : a.reason}</td>
+              <td><VerdictBadge verdict={a.verdict} /></td><td>{s.name}</td><td>{a.name}</td><td className="val">{show(a.expected)}</td><td className="val">{isDiff(a.actual) ? <RowsDiff diff={a.actual} /> : show(a.actual)}</td><td>{a.verdict === 'PASS' ? '' : a.reason}</td>
             </tr>
           )))}</tbody>
         </table>
       ) : <p className="muted">{attempt.finishedAt ? '検証した項目はありません' : unfinished(attempt)}</p>}
     </>
   )
+}
+
+interface Diff { rows: number; missing: Record<string, unknown>[]; extra: Record<string, unknown>[]; different: { row: string; column: string; expected: unknown; actual: unknown }[] }
+const isDiff = (v: unknown): v is Diff => typeof v === 'object' && v !== null && 'missing' in v && 'different' in v
+/** 明細の差を、足りない行・余分な行・違う値に分けて示す */
+function RowsDiff({ diff }: { diff: Diff }): ReactNode {
+  const table = (title: string, rows: Record<string, unknown>[]): ReactNode => rows.length > 0 && <div><b>{title}</b><table><thead><tr>{Object.keys(rows[0]!).map((k) => <th key={k}>{k}</th>)}</tr></thead>
+    <tbody>{rows.map((r, i) => <tr key={i}>{Object.entries(r).map(([k, v]) => <td key={k}>{show(v)}</td>)}</tr>)}</tbody></table></div>
+  return <div className="diff">
+    <span>{diff.rows}行</span>
+    {diff.different.length > 0 && <div><b>違う値</b><table><thead><tr><th>行</th><th>列</th><th>期待</th><th>実測</th></tr></thead><tbody>{diff.different.map((d, i) => <tr key={i}><td>{d.row}</td><td>{d.column}</td><td>{show(d.expected)}</td><td>{show(d.actual)}</td></tr>)}</tbody></table></div>}
+    {table('足りない行', diff.missing)}{table('余分な行', diff.extra)}
+    {[diff.missing, diff.extra, diff.different].some((l) => l.length === 100) && <small className="muted">それぞれ先頭の100件を示しています</small>}
+  </div>
 }
 
 export function ErrorBox({ projectId, step, enabled, onChanged }: { projectId: string; step: Step; enabled: boolean; onChanged: () => void }): ReactNode {
@@ -214,7 +230,7 @@ function Attempts({ projectId, caseId, current, tick, onOpen }: { projectId: str
       <thead><tr><th>試行</th><th>判定</th><th>環境</th><th>開始</th><th>終了</th><th>実行者</th><th /></tr></thead>
       <tbody>{data.items.map((a) => (
         <tr key={a.id} aria-current={a.id === current}>
-          <td>{a.attemptNo}回目</td><td><VerdictBadge verdict={a.verdict} status={a.status} /></td><td>{a.environmentName}</td><td>{time(a.startedAt)}</td><td>{time(a.finishedAt)}</td><td>{a.requestedBy}</td>
+          <td>{a.attemptNo}回目</td><td><VerdictBadge verdict={a.manualVerdict ?? a.verdict} manual={a.manualVerdict !== null} status={a.status} /></td><td>{a.environmentName}</td><td>{time(a.startedAt)}</td><td>{time(a.finishedAt)}</td><td>{a.requestedBy}</td>
           <td><button onClick={() => onOpen(a.id)}>結果を見る</button></td>
         </tr>
       ))}</tbody>

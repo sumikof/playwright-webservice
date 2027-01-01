@@ -92,6 +92,10 @@
 | POST | `…/specs/{id}/cases/batchUpdate` | D | 2章 |
 | GET | `…/specs/{id}/cases/export` | V | 全ケースのCSV。機密の列は伏せる。監査に残す |
 | POST | `…/specs/{id}/cases/import` | D | CSVを取り込むと変わる内容（追加・変更・注意・誤り）を返す。**保存はしない**。反映は `batchUpdate` で行う |
+| GET | `…/export` | V | 資産の出力。`format=xlsx\|json`、`sections`、`specIds` で絞る。機密の値は伏せる。監査に残す |
+| POST | `…/export` | V | 同じ出力を、本文の指定で行う。仕様を多く選ぶとURLに入りきらないため、画面はこちらを使う |
+| POST | `…/imports` | D | Excel か JSON を本文にして送ると、取り込むと変わる内容と取込のIDを返す。**反映はしない**。誤りは場所を付けてまとめて返す |
+| POST | `…/imports/{id}/apply` | D | 確かめた取込を反映する。本人だけ、24時間以内。確かめた内容と変わっていれば 409 で、何も反映しない。再送しても二重に反映しない |
 | GET POST PATCH | `…/shared-data` `…/shared-data/{id}` | V / D | 共通データの集合 |
 | GET POST | `…/shared-data/{id}/rows` `…/rows/batchUpdate` | V / D | 共通データの行。ケースと同じ形式（環境別の上書きを含む） |
 | GET | `…/references` | V | 参照できる値の一覧（共通データ、環境別の値） |
@@ -124,7 +128,19 @@
 | POST | `…/step-executions/{id}/accept-date` | E | 予定を過ぎた業務日付のまま続ける。理由が必須 |
 | GET | `…/attention` `…/open-scenarios` | V | 人の対応を待つ工程、終わっていないシナリオ |
 | GET POST PATCH | `…/plans` `…/plans/{id}` | V / D | 計画。環境は開始の前だけ変えられる |
-| GET POST | `…/plans/{id}/items` `/items/batchUpdate` | V / D | 対象の一覧と、追加・除外 |
+| GET POST | `…/plans/{id}/items` `/items/batchUpdate` | V / D | 対象の一覧と、追加・除外。`addSuiteIds` は、その時点のスイートの中身を写す |
+| POST | `…/plans/{id}/items/schedule` | D | 担当と予定日。省いた項目は変えず、null は消す。`spread` は期間の営業日に、表の順で均等に割り振る |
+| GET | `…/plans/{id}/report` | V | 結果報告書（Excel）。概要・ケース結果・日別・担当別・仕様別・網羅性・失敗の原因・再テスト・証跡一覧。監査に残す |
+| GET | `…/plans/{id}/evidence` `/evidence/summary` | V（`restricted` は D） | 証跡のZIPと、その件数・大きさ。`all` `failed` `specId` で絞る。監査に残す |
+| GET | `…/plans/{id}/progress` | V | 進捗。全体・担当別・仕様別・日別、シナリオの営業日ごと |
+| GET | `…/assignees` | V | 担当にできる人（実行者以上の有効な利用者） |
+| GET POST PATCH | `…/suites` `…/suites/{id}` `/items` `/items/batchUpdate` | V / D | スイート |
+| GET POST | `…/requirements` `…/conditions` `/batchUpdate` | V / D | 要求と観点。ケースの一括保存と同じ形式（版番号・再送キー） |
+| GET POST | `…/conditions/links` | V / D | 観点とケースの結び付け |
+| GET | `…/coverage?specId=&planId=` | V | 網羅性。率は `{ n, of }` の件数で返す。生成の条件は機密を含みうるため、件数だけを返す |
+| GET POST | `…/specs/{id}/generations` | D | 条件・乱数の種・版を記録し、作ったケースを返す。**ケースは保存しない**。保存は `cases/batchUpdate` に `generationId` を付けて行う |
+| POST | `…/attempts/reviews` | E | 手動判定。`attemptIds` でまとめて記録する。`verdict: null` は取り消し。終わった最新の試行だけが対象で、1件でも外れれば何も記録しない |
+| POST | `…/attempts/failure-notes` | E | 失敗の原因と外部障害票。障害票のURLは http(s) だけ |
 | POST | `…/plans/{id}/freeze` | D | 現在の内容を固定する。最初の1回で計画を開始 |
 | POST | `…/plans/{id}/check` | E | 実行する前に、固定した版の更新系の操作、実行済みの件数、日付の予定、設定の不足を返す |
 | POST | `…/plans/{id}/run` | E | 固定した版で実行する |
@@ -137,10 +153,6 @@
 
 | Phase | パス | 内容 |
 |---|---|---|
-| 3 | `…/requirements` `…/conditions` `…/coverage` | 要求・観点・網羅性 |
-| 3 | `…/specs/{id}/generations` | ケース生成（`dryRun` で件数） |
-| 3 | `…/suites` `…/plans/{id}/progress` | スイート、進捗 |
-| 3 | `…/attempts/{id}/reviews` `/failure-notes` | 手動判定、原因と障害票 |
 | 3 | `…/imports` `…/exports` | Excel・JSON・ZIP。取込は作成→確認→適用 |
 | 4 | `…/group-mappings` `…/audit` | トークン、グループ連携、監査 |
 | 4 | `/api/v1/auth/ldap` `/auth/oidc/*` `/users/{id}/identities` | 企業認証、IDの紐付け |

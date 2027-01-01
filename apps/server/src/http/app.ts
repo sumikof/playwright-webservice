@@ -14,7 +14,9 @@ import { type App, errorSchema, newRouter } from './kit.js'
 import { adminRoutes } from './routes/admin.js'
 import { assetRoutes } from './routes/assets.js'
 import { runRoutes } from './routes/runs.js'
+import { qualityRoutes } from './routes/quality.js'
 import { scenarioRoutes } from './routes/scenario.js'
+import { transferRoutes } from './routes/transfer.js'
 import { environmentRoutes } from './routes/environments.js'
 import { authenticate, authRoutes, loginRoute } from './routes/auth.js'
 
@@ -98,7 +100,7 @@ export function createApp({ logger, db, settings, events, checkReady, webRoot }:
   app.use('/api/v1/auth/login', rejectNul)
   loginRoute(app)
   app.use('/api/v1/*', authenticate)
-  app.use('/api/v1/*', (c, next) => (/\/cases\/(batchUpdate|import)$|\/rows\/batchUpdate$/.test(c.req.path) ? bulk : normal)(c, next))
+  app.use('/api/v1/*', (c, next) => (/\/imports$|\/cases\/(batchUpdate|import)$|\/rows\/batchUpdate$/.test(c.req.path) ? bulk : normal)(c, next))
   app.use('/api/v1/*', rejectNul)
   authRoutes(app)
   adminRoutes(app)
@@ -106,6 +108,8 @@ export function createApp({ logger, db, settings, events, checkReady, webRoot }:
   assetRoutes(app)
   runRoutes(app, events)
   scenarioRoutes(app)
+  qualityRoutes(app)
+  transferRoutes(app)
 
   app.all('/api/*', (c) => c.notFound())
   if (webRoot) app.use(serveStatic({ root: webRoot }))

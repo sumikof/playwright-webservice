@@ -105,6 +105,7 @@ legend + * { clear: both; }
 .tabs { display: flex; align-items: center; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--line); background: var(--head); flex: none; }
 .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; height: 26px; }
 .tabs [aria-selected='true'] { border-color: var(--accent); font-weight: 700; color: var(--accent); }
+.ws-left > .tabs { flex-wrap: wrap; }
 .tabs .muted { margin-left: 12px; }
 .result-body { flex: 1; overflow: auto; padding-bottom: 24px; }
 table { border-collapse: collapse; width: 100%; }
@@ -210,3 +211,34 @@ pre { margin: 0; padding: 8px 10px; }
 .watch { flex: 1; min-height: 0; display: flex; } .watch-list { width: 230px; flex: none; overflow: auto; border-right: 1px solid var(--line); padding: 2px 0; } .watch-list .check { padding: 0 8px; } .watch-main { flex: 1; min-width: 0; display: flex; flex-direction: column; } .watch-list .tree-item { gap: 6px; } .watch-list .v { flex: none; }
 .conds li { padding: 3px 0; } .conds small { display: block; color: var(--muted); padding-left: 1.2em; } .confirm { margin: 4px 0 4px 1.2em; display: grid; gap: 4px; color: var(--text); justify-items: start; } .confirm textarea { width: 100%; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line-strong); } .confirm label:not(.check) { width: 100%; } .confirm em { color: var(--fail); font-style: normal; }
 .note { padding: 4px 10px; margin: 0; } .kv { gap: 12px; } .kv b { text-align: right; overflow-wrap: anywhere; } .small { max-height: 180px !important; } .tabs .link-tab { color: var(--accent); }
+.rule { display: grid; gap: 4px; padding: 4px 0 4px 8px; border-left: 2px solid var(--line-strong); } .rule > button, .rule > .nested { justify-self: start; } .rule .nested { width: auto; } .rule .nested td { vertical-align: top; }
+.binding.calc, .calc-args, .list-fields { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; } .list-fields { display: inline-grid; justify-items: start; }
+.calc-args { padding: 2px 4px; border: 1px dashed var(--line-strong); border-radius: 4px; }
+.diff { display: grid; gap: 4px; } .diff table { width: auto; } .diff b { font-size: 12px; }
+.pad { padding: 8px 12px; } .scroll { max-height: 50vh; overflow: auto; } .check.block { display: flex; padding: 3px 0; } ul.plain { margin: 0; padding: 0; list-style: none; }
+.dialog.generate { width: min(1180px, 94vw); } .generate .scroll { max-height: 68vh; } .generate h3 { margin: 12px 0 4px; } .generate .list { width: auto; } .generate .list td { vertical-align: top; } .generate textarea { width: 220px; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line-strong); } .generate textarea.grow { width: 100%; }
+.generate em { color: var(--fail); font-style: normal; } .range { display: grid; gap: 4px; justify-items: end; } .range input { width: 120px; } .generate .options > div { left: 0; right: auto; max-height: 240px; overflow: auto; } .generate .short { width: 80px !important; }
+.base { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px 16px; } .base label { display: flex; gap: 8px; align-items: center; } .base span { width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .base input { flex: 1; min-width: 0; }
+.records { padding: 0 10px; } .records h3 { margin: 10px 0 4px; font-size: 13px; } .records .note { margin: 4px 0; } .records .form.line { align-items: center; gap: 6px 14px; margin: 4px 0 8px; } .records .form.line > .primary { margin-top: 0; } .records [role='radiogroup'] { display: flex; flex-wrap: wrap; gap: 0 12px; }
+.dialog.records { padding: 16px; }
+.coverage { flex: 1; overflow: auto; display: flex; flex-direction: column; } .coverage > .flow { flex: none; overflow-x: auto; } .coverage > .line { padding: 0 10px; flex-wrap: wrap; } .coverage li { padding: 2px 0; }
+.stats { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px; } .stat { display: grid; grid-template-columns: auto auto; gap: 2px 10px; align-items: baseline; min-width: 132px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); }
+.stat > b { font-size: 18px; text-align: right; } .stat > small { grid-column: 1 / -1; color: var(--muted); text-align: right; } .meter { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--line); } .meter > i { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
+.stat-note { align-self: center; line-height: 1.9; }
+.matrix { width: auto; } .matrix th[scope='row'] { position: sticky; left: 0; z-index: 1; max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--surface); text-align: left; font-weight: 400; } .matrix thead th:first-child { position: sticky; left: 0; z-index: 2; } .matrix td { white-space: nowrap; }
+.matrix tr.on th[scope='row'] { color: var(--accent); font-weight: 600; }
+.coverage h3 { margin: 6px 0 0; font-size: 13px; padding-bottom: 4px; } .num { text-align: right; font-variant-numeric: tabular-nums; } .breakdown, .days { width: auto; min-width: min(100%, 860px); max-width: 1200px; } .breakdown td:first-child { min-width: 180px; } th.num { text-align: right; } .days .bar { display: block; height: 7px; margin: 1px 0; border-radius: 0 4px 4px 0; background: var(--accent); } .days .bar.planned, .key.planned { background: var(--line-strong); } .key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--accent); } .days tr.on { background: var(--sel); }
+
+.transfer { gap: 18px; padding: 0 12px 20px; } .transfer > section { max-width: 1000px; } .transfer .line { padding: 0; flex-wrap: wrap; } .transfer .drop { padding: 14px; border: 1px dashed var(--line-strong); border-radius: 4px; }
+.list.counts { min-width: 380px; } .notes { margin: 8px 0; padding-left: 18px; } .list.changes td { vertical-align: top; height: auto; border-bottom: 0; } .list.changes tr.first td { border-top: 1px solid var(--line); } .list.changes small { display: block; } .list.changes .val { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 280px; }
+.list th.num, .list td.num { text-align: right; } .dialog .list.counts { width: auto; }
+
+/* スマートフォン。指で押せる大きさにし、横に動かさずに読めるようにする */
+.phone { height: 100dvh; display: flex; flex-direction: column; font-size: 15px; background: var(--surface); } .phone > header { display: flex; gap: 8px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--line-strong); } .phone > header select { flex: 1; min-width: 0; }
+.phone button, .phone select, .phone a.button { min-height: 44px; } .phone summary { min-height: 44px; display: flex; align-items: center; max-width: 40vw; }
+.phone > nav { display: flex; border-top: 1px solid var(--line-strong); padding-bottom: env(safe-area-inset-bottom); } .phone > nav a { flex: 1; min-height: 48px; display: grid; place-items: center; text-decoration: none; color: var(--text-2); border-top: 3px solid transparent; } .phone > nav a[aria-current] { color: var(--accent); font-weight: 700; border-color: var(--accent); }
+.m { flex: 1; min-height: 0; overflow: auto; padding: 0 12px 16px; } .m h1 { font-size: 17px; margin: 12px 0 8px; } .m h1 small { font-weight: 400; color: var(--muted); } .m small { font-size: 13px; }
+.m .m-back { display: flex; align-items: center; min-height: 44px; color: var(--accent); text-decoration: none; border: 0; background: none; padding: 0; }
+.m-list { list-style: none; margin: 0; padding: 0; } .m-list li { border-bottom: 1px solid var(--line); } .m-list li > * { display: grid; gap: 3px; width: 100%; min-height: 48px; padding: 9px 2px; text-align: left; white-space: normal; overflow-wrap: anywhere; color: var(--text); text-decoration: none; border: 0; background: none; } .m-list small { color: var(--muted); }
+.m .tabs { height: auto; flex-wrap: wrap; } .m .coverage, .m .result { display: block; overflow: visible; height: auto; } .m .result > * { overflow-x: auto; } .m .coverage table { display: block; overflow-x: auto; width: 100%; min-width: 0; } .m .stats { padding: 10px 0; } .m .stat { flex: 1; } .m .pad { padding: 8px 0; } .m img { max-width: 100%; height: auto; }
+.m .coverage th { white-space: nowrap; }

@@ -41,3 +41,22 @@ export function formatDecimal({ n, s }: Decimal): string {
   const text = abs(n).toString().padStart(s + 1, '0')
   return (n < 0n ? '-' : '') + (s === 0 ? text : `${text.slice(0, -s)}.${text.slice(-s)}`)
 }
+
+export function plus(a: Decimal, b: Decimal): Decimal {
+  const [x, y, s] = align(a, b)
+  return { n: x + y, s }
+}
+export const multiply = (a: Decimal, b: Decimal): Decimal => ({ n: a.n * b.n, s: a.s + b.s })
+/** 割り切れないときは、小数20桁で四捨五入する。0で割るときは undefined */
+export function divide(a: Decimal, b: Decimal): Decimal | undefined {
+  if (b.n === 0n) return undefined
+  const [x, y] = align(a, b)
+  const sign = x < 0n !== y < 0n ? -1n : 1n
+  return roundDecimal({ n: sign * ((abs(x) * 10n ** 21n) / abs(y)), s: 21 }, 20, 'halfUp')
+}
+/** 小数の末尾の0を除く。1.50 と 1.5 を同じ形にする */
+export function normalize(d: Decimal): Decimal {
+  let { n, s } = d
+  while (s > 0 && n % 10n === 0n) { n /= 10n; s-- }
+  return { n, s }
+}

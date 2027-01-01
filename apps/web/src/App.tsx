@@ -13,6 +13,7 @@ import { initPreferences, usePersisted } from './persist'
 import { Results } from './results/Results'
 import { Assets } from './shared-data/Assets'
 import { Home } from './home/Home'
+import { isPhone, Mobile } from './mobile/Mobile'
 import { Plans } from './plans/Plans'
 
 const DENSITY = { 高密度: 24, 標準: 28, ゆったり: 34 } as const
@@ -46,6 +47,7 @@ export function App(): ReactNode {
   const [theme, setTheme] = usePersisted<'light' | 'dark'>('theme', 'light')
   const [projectId, setProjectId] = usePersisted<string>('project', '')
 
+  const [phone, setPhone] = useState(isPhone)
   const refresh = useCallback(() => loadSession().then(setSession), [])
   useEffect(() => {
     onSessionLost(() => setSession((s) => (s.state === 'signedOut' ? s : { state: 'signedOut', expired: s.state === 'ready' })))
@@ -111,15 +113,25 @@ export function App(): ReactNode {
       </main>
     )
   }
+  const projects = me.projects.length > 0 && (
+    <select aria-label="プロジェクト" value={project!.id} onChange={(e) => { if (canLeave()) { setProjectId(e.target.value); open(undefined, true) } }}>
+      {me.projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+    </select>
+  )
+  if (phone && project) {
+    const shown = page === 'plan' || page === 'result' ? page : 'home'
+    return shell(<div className="phone">
+      <header>{projects}<details className="account"><summary>{me.displayName}</summary><div className="popover"><button onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}>{theme === 'light' ? '暗い配色' : '明るい配色'}</button><button onClick={() => setPhone(false)}>PC用の画面を開く</button><button onClick={() => void logout()}>ログアウト</button></div></details></header>
+      {page !== shown && <p className="note">この画面はPCで使います。スマートフォンでは進捗と結果を確かめられます</p>}
+      <Mobile key={project.id} projectId={project.id} page={shown} id={id} sub={sub} />
+      <nav aria-label="メインメニュー">{([['home', 'ホーム'], ['plan', 'テスト計画'], ['result', '実行結果']] as const).map(([k, name]) => <a key={k} href={`#${k}`} aria-current={shown === k ? 'page' : undefined}>{name}</a>)}</nav>
+    </div>)
+  }
   return shell(
     <>
       <header className="top">
         <strong>テスト管理</strong>
-        {me.projects.length > 0 && (
-          <select aria-label="プロジェクト" value={project!.id} onChange={(e) => { if (canLeave()) { setProjectId(e.target.value); open(undefined, true) } }}>
-            {me.projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select>
-        )}
+        {projects}
         <nav aria-label="メインメニュー">
           {menu.map(([id, name]) =>
             <a key={id} href={`#${id}`} aria-current={page === id ? 'page' : undefined}>{name}</a>,

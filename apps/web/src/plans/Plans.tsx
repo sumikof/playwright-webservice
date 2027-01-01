@@ -1,7 +1,7 @@
-import { type AttemptStatus, type CellValue, hasRole, type ProjectRole, UNSET, type Verdict } from '@pws/shared'
+import { type AttemptStatus, type CellValue, hasRole, type ProjectRole, todayInTokyo, UNSET, type Verdict, VERDICT_TEXT } from '@pws/shared'
 import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { api, ApiError, messageOf } from '../api'
-import type { SpecSummary } from '../cases/api'
+import { RecordSelected } from '../cases/Records'
 import { AttemptResult } from '../cases/ResultPanel'
 import { useRunEvents } from '../cases/runEvents'
 import { type Dates, StartDate, useStartCheck } from '../cases/startCheck'
@@ -9,30 +9,43 @@ import { ErrorNote, Field, Form, type Values } from '../form'
 import { type TableRow, TableStore } from '../table/store'
 import { type TableActions, type TableColumn, TableEditor } from '../table/TableEditor'
 import { useLoad } from '../useLoad'
-import { VERDICT_TEXT, VerdictBadge } from '../Verdict'
+import { PlanFiles } from './PlanFiles'
+import { VerdictBadge } from '../Verdict'
 import { Panes, Workspace } from '../workspace/Workspace'
+import { Coverage } from '../quality/Coverage'
 import type { Plan } from './AddToPlan'
+import { SpecPicker, SuitePicker } from './Pickers'
+import { PlanProgress } from './Progress'
+import { ScheduleDialog } from './Schedule'
 
-interface Item { caseId: string; specId: string; specName: string; specKind: string; caseCode: string; caseName: string; frozen: boolean; outdated: boolean; deleted: boolean; latest: Verdict; attemptId: string | null; status: AttemptStatus | null; finishedAt: string | null }
-type State = Pick<Item, 'latest' | 'attemptId' | 'status' | 'finishedAt' | 'frozen' | 'outdated' | 'deleted'>
-const EMPTY: State = { latest: 'PENDING', attemptId: null, status: null, finishedAt: null, frozen: false, outdated: false, deleted: false }
+interface Item { caseId: string; specId: string; specName: string; specKind: string; caseCode: string; caseName: string; frozen: boolean; outdated: boolean; deleted: boolean; latest: Verdict; manual: boolean; stale: boolean; attemptId: string | null; status: AttemptStatus | null; finishedAt: string | null; first: Verdict; judgedOn: string | null; attempts: number; assigneeId: string | null; assignee: string | null; assigneeActive: boolean; plannedOn: string | null }
+type State = Pick<Item, 'specId' | 'specName' | 'latest' | 'manual' | 'stale' | 'attemptId' | 'status' | 'finishedAt' | 'frozen' | 'outdated' | 'deleted' | 'first' | 'judgedOn' | 'attempts' | 'assignee' | 'assigneeActive' | 'plannedOn'>
+const EMPTY: State = { specId: '', specName: '', latest: 'PENDING', manual: false, stale: false, attemptId: null, status: null, finishedAt: null, frozen: false, outdated: false, deleted: false, first: 'PENDING', judgedOn: null, attempts: 0, assignee: null, assigneeActive: false, plannedOn: null }
 const STATUS: Record<Plan['status'], string> = { draft: '準備中', active: '実行中', closed: '終了' }
 const plain = { type: 'text', plain: true } as const
 const revision = (s: State): string => (!s.frozen ? '未固定' : s.deleted ? '削除済み' : s.outdated ? '改訂あり' : '固定済み')
+const late = (s: State): boolean => s.plannedOn !== null && s.judgedOn === null && s.plannedOn < todayInTokyo()
+const who = (s: State): string => (s.assignee === null ? '' : s.assigneeActive ? s.assignee : `${s.assignee}（実行できません）`)
 const COLUMNS: TableColumn<State>[] = [
   { key: 'code', title: 'ケースID', width: 130, rule: plain, frozen: true },
-  { key: 'latest', title: '計画での結果', width: 110, frozen: true, rule: plain, text: (r) => VERDICT_TEXT(r.state.latest), render: (r) => <VerdictBadge verdict={r.state.latest} status={r.state.status} /> },
+  { key: 'latest', title: '計画での結果', width: 110, frozen: true, rule: plain, text: (r) => VERDICT_TEXT(r.state.latest), render: (r) => <VerdictBadge verdict={r.state.latest} manual={r.state.manual} stale={r.state.stale} status={r.state.status} /> },
+  { key: 'assignee', title: '担当', width: 120, rule: plain, text: (r) => who(r.state), render: (r) => <span className={r.state.assigneeActive ? '' : 'bad'} title={r.state.assignee !== null && !r.state.assigneeActive ? '無効になったか、実行の権限がなくなっています。担当を決め直してください' : undefined}>{who(r.state)}</span> },
+  { key: 'planned', title: '予定日', width: 110, rule: plain, text: (r) => r.state.plannedOn ?? '', render: (r) => <span className={late(r.state) ? 'bad' : ''} title={late(r.state) ? '予定を過ぎても、まだ実行していません' : undefined}>{r.state.plannedOn}</span> },
   { key: 'name', title: '名称', width: 300, rule: plain }, { key: 'spec', title: '仕様', width: 220, rule: plain },
   { key: 'revision', title: '版', width: 90, rule: plain, text: (r) => revision(r.state), render: (r) => <span className={r.state.frozen && !r.state.outdated ? 'muted' : 'bad'} title={r.state.outdated ? '固定した後に、ケースか手順が変わりました。計画の実行では、固定した版を使います' : undefined}>{revision(r.state)}</span> },
   { key: 'finished', title: '終了', width: 150, rule: plain, text: (r) => r.state.finishedAt ?? '', render: (r) => (r.state.finishedAt ? new Date(r.state.finishedAt).toLocaleString('ja-JP') : '') },
+  { key: 'first', title: '初回の結果', width: 100, rule: plain, text: (r) => (r.state.attempts > 0 ? VERDICT_TEXT(r.state.first) : ''), render: (r) => r.state.attempts > 0 && <VerdictBadge verdict={r.state.first} status={null} /> },
+  { key: 'attempts', title: '試行', width: 60, rule: plain, text: (r) => String(r.state.attempts), render: (r) => String(r.state.attempts) },
 ]
 const failed = (r: TableRow<State>): boolean => r.state.latest === 'FAIL' || r.state.latest === 'ERROR'
 const FILTERS = [
   ...(['FAIL', 'ERROR', 'PASS', 'PENDING'] as const).map((v) => ({ key: v, label: VERDICT_TEXT(v), match: (r: TableRow<State>) => r.state.latest === v })),
   { key: 'REVISED', label: '改訂あり・未固定', match: (r: TableRow<State>) => !r.state.frozen || r.state.outdated },
+  { key: 'UNASSIGNED', label: '担当なし', match: (r: TableRow<State>) => !r.state.assigneeActive },
+  { key: 'LATE', label: '予定を過ぎて未実行', match: (r: TableRow<State>) => late(r.state) },
 ]
 
-/** S30 テスト計画。対象を選び、版を固定して実行する。担当・日別の予定・進捗は Phase 3 */
+/** S30 テスト計画。対象を選び、版を固定して実行する。担当と予定を決め、進み具合を見る */
 export function Plans({ projectId, role, rowHeight, planId, onSelect }: { projectId: string; role: ProjectRole; rowHeight: number; planId: string | undefined; onSelect: (id: string | undefined, replace?: boolean) => void }): ReactNode {
   const base = `/projects/${projectId}`
   const canEdit = hasRole(role, 'designer')
@@ -93,7 +106,8 @@ function PlanItems({ projectId, role, rowHeight, tick, plan, canEdit, onChanged,
   useEffect(() => { if (tick > 0) reload() }, [tick, reload])
   const [store] = useState(() => new TableStore<State>(EMPTY))
   const [activeId, setActiveId] = useState<string>()
-  const [adding, setAdding] = useState(false)
+  const [adding, setAdding] = useState<'spec' | 'suite'>()
+  const [tab, setTab] = useState<'items' | 'progress' | 'coverage'>('items')
   const loaded = useRef('')
   useEffect(() => {
     if (!data) return
@@ -107,23 +121,29 @@ function PlanItems({ projectId, role, rowHeight, tick, plan, canEdit, onChanged,
   const active = rows.find((r) => r.id === activeId)
   const changed = (): void => { onChanged(); reload() }
   if (error && !data) return <Panes center={<ErrorNote error={error} />} />
+  const tabs = <div className="tabs" role="tablist" aria-label="計画の内容">{([['items', '対象'], ['progress', '進捗'], ['coverage', '網羅性']] as const).map(([k, label]) => <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>{label}</button>)}</div>
+  if (tab === 'progress') return <PlanProgress {...{ base, tick, tabs }} />
+  if (tab === 'coverage') return <Coverage projectId={projectId} planId={plan.id} tabs={tabs} />
+  const add = async (body: object): Promise<void> => { await api('POST', `${base}/items/batchUpdate`, { body }); setAdding(undefined); changed() }
   return (
     <Panes
       center={<>
+        {tabs}
         <TableEditor
-          {...{ store, rowHeight }} columns={COLUMNS} name={plan.name} settingsKey="columns.plan" filters={FILTERS} canEdit={false} loading={data ? undefined : '読み込み中'} empty={canEdit ? '「仕様を追加」か、ケースの表の「計画に追加」で、対象を加えてください' : '対象がまだありません'}
+          {...{ store, rowHeight }} columns={COLUMNS} name={plan.name} settingsKey="columns.plan" filters={FILTERS} canEdit={false} loading={data ? undefined : '読み込み中'} empty={canEdit ? '「仕様を追加」「スイートを追加」か、ケースの表の「計画に追加」で、対象を加えてください' : '対象がまだありません'}
           onSave={() => Promise.resolve({})} readConflicts={() => []} onActive={setActiveId}
-          actions={(a) => <PlanActions {...{ base, plan, role, canEdit, rows, onEdit }} actions={a} onAdd={() => setAdding(true)} onChanged={changed} />}
+          actions={(a) => <><PlanActions {...{ projectId, base, plan, role, canEdit, rows, onEdit }} actions={a} onAdd={setAdding} onChanged={changed} />{hasRole(role, 'executor') && <RecordSelected projectId={projectId} actions={a} attemptOf={(id) => rows.find((r) => r.id === id)?.state.attemptId} onDone={changed} />}</>}
         />
-        {adding && <SpecPicker projectId={projectId} onClose={() => setAdding(false)} onPick={async (addSpecIds) => { await api('POST', `${base}/items/batchUpdate`, { body: { addSpecIds } }); setAdding(false); changed() }} />}
+        {adding === 'spec' && <SpecPicker projectId={projectId} note="選んだ仕様の、いまあるケースをすべて加えます。一部だけ加えるときは、ケースの表で選んで「計画に追加」を押してください。" onClose={() => setAdding(undefined)} onPick={(addSpecIds) => add({ addSpecIds })} />}
+        {adding === 'suite' && <SuitePicker projectId={projectId} onClose={() => setAdding(undefined)} onPick={(addSuiteIds) => add({ addSuiteIds })} />}
       </>}
       bottom={active?.state.attemptId ? <AttemptResult key={active.id} {...{ projectId, role, tick }} attemptId={active.state.attemptId} onChanged={changed} /> : <p className="empty">{active ? 'この計画では、まだ実行していません' : 'ケースを選ぶと、計画での結果を表示します'}</p>}
     />
   )
 }
 
-function PlanActions({ base, plan, role, canEdit, rows, actions: { targets, notify }, onAdd, onEdit, onChanged }: {
-  base: string; plan: Plan; role: ProjectRole; canEdit: boolean; rows: readonly TableRow<State>[]; actions: TableActions; onAdd: () => void; onEdit: () => void; onChanged: () => void
+function PlanActions({ projectId, base, plan, role, canEdit, rows, actions: { targets, notify }, onAdd, onEdit, onChanged }: {
+  projectId: string; base: string; plan: Plan; role: ProjectRole; canEdit: boolean; rows: readonly TableRow<State>[]; actions: TableActions; onAdd: (kind: 'spec' | 'suite') => void; onEdit: () => void; onChanged: () => void
 }): ReactNode {
   const [busy, setBusy] = useState(false)
   const lost = useRef<{ body: string; key: string }>(undefined)
@@ -144,6 +164,7 @@ function PlanActions({ base, plan, role, canEdit, rows, actions: { targets, noti
       void act(async () => { const { changed } = await api<{ changed: number }>('POST', `${base}/freeze`, { version: plan.version }); return plan.status === 'draft' ? '計画を開始しました' : `${changed.toLocaleString()}件の版を更新しました` })
     }
   }
+  const [scheduling, setScheduling] = useState<string[]>()
   const [starting, setStarting] = useState<{ ids: string[]; check: PlanCheck }>()
   const inspect = (ids: string[], businessDate?: string): Promise<PlanCheck> => api<PlanCheck>('POST', `${base}/check`, { body: { caseIds: ids, ...(businessDate && { businessDate }) } })
   const ask = async (ids: string[]): Promise<void> => {
@@ -187,11 +208,14 @@ function PlanActions({ base, plan, role, canEdit, rows, actions: { targets, noti
       {bad.length > 0 && <button disabled={busy} onClick={() => void ask(bad)}>失敗のみ再実行（{bad.length.toLocaleString()}件）</button>}
     </>}
     {canEdit && plan.status !== 'closed' && <>
-      <button onClick={onAdd}>仕様を追加…</button>
+      <button onClick={() => onAdd('spec')}>仕様を追加…</button><button onClick={() => onAdd('suite')}>スイートを追加…</button>
+      <button disabled={busy || targets.size === 0} onClick={() => setScheduling([...targets])}>担当・予定…</button>
       <button disabled={busy || targets.size === 0} onClick={() => confirm(`選んだ${targets.size.toLocaleString()}件を、計画の対象から外しますか？ 結果は残ります`) && void act(async () => `${(await api<{ removed: number }>('POST', `${base}/items/batchUpdate`, { body: { removeCaseIds: [...targets] } })).removed.toLocaleString()}件を外しました`)}>対象から外す</button>
       <button className={plan.status === 'draft' || plan.unfrozen > 0 ? 'primary' : ''} disabled={busy || plan.items === 0} onClick={freeze}>{plan.status === 'draft' ? '版を固定して開始' : `改訂を取り込む${plan.outdated + plan.unfrozen > 0 ? `（${(plan.outdated + plan.unfrozen).toLocaleString()}件）` : ''}`}</button>
     </>}
     {starting && <PlanStart {...{ plan }} first={starting.check} count={starting.ids.length} inspect={(date) => inspect(starting.ids, date)} onClose={() => setStarting(undefined)} onStart={(fresh, date) => run(starting.ids, fresh, date)} />}
+    {scheduling && <ScheduleDialog {...{ projectId, base }} caseIds={scheduling} period={{ from: plan.startsOn, to: plan.endsOn }} onClose={() => setScheduling(undefined)} onDone={(text) => { setScheduling(undefined); notify({ text, tone: 'info' }); onChanged() }} />}
+    {rows.length > 0 && <PlanFiles {...{ base, role, notify }} specs={[...new Map(rows.map((r) => [r.state.specId, { id: r.state.specId, name: r.state.specName }])).values()]} />}
     {canEdit && <button onClick={onEdit}>設定…</button>}
     {canEdit && plan.status !== 'draft' && <button disabled={busy} onClick={() => (plan.status === 'closed' || confirm('計画を終了しますか？ 終了した計画は実行できません。あとで再開できます')) && void act(async () => { await api('PATCH', base, { version: plan.version, body: { closed: plan.status === 'active' } }); return plan.status === 'active' ? '計画を終了しました' : '計画を再開しました' })}>{plan.status === 'closed' ? '計画を再開' : '終了'}</button>}
   </>
@@ -215,27 +239,6 @@ function PlanStart({ plan, first, count, inspect, onStart, onClose }: { plan: Pl
       {check.executed > 0 && check.writes.length > 0 && <p className="bad">{check.executed.toLocaleString()}件は実行済みです。もう一度更新するため、同じデータが二重に登録されることがあります</p>}
       {check.executed > 0 && <label className="check"><input type="checkbox" checked={fresh} onChange={(e) => setFresh(e.target.checked)} />再実行ではなく、新しい実行として数え直す（初回の結果を今回のものにする）</label>}
       <div className="line end"><button onClick={onClose}>やめる</button><button className="primary" autoFocus disabled={date.pending} onClick={() => onStart(fresh, date.businessDate)}>{count.toLocaleString()}件を実行する</button></div>
-    </dialog>
-  )
-}
-
-function SpecPicker({ projectId, onPick, onClose }: { projectId: string; onPick: (ids: string[]) => Promise<void>; onClose: () => void }): ReactNode {
-  const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => ref.current?.showModal(), [])
-  const { data, error } = useLoad(useCallback(async (signal: AbortSignal) => (await Promise.all((['integration', 'scenario'] as const).map(async (kind) => (await api<{ items: SpecSummary[] }>('GET', `/projects/${projectId}/specs?kind=${kind}`, { signal })).items.map((s) => ({ ...s, kind }))))).flat(), [projectId]))
-  const [q, setQ] = useState('')
-  const [on, setOn] = useState<ReadonlySet<string>>(new Set())
-  const word = q.trim().toLowerCase()
-  const count = data?.filter((s) => on.has(s.id)).reduce((n, s) => n + s.caseCount, 0) ?? 0
-  return (
-    <dialog ref={ref} className="dialog" aria-label="仕様を追加" onCancel={onClose}>
-      <h2>計画に加える仕様</h2>
-      <p className="muted">選んだ仕様の、いまあるケースをすべて加えます。一部だけ加えるときは、ケースの表で選んで「計画に追加」を押してください。</p>
-      <ErrorNote error={error} />
-      <input type="search" aria-label="仕様を検索" value={q} onChange={(e) => setQ(e.target.value)} />
-      <div className="scroll">{data?.filter((s) => `${s.code} ${s.name}`.toLowerCase().includes(word)).map((s) => <div key={s.id}><label className="check"><input type="checkbox" checked={on.has(s.id)} onChange={() => setOn(on.has(s.id) ? on.difference(new Set([s.id])) : new Set(on).add(s.id))} />{s.code} {s.name}<small className="muted">{s.kind === 'scenario' ? 'シナリオ' : '結合'}・{s.caseCount.toLocaleString()}件</small></label></div>)}</div>
-      <Form submit={`${count.toLocaleString()}件を加える`} onSubmit={() => onPick([...on])}>{() => null}</Form>
-      <div className="line end"><button onClick={onClose}>閉じる</button></div>
     </dialog>
   )
 }

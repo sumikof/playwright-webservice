@@ -21,12 +21,18 @@ export const KEY_PATTERN = /^[A-Za-z][\w-]{0,99}$/
 
 export type Values = Record<string, CellValue>
 
-/** 値の指定。式は使わず、固定値か参照だけを保存する */
-export type Binding = ({ from: 'const'; value: CellValue } | { from: 'ref'; path: string }) & { /** 共通手順の機密の入力に渡した値。展開のときに付ける */ sensitive?: true }
+/** 計算。文字の式は評価せず、構文木だけを保存する。集計(sum・min・max)と length は、明細の列も受け取る */
+export const CALC_FNS = ['add', 'sub', 'mul', 'div', 'sum', 'min', 'max', 'length', 'addBusinessDays'] as const
+export type CalcFn = (typeof CALC_FNS)[number]
+/** 引数の数。undefined は1つ以上 */
+export const CALC_ARGS: Record<CalcFn, number | undefined> = { add: 2, sub: 2, mul: 2, div: 2, sum: undefined, min: undefined, max: undefined, length: 1, addBusinessDays: 2 }
+
+/** 値の指定。固定値・参照・計算。参照では、明細の全行の列を steps.q.rows.*.qty のように表す */
+export type Binding = ({ from: 'const'; value: CellValue } | { from: 'ref'; path: string } | { from: 'calc'; fn: CalcFn; args: Binding[] }) & { /** 共通手順の機密の入力に渡した値。展開のときに付ける */ sensitive?: true }
 
 export const COMPARE_OPS = [
   'eq', 'ne', 'lt', 'lte', 'gt', 'gte', 'between', 'contains', 'notContains', 'startsWith', 'matches',
-  'isNull', 'isNotNull', 'isEmpty', 'isNotEmpty', 'isBlank', 'isNotBlank',
+  'isNull', 'isNotNull', 'isEmpty', 'isNotEmpty', 'isBlank', 'isNotBlank', 'in',
 ] as const
 export type CompareOp = (typeof COMPARE_OPS)[number]
 /** 期待値を使わない比較 */
@@ -54,9 +60,34 @@ export interface Check {
   expected?: Binding | undefined
   /** between の上限(その値を含む) */
   to?: Binding | undefined
+  /** in の候補 */
+  list?: Binding[] | undefined
   options?: CompareOptions | undefined
 }
-export type Rule = Check | { all: Rule[] } | { any: Rule[] } | { not: Rule }
+/** 明細の期待。工程の出力の配列、共通データの行(match に合う行だけ)、その場で書いた表 */
+export type RowSource =
+  | Binding
+  | { from: 'shared'; /** shared.<コード> */ path: string; match?: { column: string; value: Binding } | undefined }
+  | { from: 'table'; rows: Record<string, Binding>[] }
+export interface RowColumn { /** 実測の列 */ actual: string; /** 期待の列 */ expected: string; /** 行を対応付ける列 */ key?: boolean | undefined; options?: CompareOptions | undefined }
+/** 明細どうしを比べ、不足・余分・値の違いを求める */
+export interface RowsRule { rows: 'equal'; actual: Binding; expected: RowSource; columns: RowColumn[]; /** 対応付けの列を使わず、並び順で比べる */ ordered?: boolean | undefined; /** 期待にない行があってもよい */ allowExtra?: boolean | undefined }
+/** 明細の各行を調べる。条件の中では row.<列> で、その行の値を参照する */
+export interface EachRule { each: 'every' | 'some'; of: Binding; rule: Rule }
+/** 順序と重複を問わず、値の集まりを比べる。contains は、実測が候補をすべて含むこと */
+export interface SetRule { set: 'equal' | 'contains'; actual: Binding; list: Binding[] }
+/** サーバーに組み込んだ検証。任意のコードは実行しない */
+export interface RegisteredRule { registered: string; args: Record<string, Binding> }
+export type Rule = Check | RowsRule | EachRule | SetRule | RegisteredRule | { all: Rule[] } | { any: Rule[] } | { not: Rule }
+
+/** 登録済みの検証の説明。処理はサーバーの verify/registered.ts に置く */
+export const REGISTERED: Record<string, { title: string; args: { name: string; title: string; type: ColumnType; options?: string[] }[] }> = {
+  checkDigit: { title: 'チェックデジット（JANなどのモジュラス10・ウェイト3）', args: [{ name: 'value', title: '番号（末尾が検査数字）', type: 'text' }] },
+  consumptionTax: {
+    title: '消費税額の計算（税抜金額 × 税率）',
+    args: [{ name: 'net', title: '税抜金額', type: 'number' }, { name: 'rate', title: '税率（%）', type: 'number' }, { name: 'rounding', title: '端数', type: 'select', options: ['切捨て', '四捨五入', '切上げ'] }, { name: 'tax', title: '確かめる税額', type: 'number' }],
+  },
+}
 
 export interface AssertionDef { name: string; rule: Rule; enabled: boolean }
 

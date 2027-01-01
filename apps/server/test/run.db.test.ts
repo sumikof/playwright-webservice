@@ -590,7 +590,7 @@ describe('レビューで見つかった誤り', () => {
     expect((await s.states()).get(a)).toMatchObject({ latest: 'FAIL', environment: 'ST', attempts: 2 })
   })
   it('結果の確定で、入力していない項目を空文字とみなさない。配列の中の項目も入力できる', async () => {
-    const s = await setup({ steps: (op) => [{ ...one(op), assertions: [{ name: 'a', enabled: true, rule: { op: 'isBlank', actual: ref('steps.order.message') } }, eq('明細', 'steps.order.items.0.code', { from: 'const', value: text('X1') })] }] })
+    const s = await setup({ steps: (op) => [{ ...one(op), assertions: [{ name: 'a', enabled: true, rule: { op: 'isBlank', actual: ref('steps.order.message') } }, { name: '候補', enabled: true, rule: { op: 'in', actual: ref('input.customer'), list: [ref('steps.order.message'), ref('steps.order.codes')] } }, eq('明細', 'steps.order.items.0.code', { from: 'const', value: text('X1') })] }] })
     const [a] = await s.addCases(ok('A')) as [string]
     api.behaviour.run = () => ({ status: 'interrupted' })
     await s.run([a])
@@ -600,7 +600,7 @@ describe('レビューで見つかった誤り', () => {
     const refused = await s.act(step.id, 'reconcile', { result: 'done', comment: '確認', output: { 'items.0.code': 'X1' } })
     expect(refused.body.error.issues).toEqual([{ path: 'output.message', message: expect.stringContaining('入力してください') }])
     expect((await s.act(step.id, 'reconcile', { result: 'done', comment: '確認', output: { message: '登録', 'items.0.code': 'X1' } })).status).toBe(204)
-    expect((await s.attempt(a)).steps[0].assertions.map((x: { verdict: string }) => x.verdict)).toEqual(['FAIL', 'PASS'])
+    expect((await s.attempt(a)).steps[0].assertions.map((x: { verdict: string }) => x.verdict)).toEqual(['FAIL', 'ERROR', 'PASS'])
   })
   it('途中で切れた文字を含む結果も保存し、接続先を占有し続けない', async () => {
     const s = await setup({ maxConcurrency: 1, steps: (op) => [one(op)] })
@@ -686,5 +686,131 @@ describe('レビューで見つかった誤り', () => {
     await engine.sweep()
     await drain()
     expect((await s.states()).get(ids[0]!).latest).toBe('PASS')
+  })
+})
+
+describe('拡張した検証', () => {
+  const check = (name: string, rule: object) => ({ name, enabled: true, rule })
+  const value = (v: string) => ({ from: 'const', value: { k: 'number', v } })
+  const lines = [{ customer: 'A', qty: 2 }, { customer: 'B', qty: 5 }]
+  const verified = async (rules: object[], rows: object[] = lines, shared?: (s: Awaited<ReturnType<typeof setup>>) => Promise<unknown>) => {
+    const others = api.behaviour.query
+    api.behaviour.query = (id, p) => (id === 'orders' ? rows : others(id, p))
+    const s = await setup()
+    await shared?.(s)
+    const steps = [s.steps[0], { ...s.steps[1], assertions: rules }] as object[]
+    const saved = await s.p.designer.put(`${s.base}/definition`, { columns, steps }, 2)
+    if (saved.status !== 200) return { s, issues: saved.body.error.issues as { path: string; message: string }[] }
+    const [id] = await s.addCases(ok('A', '7')) as [string]
+    expect((await s.run([id])).status).toBe(200)
+    await drain()
+    return { s, id, results: (await s.attempt(id)).steps[1].assertions }
+  }
+  const match = (customer: object) => ({ rows: 'equal', actual: ref('steps.db.rows'), columns: [{ actual: 'customer', expected: 'customer', key: true }, { actual: 'qty', expected: 'qty' }], expected: { from: 'shared', path: 'shared.lines', match: { column: 'case', value: customer } } })
+  const addLines = async ({ p }: Awaited<ReturnType<typeof setup>>): Promise<void> => {
+    const set = `${p.base}/shared-data/${(await p.designer.post(`${p.base}/shared-data`, { code: 'lines', name: '期待する明細' })).body.id}`
+    await p.designer.patch(set, 1, { columns: [['case', 'text'], ['customer', 'text'], ['qty', 'number']].map(([key, type]) => ({ key, title: key, type, required: false, sensitive: false })) })
+    const row = (key: string, c: string, qty: string) => ({ id: randomUUID(), key, environmentId: null, values: { case: text('A'), customer: text(c), qty: { k: 'number', v: qty } } })
+    expect((await p.designer.batch(`${set}/rows/batchUpdate`, { creates: [row('1', 'B', '4'), row('2', 'A', '2')], updates: [], deletes: [] })).status).toBe(200)
+  }
+  it('明細・集計・各行・登録済みの検証を、照会の結果に使える', async () => {
+    const { s, results } = await verified([
+      check('合計', { op: 'eq', actual: { from: 'calc', fn: 'sum', args: [ref('steps.db.rows.*.qty')] }, expected: ref('input.qty') }),
+      check('各行', { each: 'every', of: ref('steps.db.rows'), rule: { all: [{ op: 'gte', actual: ref('row.qty'), expected: value('1') }, { op: 'in', actual: ref('row.customer'), list: [{ from: 'const', value: text('A') }, { from: 'const', value: text('B') }] }] } }),
+      check('得意先', { set: 'equal', actual: ref('steps.db.rows.*.customer'), list: [{ from: 'const', value: text('B') }] }),
+      check('税額', { registered: 'consumptionTax', args: { net: value('1005'), rate: value('10'), rounding: { from: 'const', value: text('切捨て') }, tax: value('100') } }),
+      check('明細', match(ref('input.customer'))),
+    ], lines, addLines)
+    expect(results.map((r: { name: string; verdict: string }) => [r.name, r.verdict])).toEqual([['合計', 'PASS'], ['各行', 'PASS'], ['得意先', 'FAIL'], ['税額', 'PASS'], ['明細', 'FAIL']])
+    expect(results[2].reason).toBe('余分な値: 「A」')
+    expect(results[4].actual).toEqual({ rows: 2, missing: [], extra: [], different: [{ row: 'customer=B', column: 'qty', expected: '4', actual: '5' }] })
+    // 行を指定しない参照でも、使った共通データの版を固定し、利用箇所に示す
+    const set = (await s.p.viewer.get(`${s.p.base}/shared-data`)).body.items[0].id
+    expect((await s.p.viewer.get(`${s.p.base}/shared-data/${set}/usages`)).body.items).toMatchObject([{ inSteps: true }])
+    const frozen = await sql('select r.content from attempt_asset a join asset_revision r on r.id = a.revision_id where r.asset_type = $1 and r.asset_id = $2', ['shared_data', set])
+    expect(frozen).toHaveLength(1)
+  })
+  it('誤った条件は、保存のときに場所を示して拒否する', async () => {
+    const at = async (rule: object): Promise<string[] | undefined> => (await verified([check('x', rule)])).issues?.map((i) => i.message)
+    expect(await at({ op: 'in', actual: ref('input.customer'), list: [] })).toEqual(['候補の値を追加してください'])
+    expect(await at({ ...match(ref('input.customer')), columns: [{ actual: 'qty', expected: 'qty' }] })).toEqual([expect.stringContaining('行を対応付ける列')])
+    expect(await at({ op: 'eq', actual: ref('row.qty'), expected: value('1') })).toEqual(['row.qty は参照できません'])
+    expect(await at({ op: 'eq', actual: { from: 'calc', fn: 'div', args: [value('1')] }, expected: value('1') })).toEqual(['計算に使う値の数が正しくありません'])
+    expect(await at({ registered: 'nothing', args: {} })).toEqual(['検証 nothing は登録されていません'])
+  })
+  it('共通データがなければ、送る前に示す', async () => {
+    const s = await setup()
+    await s.p.designer.put(`${s.base}/definition`, { columns, steps: [s.steps[0], { ...s.steps[1], assertions: [check('明細', match(ref('input.customer')))] }] }, 2)
+    const [id] = await s.addCases(ok('A')) as [string]
+    expect((await s.run([id])).body.error.issues[0].message).toContain('共通データ lines がありません')
+    expect(submits()).toHaveLength(0)
+  })
+})
+
+describe('手動判定と失敗の原因', () => {
+  const failing = async (n = 1) => {
+    const s = await setup()
+    const ids = await s.addCases(...Array.from({ length: n }, (_, i) => ok(`A${i}`, '3', '違う文言')))
+    await s.run(ids); await drain()
+    const attemptIds = await Promise.all(ids.map(async (id) => (await s.attempt(id)).id as string))
+    const record = (kind: 'reviews' | 'failure-notes', body: object, who = s.p.executor) => who.post(`${s.p.base}/attempts/${kind}`, { attemptIds, ...body })
+    return { ...s, ids, attemptIds, record, one: async () => (await s.attempt(ids[0]!)) }
+  }
+
+  it('自動の判定を残したまま手動で判定し、集計に反映し、取り消せる(AT-08)', async () => {
+    const { p, ids, record, states, one, attemptIds } = await failing(2)
+    expect((await record('reviews', { verdict: 'PASS', comment: ' ' })).status).toBe(400)
+    expect((await record('reviews', { verdict: null, comment: 'なし' })).status).toBe(409)
+    expect((await record('reviews', { verdict: 'PASS', comment: '画面で確認した' })).body).toEqual({ recorded: 2 })
+    expect((await states()).get(ids[0]!)).toMatchObject({ latest: 'PASS', first: 'FAIL', manual: true })
+    expect(await one()).toMatchObject({ verdict: 'FAIL', manualVerdict: 'PASS', reviews: [{ verdict: 'PASS', comment: '画面で確認した' }] })
+    expect((await p.viewer.get(`${p.base}/batches`)).body.items[0]).toMatchObject({ verdicts: { PASS: 2 }, manual: 2 })
+    expect((await p.viewer.post(`${p.base}/specs/${(await p.viewer.get(`${p.base}/batches`)).body.items[0].specId}/cases/query`, { verdicts: ['PASS'] })).body.items).toHaveLength(2)
+
+    expect((await record('reviews', { verdict: null, comment: '見間違えた' })).body).toEqual({ recorded: 2 })
+    expect((await states()).get(ids[0]!)).toMatchObject({ latest: 'FAIL', manual: false })
+    expect((await one()).reviews.map((r: { verdict: string | null }) => r.verdict)).toEqual([null, 'PASS'])
+    await expect(sql('update manual_review set comment = $1', ['x'])).rejects.toThrow(/append-only/)
+    expect(await sql(`select count(*)::int as n from audit_log where action = 'attempt.review' and project_id = (select project_id from execution_attempt where id = $1)`, [attemptIds[0]])).toEqual([{ n: 2 }])
+  })
+
+  it('失敗の原因と障害票を記録し、最新の記録を表に示す', async () => {
+    const { ids, record, states, one } = await failing()
+    for (const ticketUrl of ['javascript:alert(1)', 'ftp://x/1', 'https://a b']) expect((await record('failure-notes', { cause: 'product_defect', ticketUrl })).status).toBe(400)
+    expect((await record('failure-notes', { cause: 'investigating' })).status).toBe(200)
+    expect((await record('failure-notes', { cause: 'product_defect', ticketId: 'BUG-1', ticketUrl: 'https://tickets.example/BUG-1', comment: '文言の誤り' })).status).toBe(200)
+    expect((await states()).get(ids[0]!)).toMatchObject({ latest: 'FAIL', cause: 'product_defect', ticketId: 'BUG-1' })
+    expect((await one()).failures).toMatchObject([{ cause: 'product_defect', ticketUrl: 'https://tickets.example/BUG-1' }, { cause: 'investigating' }])
+  })
+
+  it('記録できるのは、実行者以上が、終わった最新の試行にだけ。1件でも当てはまらなければ何も記録しない', async () => {
+    const { p, ids, record, run, attempt, addCases, attemptIds } = await failing()
+    const body = { verdict: 'PASS', comment: 'x' }
+    expect((await record('reviews', body, p.viewer)).status).toBe(403)
+    const other = await h.project()
+    expect((await other.executor.post(`${other.base}/attempts/reviews`, { attemptIds, ...body })).status).toBe(404)
+    const [b] = await addCases(ok('B')) as [string]
+    await run([b])
+    const mixed = await record('reviews', { ...body, attemptIds: [...attemptIds, (await attempt(b)).id] })
+    expect(mixed).toMatchObject({ status: 409, body: { error: { message: expect.stringContaining('1件は、まだ終わっていません') } } })
+    expect((await attempt(ids[0]!)).reviews).toEqual([])
+    await drain()
+    await run([ids[0]!]); await drain()
+    expect((await record('reviews', body)).body.error.message).toContain('最新の試行ではありません')
+    expect((await attempt(ids[0]!)).manualVerdict).toBeNull()
+  })
+
+  it('工程をやり直すと、前の結果への手動判定は取り消され、記録は残る', async () => {
+    const s = await setup()
+    const [id] = await s.addCases(ok('CRASH')) as [string]
+    await s.run([id]); await drain()
+    const a = await s.attempt(id)
+    await s.p.executor.post(`${s.p.base}/attempts/reviews`, { attemptIds: [a.id], verdict: 'PASS', comment: '手で登録した' })
+    expect((await s.act(a.steps[0].id, 'retry', { confirmedNotExecuted: true })).status).toBe(204)
+    await drain()
+    const after = await s.attempt(id)
+    expect(after).toMatchObject({ manualVerdict: null })
+    expect(after.reviews.map((r: { verdict: string | null }) => r.verdict)).toEqual([null, 'PASS'])
+    expect((await s.states()).get(id)).toMatchObject({ latest: after.verdict, manual: false })
   })
 })

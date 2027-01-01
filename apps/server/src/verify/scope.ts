@@ -1,4 +1,5 @@
-import type { Binding, CellValue, ColumnDef, Definition, Values } from '@pws/shared'
+import type { Binding, Calendar, CellValue, ColumnDef, Definition, Values } from '@pws/shared'
+import { calculate } from './calc.js'
 
 /** 参照を解決した値。json は配列・オブジェクト */
 export type Value = Exclude<CellValue, { k: 'ref' }> | { k: 'json'; v: unknown }
@@ -27,6 +28,8 @@ export interface Scope {
   days?: readonly string[] | undefined
   /** 工程の出力。undefined は実行前で未定 */
   outputs?: Readonly<Record<string, unknown>> | undefined
+  /** 環境の営業日カレンダー。undefined は実行前で未定、null は設定なし */
+  calendar?: Calendar | null | undefined
 }
 
 const DAY = /^\d{1,3}$/
@@ -101,7 +104,17 @@ export function resolvePath(path: string, scope: Scope, depth = 0): Resolved {
     case 'steps': {
       if (!scope.outputs) return { state: 'deferred' }
       const output = own(scope.outputs, first)
-      const found = output === undefined ? { found: false } : digJson(output, rest.slice(1))
+      const star = rest.indexOf('*')
+      const found = output === undefined ? { found: false } : digJson(output, star < 0 ? rest.slice(1) : rest.slice(1, star))
+      if (Array.isArray(found.value)) {
+        // 一部だけの明細で、合格と判定しない
+        if ((output as { truncated?: unknown }).truncated === true) return missing(`工程 ${first} の結果は件数が多く、一部だけを保存しています。その工程の中で検証してください`)
+        if (star >= 0) {
+          const column = found.value.map((row) => digJson(row, rest.slice(star + 1)))
+          const gap = column.findIndex((c) => !c.found)
+          return gap < 0 ? { state: 'ok', value: fromJson(column.map((c) => c.value)), sensitive: false } : missing(`工程 ${first} の明細の${gap + 1}行目に ${rest.slice(star + 1).join('.')} がありません`)
+        }
+      } else if (star >= 0) return missing(`工程 ${first} の出力の ${rest.slice(1, star).join('.')} は明細ではありません`)
       return found.found ? { state: 'ok', value: fromJson(found.value), sensitive: false } : missing(`工程 ${first} の出力に ${rest.slice(1).join('.')} がありません`)
     }
     default:
@@ -109,12 +122,31 @@ export function resolvePath(path: string, scope: Scope, depth = 0): Resolved {
   }
 }
 
+/** 明細の期待に使う、共通データの行 */
+export function sharedRows(path: string, scope: Scope): { columns: SharedAsset['columns']; rows: Record<string, { value: Value; sensitive: boolean }>[] } | string {
+  const code = path.slice('shared.'.length)
+  const set = own(scope.shared, code)
+  if (!set) return `共通データ ${code} がありません`
+  const rows: Record<string, { value: Value; sensitive: boolean }>[] = []
+  for (const key of Object.keys(set.rows)) {
+    const row: Record<string, { value: Value; sensitive: boolean }> = {}
+    for (const c of set.columns) {
+      const r = resolvePath(`shared.${code}.${key}.${c.key}`, scope)
+      if (r.state !== 'ok') return r.state === 'missing' ? r.message : `共通データ ${code} の値が、まだ決まりません`
+      if (r.secret) return '秘密値は検証に使えません。操作の入力にだけ使えます'
+      row[c.key] = r
+    }
+    rows.push(row)
+  }
+  return { columns: set.columns, rows }
+}
+
 export function resolveBinding(b: Binding, scope: Scope): Resolved {
   const r = resolve(b, scope)
   return b.sensitive && r.state === 'ok' ? { ...r, sensitive: true } : r
 }
 const resolve = (b: Binding, scope: Scope): Resolved =>
-  b.from === 'ref' ? resolvePath(b.path, scope) : b.value.k === 'ref' ? resolvePath(b.value.path, scope) : { state: 'ok', value: b.value, sensitive: false }
+  b.from === 'calc' ? calculate(b, (a) => resolveBinding(a, scope), scope.calendar) : b.from === 'ref' ? resolvePath(b.path, scope) : b.value.k === 'ref' ? resolvePath(b.value.path, scope) : { state: 'ok', value: b.value, sensitive: false }
 
 /** 手順や値が使う共通データと環境別の値。その中の参照も、最後までたどる */
 export function referencedAssets(roots: readonly unknown[], { shared, env }: Pick<Scope, 'shared' | 'env'>): { shared: Set<string>; env: Set<string> } {

@@ -1,13 +1,15 @@
-import { aggregateVerdict, type Binding, type ColumnDef, decide, type Definition, deriveAttemptStatus, type Edge, edgesOf, type StepDef, type StepEvent, type StepStatus, todayInTokyo, transition, type Values, type Verdict } from '@pws/shared'
+import { aggregateVerdict, type Binding, type ColumnDef, decide, type Definition, deriveAttemptStatus, type Edge, edgesOf, type Rule, type StepDef, type StepEvent, type StepStatus, todayInTokyo, transition, type Values, type Verdict } from '@pws/shared'
 import { eq, inArray, sql } from 'drizzle-orm'
-import { assertionResult, assetRevision, attemptAsset, execution, executionAttempt, runVariable, stepExecution, stepSubmission, systemEndpoint } from '../db/schema/index.js'
+import { assertionResult, assetRevision, attemptAsset, environment, execution, executionAttempt, runVariable, stepExecution, stepSubmission, systemEndpoint } from '../db/schema/index.js'
 import type { Settings, Tx } from '../service/context.js'
 import { AppError } from '../service/errors.js'
 import { type Access, openSecret } from '../service/environments.js'
 import { type Assets, loadTargets } from '../service/preflight.js'
-import { bindingsIn, callsOf, valuesOf } from '../service/steps.js'
-import { ENGINE_VERSION, evaluateRule, MASK } from '../verify/evaluate.js'
-import { referencedAssets, resolveBinding, type Resolved, type Scope, type Value } from '../verify/scope.js'
+import { loadCalendar } from '../service/calendars.js'
+import { bindingsIn, calcsIn, callsOf, rulesIn, rulesOf, valuesOf } from '../service/steps.js'
+import { ENGINE_VERSION, evaluateRule, MASK, type Outcome } from '../verify/evaluate.js'
+import { referencedAssets, resolveBinding, type Resolved, type Scope, sharedRows, type Value } from '../verify/scope.js'
+import { calculate } from '../verify/calc.js'
 import { maskAll, masker } from './mask.js'
 import { openWait } from './wait.js'
 import { held, rouse } from './wake.js'
@@ -101,26 +103,42 @@ export class Attempt {
       const token = await openSecret(this.access(), this.row.projectId, id).catch((err: unknown) => { if (err instanceof AppError) return undefined; throw err })
       if (token) tokens.push(token)
     }
+    const calendar = JSON.stringify(this.def.steps).includes('"fn":"addBusinessDays"') ? await this.calendar() : null
     const variables = await this.tx.select().from(runVariable).where(eq(runVariable.attemptId, this.row.id))
     const scope: Scope = {
       columns: this.def.columns, values: this.values, shared, env, secrets,
       run: { ...builtins(this.row), ...Object.fromEntries(variables.map((v) => [v.name, { value: v.value as Value, sensitive: v.sensitive }])) },
-      days: this.row.businessDays ?? undefined,
+      days: this.row.businessDays ?? undefined, calendar,
       outputs: Object.fromEntries(this.steps.filter((s) => s.status === 'COMPLETED' && s.output !== null).map((s) => [s.stepPath, s.output])),
     }
     this.scopeCache = { scope, mask: masker([...secrets.values(), ...tokens, ...sensitiveValues(this.def, scope)]) }
     return this.scopeCache
   }
 
+  private readShared(scope: Scope) {
+    return (path: string) => sharedRows(path, scope)
+  }
+  /** 条件を判定する。工程自身の出力も使える */
+  async judge(step: StepRow, rule: Rule, output: unknown): Promise<Outcome> {
+    return evaluateRule(rule, await this.resolverWith(step, output), this.readShared((await this.scope()).scope))
+  }
+
+  private async calendar() {
+    const [env] = await this.tx.select({ id: environment.calendarId }).from(environment).where(eq(environment.id, this.environmentId))
+    return env?.id ? loadCalendar(this.tx, env.id) : null
+  }
+
   /** 参照を値にする。伏せ字にして保存した出力は、元の値として使わせない */
   async resolver(): Promise<(b: Binding) => Resolved> {
     const { scope } = await this.scope()
-    return (b) => {
+    const resolve = (b: Binding): Resolved => {
+      if (b.from === 'calc') return calculated(b, resolve, scope)
       const r = resolveBinding(b, scope)
       const masked = r.state === 'ok' && b.from === 'ref' && b.path.startsWith('steps.') && 'v' in r.value && JSON.stringify(r.value.v).includes(MASK)
       if (r.state === 'missing' && b.from === 'ref' && this.steps.some((s) => s.status === 'SKIPPED' && b.path.startsWith(`steps.${s.stepPath}.`))) return { state: 'missing', message: `${b.path} の工程は、分岐で対象外になりました` }
       return masked ? { state: 'missing', message: `${b.path} は機密の値を含むため、後の工程では使えません` } : r
     }
+    return resolve
   }
 
   /** その工程自身の出力も参照できるようにする。自分の出力はまだ伏せていない。後の工程からの参照だけを制限する */
@@ -128,7 +146,8 @@ export class Attempt {
     const { scope } = await this.scope()
     const base = await this.resolver()
     const own = { ...scope, outputs: { ...scope.outputs, ...(output !== undefined && { [step.stepPath]: output }) } }
-    return (b) => (b.from === 'ref' && b.path.startsWith(`steps.${step.stepPath}.`) ? resolveBinding(b, own) : base(b))
+    const resolve = (b: Binding): Resolved => (b.from === 'calc' ? calculated(b, resolve, scope) : b.from === 'ref' && b.path.startsWith(`steps.${step.stepPath}.`) ? resolveBinding(b, own) : base(b))
+    return resolve
   }
 
   /** 状態を変えずに、理由と次に確認する時刻だけを記録する */
@@ -179,7 +198,7 @@ export class Attempt {
     if (checks.length > 0) {
       const resolve = await this.resolverWith(step, output)
       await this.tx.insert(assertionResult).values(checks.map((a) => {
-        const r = evaluateRule(a.rule, resolve)
+        const r = evaluateRule(a.rule, resolve, this.readShared(scope))
         verdicts.push(r.verdict)
         const { reason, expected, actual } = mask({ reason: r.reason, expected: r.expected, actual: r.actual })
         return { stepExecutionId: step.id, name: a.name, rule: a.rule, expected, actual, verdict: r.verdict, reason, engineVersion: ENGINE_VERSION }
@@ -212,7 +231,7 @@ export class Attempt {
     if (def.kind === 'branch') {
       const resolve = await this.resolver()
       for (const c of def.cases) {
-        const r = evaluateRule(c.when, resolve)
+        const r = evaluateRule(c.when, resolve, this.readShared((await this.scope()).scope))
         if (r.verdict !== 'PASS' && r.verdict !== 'FAIL') return this.fail(step, `枝「${c.branch}」の条件を判定できません: ${r.reason}`)
         if (r.verdict === 'PASS') return this.complete(step, { type: 'finishedLocally' }, { branch: c.branch, reason: r.reason })
       }
@@ -275,8 +294,10 @@ export class Attempt {
       status, verdict, intent: this.row.intent, finishedAt: finished ? new Date() : null, version: sql`${executionAttempt.version} + 1`,
       startedAt: this.row.startedAt ?? (this.steps.some((s) => s.startedAt) ? new Date() : null),
     }).where(eq(executionAttempt.id, this.row.id))
+    // 工程のやり直しを始めたら、前の結果を「いまの結果」と数えない
+    if (!finished && this.row.finishedAt) await this.tx.execute(sql`update execution set latest_verdict = 'PENDING', version = version + 1 where id = ${this.row.executionId}`)
     if (finished) {
-      await this.tx.execute(sql`update execution set latest_verdict = ${verdict}, first_verdict = case when first_verdict = 'PENDING' then ${verdict}::verdict else first_verdict end, version = version + 1 where id = ${this.row.executionId}`)
+      await this.tx.execute(sql`update execution set latest_verdict = ${verdict}, first_verdict = case when first_verdict = 'PENDING' then ${verdict}::verdict else first_verdict end, first_judged_at = case when first_verdict = 'PENDING' and ${verdict}::verdict <> 'PENDING' then now() else first_judged_at end, version = version + 1 where id = ${this.row.executionId}`)
     }
     if (this.due.size > 0) await rouse(this.tx, this.settings, sql`s.id = any(${sql.param([...this.due])}::uuid[]) and ${held}`)
     this.due.clear()
@@ -302,14 +323,24 @@ export const builtins = (a: Pick<AttemptRow, 'id' | 'createdAt'>): NonNullable<S
   date: { value: { k: 'date', v: todayInTokyo(a.createdAt) }, sensitive: false },
 })
 
+const calculated = (b: Extract<Binding, { from: 'calc' }>, resolve: (b: Binding) => Resolved, scope: Scope): Resolved => {
+  const r = calculate(b, resolve, scope.calendar)
+  return b.sensitive && r.state === 'ok' ? { ...r, sensitive: true } : r
+}
+
 /** 手順が使う機密の値と、機密の列の値 */
 function sensitiveValues(def: Definition, scope: Scope): string[] {
   const columns = def.columns.filter((c: ColumnDef) => c.sensitive).map((c): Binding => ({ from: 'ref', path: `input.${c.key}` }))
-  const used = def.steps.flatMap((s) => [...valuesOf(s), ...s.assertions.flatMap((a) => bindingsIn(a.rule))])
-  return [...columns, ...used].flatMap((b) => {
+  // 分岐と待機の条件も含める
+  const rules = def.steps.flatMap((s) => [...rulesOf(s), ...s.assertions.map((a) => a.rule)])
+  const used = [...def.steps.flatMap(valuesOf), ...rules.flatMap((r) => [...bindingsIn(r), ...calcsIn(r)])]
+  // 明細の期待に使う共通データは、行を指定せずに参照する
+  const tables = rules.flatMap(rulesIn).flatMap((r) => ('rows' in r && r.expected.from === 'shared' ? [sharedRows(r.expected.path, scope)] : []))
+  const cells = tables.flatMap((t) => (typeof t === 'string' ? [] : t.rows.flatMap((r) => Object.values(r)))).flatMap(({ value, sensitive }) => (sensitive && 'v' in value && typeof value.v !== 'object' ? [String(value.v)] : []))
+  return cells.concat([...columns, ...used].flatMap((b) => {
     const r = resolveBinding(b, scope)
     return r.state === 'ok' && r.sensitive && 'v' in r.value ? [typeof r.value.v === 'object' ? JSON.stringify(r.value.v) : String(r.value.v)] : []
-  })
+  }))
 }
 
 /** 変数の値を、操作の出力と同じ形にする。桁の多い数値は、値が変わらないよう文字のまま渡す */

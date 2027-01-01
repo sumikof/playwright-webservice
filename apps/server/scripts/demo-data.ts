@@ -75,12 +75,12 @@ export async function seedOrders(db: Db, projectId: string, userId: string, coun
 }
 
 /** 偽の受注システムに対して実行できる仕様。3件に1件は数量の期待値が違い、得意先 CRASH は異常終了する */
-export async function seedRunnable(ctx: Ctx, projectId: string): Promise<void> {
+export async function seedRunnable(ctx: Ctx, projectId: string, code: string, name: string, count: number): Promise<void> {
   const operations = await listOperations(ctx, projectId)
   const op = (id: string): string => operations.find((o) => o.externalId === id)!.id
   const ref = (path: string) => ({ from: 'ref' as const, path })
   const eq = (name: string, actual: string, expected: string) => ({ name, enabled: true, rule: { op: 'eq' as const, actual: ref(actual), expected: ref(expected) } })
-  const { id } = await createSpec(ctx, projectId, { kind: 'integration', folderId: null, code: 'IT-RUN', name: '受注の実行' })
+  const { id } = await createSpec(ctx, projectId, { kind: 'integration', folderId: null, code, name })
   await saveDefinition(ctx, projectId, id, 1, {
     columns: [col('customer', '得意先', 'text', 'input', { required: true }), col('qty', '数量', 'number', 'input'), col('expMessage', '期待メッセージ', 'text', 'expected'), col('expQty', '期待DB数量', 'number', 'expected')],
     steps: [
@@ -89,8 +89,8 @@ export async function seedRunnable(ctx: Ctx, projectId: string): Promise<void> {
     ],
   })
   let afterId: string | null = null
-  const creates = Array.from({ length: 30 }, (_, i) => {
-    const row = { id: randomUUID(), afterId, code: `R${String(i + 1).padStart(3, '0')}`, values: { customer: t(i === 29 ? 'CRASH' : `C${i + 1}`), qty: n(i + 1), expMessage: t('登録しました'), expQty: n(i % 3 === 2 ? 999 : i + 1) } }
+  const creates = Array.from({ length: count }, (_, i) => {
+    const row = { id: randomUUID(), afterId, code: `R${String(i + 1).padStart(3, '0')}`, values: { customer: t(i === count - 1 ? 'CRASH' : `C${i + 1}`), qty: n(i + 1), expMessage: t('登録しました'), expQty: n(i % 3 === 2 ? 999 : i + 1) } }
     afterId = row.id
     return row
   })

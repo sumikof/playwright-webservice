@@ -209,7 +209,7 @@ export const sharedDataRow = pgTable(
   ],
 )
 
-export const assetType = pgEnum('asset_type', ['spec', 'case', 'shared_data', 'environment', 'suite', 'plan'])
+export const assetType = pgEnum('asset_type', ['spec', 'case', 'shared_data', 'environment', 'suite', 'plan', 'requirement', 'condition'])
 
 /** 変更不可の確定版。実行開始時に現在の内容を固定する。同じ内容は同じ行を使い回す */
 export const assetRevision = pgTable(

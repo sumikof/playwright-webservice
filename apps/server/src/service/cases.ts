@@ -1,10 +1,11 @@
 import { type AttemptStatus, type CellValue, hasRole, type ProjectRole, type Values, type Verdict } from '@pws/shared'
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
-import { sharedDataSet, specColumn, testCase, testSpec } from '../db/schema/index.js'
+import { caseGeneration, sharedDataSet, specColumn, testCase, testSpec } from '../db/schema/index.js'
 import { contentHash } from '../engine/contract.js'
 import { audit, type Ctx, hideUnless, type Queryable, requireRole, type Tx } from './context.js'
 import { AppError, type Issue, notFound, uniqueOr } from './errors.js'
 import { once } from './idempotency.js'
+import type { FailureCause } from './reviews.js'
 import { loadAssets, pickEnv } from './preflight.js'
 import { caseHash, recordChange, writeCases } from './specs.js'
 
@@ -15,6 +16,8 @@ export type CaseState = {
   executionId: string | null; attemptId: string | null
   /** 最新結果の環境。環境を替えて実行しても、最後に始めた試行を最新とする */
   environment: string | null
+  /** latest が手動判定によるもの */ manual: boolean
+  /** 最新の試行に記録した原因と障害票 */ cause: FailureCause | null; ticketId: string | null
 }
 export interface CaseFilter { q?: string | undefined; verdicts?: Verdict[] | undefined; caseIds?: string[] | undefined }
 
@@ -34,7 +37,7 @@ export async function selectCaseStates(db: Queryable, specId: string, { q, verdi
   const like = q ? `%${q.replace(/[\\%_]/g, '\\$&')}%` : undefined
   const { rows } = await db.execute<CaseState>(sql`
     select c.id, coalesce(a.latest_verdict, 'PENDING') as latest, coalesce(a.first_verdict, 'PENDING') as first, coalesce(a.attempt_count, 0) as attempts,
-      a.id is not null and a.finished_at is null as running, a.status, a.finished_at as "executedAt", a.execution_id as "executionId", a.id as "attemptId", n.name as environment,
+      a.id is not null and a.finished_at is null as running, a.status, a.finished_at as "executedAt", a.execution_id as "executionId", a.id as "attemptId", n.name as environment, a.manual_verdict is not null as manual, f.cause, f.ticket_id as "ticketId",
       coalesce(cr.content_hash <> c.content_hash or sr.content_hash <> s.content_hash, false) as stale
     from test_case c
     join test_spec s on s.id = c.spec_id
@@ -43,6 +46,7 @@ export async function selectCaseStates(db: Queryable, specId: string, { q, verdi
       -- 実行ごとに索引で1件へ絞る。まとめて結合すると、大量に開始した直後は統計が古く、数秒かかる計画になる
       cross join lateral (select * from execution_attempt where execution_id = e.id order by attempt_no desc limit 1) t
       where e.case_id = c.id order by t.queue_no desc limit 1) a on true
+    left join lateral (select cause, ticket_id from failure_note where attempt_id = a.id order by at desc limit 1) f on true
     left join environment n on n.id = a.environment_id
     left join asset_revision cr on cr.id = a.case_revision_id
     left join asset_revision sr on sr.id = a.spec_revision_id
@@ -101,7 +105,7 @@ export async function getCases({ db, actor }: Ctx, projectId: string, specId: st
 interface Fields { code?: string | undefined; name?: string | undefined; note?: string | undefined; tags?: string[] | undefined }
 export interface CaseBatch {
   /** ID は呼び出し側が決める。削除済みのIDなら、その行を元に戻す。afterId=null は先頭 */
-  creates: (Fields & { id: string; afterId: string | null; values: Values })[]
+  creates: (Fields & { id: string; afterId: string | null; values: Values; /** 生成の条件から作ったケース */ generationId?: string | undefined })[]
   /** values は変更した列だけ。未設定は { k: 'unset' } */
   updates: (Fields & { id: string; version: number; values: Values })[]
   deletes: { id: string; version: number }[]
@@ -154,6 +158,9 @@ export async function applyCaseBatch(tx: Tx, { actor }: Pick<Ctx, 'actor'>, proj
   }
   if (conflicts.length > 0) throw new AppError('CONFLICT', `他の利用者が先に変更した行が${conflicts.length}件あります。保存していません`, { current: conflicts })
 
+  const origins = [...new Set(creates.flatMap((c) => c.generationId ?? []))]
+  if (origins.length > 0 && (await tx.select({ id: caseGeneration.id }).from(caseGeneration).where(and(eq(caseGeneration.specId, specId), inArray(caseGeneration.id, origins)))).length !== origins.length) throw notFound()
+
   const versions: Record<string, number> = {}
   const changes: { id: string; version: number; diff: Record<string, unknown> }[] = []
   const written: { id: string; version: number; values: Values; contentHash: string; code: string; name: string; note: string; tags: string[] }[] = []
@@ -175,7 +182,7 @@ export async function applyCaseBatch(tx: Tx, { actor }: Pick<Ctx, 'actor'>, proj
     const prev = byId.get(c.id)
     const version = (prev?.version ?? 0) + 1
     if (prev) written.push({ ...base, version })
-    else inserted.push({ ...base, projectId, specId, position: positions.get(c.id)!, updatedBy: actor.userId })
+    else inserted.push({ ...base, generationId: c.generationId ?? null, projectId, specId, position: positions.get(c.id)!, updatedBy: actor.userId })
     changes.push({ id: c.id, version, diff: { [prev ? 'restored' : 'created']: { code: base.code, name: base.name, values } } })
   }
   for (const d of deletes) changes.push({ id: d.id, version: d.version + 1, diff: { deleted: true } })

@@ -29,6 +29,7 @@ export const ISSUE_TEXT: Record<CellIssue, string> = {
   date: '日付として読めません（例: 2027-01-31）',
   select: '選択肢にない値です',
   ref: '参照先がありません',
+  undecided: '期待値が未確定です。値を決めてください',
 }
 const MAX_PASTE_ROWS = 20_000
 

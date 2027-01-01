@@ -5,7 +5,7 @@ import { useLoad } from '../useLoad'
 import type { Spec, SpecSummary } from './api'
 import { BindingField, type Source } from './BindingField'
 import { CheckFields, newCheck } from './CheckFields'
-import { type Catalog, columnType, type Contracts, inputsOf, outputsOf } from './contracts'
+import { type Catalog, columnType, type Contracts, inputsOf, outputsOf, tableSources } from './contracts'
 import { branches } from './FlowChart'
 import { uniqueKey } from './OperationPicker'
 
@@ -191,7 +191,7 @@ function Cond({ projectId, catalog, contracts, sources, stepKey, label, value: c
     case 'query': {
       const op = catalog.operations.find((o) => o.id === c.operationId)
       const contract = contracts?.get(c.operationId) ?? []
-      const own: Source[] = outputsOf('query', contract).map((f) => ({ group: '照会の結果', path: `steps.${stepKey}.${f.path}`, label: f.label, type: columnType(f).type }))
+      const own: Source[] = outputsOf('query', contract).map((f) => ({ group: '照会の結果', path: `steps.${stepKey}.${f.path}`, label: f.label, type: columnType(f).type })).concat(tableSources('query', contract, `steps.${stepKey}`, '照会の結果'))
       return (
         <div className="grow">
           <select aria-label={`${label}の照会`} value={c.operationId} onChange={(e) => onChange({ ...c, operationId: e.target.value, inputs: {} })}>

@@ -3,12 +3,12 @@ import { and, eq, inArray, isNull, or } from 'drizzle-orm'
 import { endpointOperation, environment, environmentValue, operation, operationContract, sharedDataRow, sharedDataSet, systemEndpoint, targetSystem, testCase } from '../db/schema/index.js'
 import { EMPTY_EXPECTED, isMeaningless, SECRET_IN_CHECK } from '../verify/evaluate.js'
 import { buildInput } from '../verify/input.js'
-import { type EnvEntry, resolveBinding, type Scope, type SharedAsset } from '../verify/scope.js'
+import { type EnvEntry, resolveBinding, type Scope, type SharedAsset, sharedRows } from '../verify/scope.js'
 import { type Ctx, type Queryable, requireRole } from './context.js'
 import { type DatePlan, planDates, refreshBusinessDate } from './dates.js'
 import { notFound } from './errors.js'
 import { loadExpanded } from './specs.js'
-import { bindingsIn, callsOf, checksIn, operationsIn, rulesOf } from './steps.js'
+import { bindingsIn, callsOf, checksIn, operationsIn, rulesIn, rulesOf } from './steps.js'
 
 export interface Finding { level: 'error' | 'warning'; /** 工程の参照名、または列の参照名 */ at: string; message: string }
 export interface Assets { shared: Record<string, SharedAsset>; env: Record<string, EnvEntry> }
@@ -84,7 +84,7 @@ export function checkCase(def: Definition, targets: ReadonlyMap<string, Target>,
   const conditional = conditionalSteps(def.steps)
   for (const c of def.columns) {
     const issue = validateCell(values[c.key] ?? UNSET, ruleOf(c))
-    if (issue) add('error', c.key, issue === 'required' ? `${c.title}: 必須項目が未設定です` : `${c.title}: 値の形式が正しくありません`)
+    if (issue) add('error', c.key, issue === 'required' ? `${c.title}: 必須項目が未設定です` : issue === 'undecided' ? `${c.title}: 期待値が未確定です` : `${c.title}: 値の形式が正しくありません`)
   }
   const scope: Scope = { columns: def.columns, values, ...assets }
   for (const s of def.steps) {
@@ -109,6 +109,15 @@ export function checkCase(def: Definition, targets: ReadonlyMap<string, Target>,
       const sides = [c.expected, c.to].flatMap((b) => (b ? [resolveBinding(b, scope)] : []))
       if (sides.some((r) => r.state === 'ok' && isMeaningless(c, r.value))) add('error', s.key, `${s.name}: ${EMPTY_EXPECTED}`)
     }
+    for (const r of rules.flatMap(rulesIn)) {
+      if (!('rows' in r) || r.expected.from !== 'shared') continue
+      const set = rowsIn(assets, r.expected.path, scope)
+      const names = typeof set === 'string' ? undefined : set.columns.map((c) => c.key)
+      const match = r.expected.match?.column
+      const lacking = names && [...r.columns.map((c) => c.expected), ...(match ? [match] : [])].find((c) => !names.includes(c))
+      if (typeof set === 'string') add('error', s.key, `${s.name}: ${set}`)
+      else if (lacking) add('error', s.key, `${s.name}: 期待する明細の共通データに、列 ${lacking} がありません`)
+    }
     const signals = s.kind === 'wait' ? waitChecks(s.condition).flatMap((c) => (c.kind === 'signal' ? [c.key] : [])) : []
     for (const b of [...(s.kind === 'set_variable' ? s.set.map((v) => v.value) : []), ...signals, ...checks]) {
       const r = resolveBinding(b, scope)
@@ -120,6 +129,15 @@ export function checkCase(def: Definition, targets: ReadonlyMap<string, Target>,
   // 入力エラーの列を参照する工程は、列の側で1回だけ示す
   const badColumns = out.some((f) => f.level === 'error' && def.columns.some((c) => c.key === f.at))
   return badColumns ? out.filter((f) => !f.message.endsWith('入力エラーがあります')) : out
+}
+
+/** 共通データの行はケースによらない。ケースごとに全行を解決し直さないよう、読み込んだ資産ごとに覚える */
+const resolvedRows = new WeakMap<Assets, Map<string, ReturnType<typeof sharedRows>>>()
+const rowsIn = (assets: Assets, path: string, scope: Scope): ReturnType<typeof sharedRows> => {
+  const known = resolvedRows.get(assets) ?? new Map<string, ReturnType<typeof sharedRows>>()
+  resolvedRows.set(assets, known)
+  if (!known.has(path)) known.set(path, sharedRows(path, scope))
+  return known.get(path)!
 }
 
 export interface CheckResult {

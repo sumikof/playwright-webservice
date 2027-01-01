@@ -1,16 +1,15 @@
-import { ancestorsOf, type AssertionDef, type Definition, lastDay, RUN_BUILTINS, type StepDef, waitChecks } from '@pws/shared'
+import { ancestorsOf, type AssertionDef, type Definition, lastDay, RUN_BUILTINS, STEP_KIND_TEXT, type StepDef, waitChecks } from '@pws/shared'
 import { type ReactNode, useMemo, useState } from 'react'
 import type { Issue } from '../api'
 import { ErrorNote } from '../form'
 import { BindingField, EMPTY, type Source } from './BindingField'
-import { CheckFields, shortName } from './CheckFields'
-import { type Catalog, type Contracts, columnType, inputsOf, outputsOf, useCatalog, useContracts } from './contracts'
+import { CheckFields, firstOutput, shortName } from './CheckFields'
+import { type Catalog, type Contracts, columnType, inputsOf, outputsOf, tableSources, useCatalog, useContracts } from './contracts'
 import { branches, FlowChart } from './FlowChart'
 import { addOperation, OperationPicker, SIDE_EFFECT, uniqueKey } from './OperationPicker'
 import { BranchEditor, DeadlineField, lacksBranch, ManualEditor, moveStep, newStep, Order, ProcedureEditor, procedureOutputs, type Procedures, removeStep, renameBranch, useProcedures, WaitEditor } from './StepKinds'
 
 export type SpecKind = 'integration' | 'scenario' | 'procedure'
-export const KIND_TEXT: Record<StepDef['kind'], string> = { operation: '操作', verify: '検証', set_variable: '値の設定', branch: '分岐', wait: '待機', manual: '人の確認', procedure: '共通手順' }
 
 export function Steps({ projectId, specId, kind, def, onChange, canEdit, issues }: { projectId: string; specId: string; kind: SpecKind; def: Definition; onChange: (next: Definition) => void; canEdit: boolean; issues: readonly Issue[] }): ReactNode {
   const { data: catalog, error } = useCatalog(projectId)
@@ -32,7 +31,7 @@ export function Steps({ projectId, specId, kind, def, onChange, canEdit, issues 
   const describe = (s: StepDef): string => {
     const op = s.kind === 'operation' ? catalog.operations.find((o) => o.id === s.operationId) : undefined
     if (s.kind === 'operation') return op ? `${op.kind === 'query' ? 'DB照会' : '画面操作'}・${SIDE_EFFECT[op.sideEffect]}` : '操作が見つかりません'
-    return KIND_TEXT[s.kind]
+    return STEP_KIND_TEXT[s.kind]
   }
   return (
     <div className="steps">
@@ -100,7 +99,8 @@ function sourcesFor(def: Definition, catalog: Catalog, contracts: Contracts | un
     if (s.kind === 'procedure') return procedureOutputs(procedures?.specs.get(s.procedureId)).map((v) => ({ group, path: `steps.${s.key}.${v}`, label: `${s.name} › ${v}`, type: 'text' }))
     const query = s.kind === 'wait' ? waitChecks(s.condition).find((c) => c.kind === 'query')?.operationId : undefined
     const op = catalog.operations.find((o) => o.id === (s.kind === 'operation' ? s.operationId : query))
-    return op ? outputsOf(op.kind, contracts?.get(op.id) ?? []).map((f) => ({ group, path: `steps.${s.key}.${f.path}`, label: `${s.name} › ${f.label}`, type: columnType(f).type })) : []
+    const list = op ? contracts?.get(op.id) ?? [] : []
+    return op ? [...outputsOf(op.kind, list).filter((f) => f.type !== 'array').map((f) => ({ group, path: `steps.${s.key}.${f.path}`, label: `${s.name} › ${f.label}`, type: columnType(f).type })), ...tableSources(op.kind, list, `steps.${s.key}`, group, `${s.name} › `)] : []
   }).reverse()
   const run = [...Object.entries(RUN_BUILTINS).map(([k, label]) => ({ group: '実行ごとの値', path: `run.${k}`, label, type: 'text' as const })), ...[...variablesIn(before)].map((v) => ({ group: '実行ごとの値', path: `run.${v}`, label: v, type: 'text' as const }))]
   const days = kind === 'integration' ? [] : Array.from({ length: Math.max(3, lastDay(def) ?? 0) + 1 }, (_, d): Source => ({ group: '業務日付', path: `day.${d}`, label: d === 0 ? 'D0（開始日）の業務日付' : `D${d} の業務日付`, type: 'date' }))
@@ -159,7 +159,7 @@ function Step({ projectId, specId, kind, def, catalog, contracts, procedures, in
         </table>
       )}
       <button type="button" onClick={() => {
-        const first = after.find((s) => s.path.startsWith('steps.'))
+        const first = firstOutput(after)
         onChange({ ...step, assertions: [...step.assertions, { name: first ? shortName(first) : '確認', enabled: true, rule: { op: 'eq', actual: { from: 'ref', path: first?.path ?? 'run.id' }, expected: EMPTY } }] })
       }}>＋ 検証</button>
       </>}

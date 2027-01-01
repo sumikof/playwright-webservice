@@ -1,5 +1,5 @@
 import { createRoute, z } from '@hono/zod-openapi'
-import { COMPARE_OPS, KEY_PATTERN, ROUND_MODES, type Rule, type WaitRule } from '@pws/shared'
+import { failureCause } from '../../db/schema/index.js'
 import { checkSpec } from '../../service/preflight.js'
 import { exportCases, planImport } from '../../service/case-csv.js'
 import * as cases from '../../service/cases.js'
@@ -7,75 +7,22 @@ import * as restore from '../../service/restore.js'
 import * as shared from '../../service/shared-data.js'
 import * as specs from '../../service/specs.js'
 import { type App, body, ctxOf, idempotencyKey, ifMatch, listOf, name, noContent, ok, projectParam, timestamp, uuid, versionOf } from '../kit.js'
-import { cellValue } from './environments.js'
+import { caseText, code, definition, key, sharedColumn, values } from '../schemas.js'
 
 const P = '/api/v1/projects/{pid}'
 const kind = z.enum(['integration', 'scenario', 'procedure'])
 const verdict = z.enum(['PASS', 'FAIL', 'ERROR', 'SKIP', 'PENDING', 'REVIEW'])
-const code = z.string().trim().regex(/^[\p{L}\p{N}_.-]{1,60}$/u, '文字、数字と _ . - を使い、60文字以内で入力してください')
-const key = z.string().regex(KEY_PATTERN, '英字で始まる英数字と _ - で入力してください')
 const kindQuery = z.object({ kind })
 const param = projectParam.extend({ id: uuid })
 
-const sharedColumn = z.object({
-  key, title: name, type: z.enum(['text', 'number', 'boolean', 'date', 'select']), required: z.boolean(), sensitive: z.boolean(),
-  options: z.array(z.string().min(1).max(200)).max(200).optional(),
-})
-const column = sharedColumn.extend({ role: z.enum(['input', 'expected', 'attribute']) }).openapi('Column')
 const folder = z.object({ id: uuid, parentId: uuid.nullable(), name: z.string(), version: z.number() }).openapi('Folder')
 const specSummary = z.object({ id: uuid, folderId: uuid.nullable(), code: z.string(), name: z.string(), tags: z.array(z.string()), version: z.number() })
 
-const refPath = z.string().max(500).regex(/^[A-Za-z][\w-]*(\.[\w-]+)+$/, '参照の形式が正しくありません')
-export const binding = z.discriminatedUnion('from', [z.object({ from: z.literal('const'), value: cellValue }), z.object({ from: z.literal('ref'), path: refPath })]).openapi('Binding')
-const check = z.object({
-  op: z.enum(COMPARE_OPS), actual: binding, expected: binding.optional(), to: binding.optional(),
-  options: z.object({
-    as: z.enum(['text', 'number', 'boolean', 'date']), trim: z.boolean(), nfkc: z.boolean(), emptyEqualsNull: z.boolean(),
-    round: z.object({ digits: z.number().int().min(0).max(20), mode: z.enum(ROUND_MODES) }), tolerance: z.string().regex(/^\d{1,20}(\.\d{1,20})?$/, '0以上の数値で入力してください'),
-  }).partial().optional(),
-})
-/** 入れ子は3段まで。処理が終わらない定義を保存させない */
-const nested = (depth: number): z.ZodType<Rule> => {
-  if (depth === 0) return check
-  const child = nested(depth - 1)
-  return z.union([check, z.object({ all: z.array(child).min(1).max(50) }), z.object({ any: z.array(child).min(1).max(50) }), z.object({ not: child })])
-}
-/** 枝の名前。式からは参照しないため、利用者の言葉で付けられる */
-const branchName = z.string().trim().min(1, '枝の名前を入力してください').max(50)
-const stepBase = {
-  key, name, after: z.array(z.object({ key, branch: branchName.optional() })).max(50).optional().openapi({ description: '先に終わる工程。省略時は直前の工程' }), day: z.number().int().min(0).max(366).optional().openapi({ description: '営業日。D0 からの営業日数' }),
-   assertions: z.array(z.object({ name, rule: nested(3), enabled: z.boolean() })).max(200),
-}
-const inputs = z.record(z.string().max(300), binding)
-const day = z.number().int().min(0).max(366)
-const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, '時刻は 09:30 の形で入力してください')
-const waitCheck = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('datetime'), day, time }), z.object({ kind: z.literal('business_date'), day }), z.object({ kind: z.literal('batch'), key: z.string().trim().min(1, 'バッチの名前を入力してください').max(100), day }),
-  z.object({ kind: z.literal('query'), operationId: z.uuid('照会を選んでください'), inputs, until: nested(3) }), z.object({ kind: z.literal('signal'), key: binding }), z.object({ kind: z.literal('manual'), label: z.string().trim().min(1, '人が確かめる内容を入力してください').max(500) }),
-])
-const waitRule = (depth: number): z.ZodType<WaitRule> => {
-  if (depth === 0) return waitCheck
-  const child = z.array(waitRule(depth - 1)).min(1, '待つ条件を追加してください').max(20)
-  return z.union([waitCheck, z.object({ all: child }), z.object({ any: child })])
-}
-const deadline = z.object({ day, time }).optional()
-const step = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('wait'), ...stepBase, condition: waitRule(2), deadline }),
-  z.object({ kind: z.literal('manual'), ...stepBase, instruction: z.string().trim().min(1, '確認する内容を入力してください').max(5000), requireComment: z.boolean(), deadline }),
-  z.object({ kind: z.literal('operation'), ...stepBase, operationId: uuid, inputs: z.record(z.string().max(300), binding) }),
-  z.object({ kind: z.literal('verify'), ...stepBase }),
-  z.object({ kind: z.literal('set_variable'), ...stepBase, set: z.array(z.object({ name: key, value: binding })).min(1).max(50) }),
-  z.object({ kind: z.literal('branch'), ...stepBase, cases: z.array(z.object({ branch: branchName, when: nested(3) })).min(1).max(20), otherwise: branchName }),
-  z.object({ kind: z.literal('procedure'), ...stepBase, procedureId: uuid, inputs: z.record(z.string().max(300), binding) }),
-]).openapi('Step')
-const definition = z.object({ columns: z.array(column).max(300), steps: z.array(step).max(100) })
 const finding = z.object({ level: z.enum(['error', 'warning']), at: z.string(), message: z.string() })
 const spec = specSummary.extend({ kind: z.enum(['integration', 'scenario', 'procedure']), description: z.string(), archived: z.boolean(), ...definition.shape }).openapi('Spec')
 
-const values = z.record(z.string(), cellValue)
-const caseText = { code: z.string().max(200), name: z.string().max(2000), note: z.string().max(20_000), tags: z.array(z.string().max(100)).max(50) }
 const caseState = z
-  .object({ id: uuid, latest: verdict, first: verdict, attempts: z.number(), running: z.boolean(), status: z.string().nullable(), stale: z.boolean(), executedAt: z.string().nullable(), executionId: uuid.nullable(), attemptId: uuid.nullable(), environment: z.string().nullable().openapi({ description: '最新結果の環境' }) })
+  .object({ id: uuid, latest: verdict, first: verdict, attempts: z.number(), running: z.boolean(), status: z.string().nullable(), stale: z.boolean(), executedAt: z.string().nullable(), executionId: uuid.nullable(), attemptId: uuid.nullable(), environment: z.string().nullable().openapi({ description: '最新結果の環境' }), manual: z.boolean().openapi({ description: 'latest が手動判定によるもの' }), cause: z.enum(failureCause.enumValues).nullable(), ticketId: z.string().nullable() })
   .openapi('CaseState')
 const caseView = z.object({ id: uuid, version: z.number(), ...caseText, values }).openapi('Case')
 const versioned = z.object({ id: uuid, version: z.number().int() })
@@ -84,7 +31,7 @@ const MAX_ROWS = 20_000
 export const caseFilter = z.object({ q: z.string().max(200), verdicts: z.array(verdict), caseIds: z.array(uuid).max(MAX_ROWS) }).partial()
 const caseBatch = z
   .object({
-    creates: z.array(z.object({ id: uuid, afterId: uuid.nullable(), values }).extend(z.object(caseText).partial().shape)).default([]),
+    creates: z.array(z.object({ id: uuid, afterId: uuid.nullable(), values, generationId: uuid.optional().openapi({ description: '生成の条件から作ったケースのとき、その生成' }) }).extend(z.object(caseText).partial().shape)).default([]),
     updates: z.array(versioned.extend({ values: values.default({}) }).extend(z.object(caseText).partial().shape)).default([]),
     deletes: z.array(versioned).default([]),
   })
@@ -213,7 +160,7 @@ export function assetRoutes(app: App): void {
   )
 
   // ---- 履歴 ----
-  for (const [path, type] of [['specs', 'spec'], ['cases', 'case'], ['shared-data', 'shared_data']] as const) {
+  for (const [path, type] of [['specs', 'spec'], ['cases', 'case'], ['shared-data', 'shared_data'], ['requirements', 'requirement'], ['conditions', 'condition']] as const) {
     app.openapi(createRoute({ method: 'get', path: `${P}/${path}/{id}/history`, summary: '変更履歴（新しい順に200件）', request: { params: param }, responses: ok(listOf(historyItem)) }), async (c) => {
       const { pid, id } = c.req.valid('param')
       return c.json({ items: await specs.getHistory(ctxOf(c), pid, type, id) }, 200)

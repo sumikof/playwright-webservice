@@ -1,4 +1,4 @@
-import { type AttemptStatus, type CellValue, type ColumnDef, type Definition, ruleOf, UNSET, type Values, type Verdict } from '@pws/shared'
+import { type AttemptStatus, type CellValue, type ColumnDef, type Definition, type FailureCause, ruleOf, UNSET, type Values, type Verdict } from '@pws/shared'
 import { api } from '../api'
 import type { Pending } from '../table/store'
 import type { TableColumn } from '../table/TableEditor'
@@ -6,10 +6,10 @@ import type { TableColumn } from '../table/TableEditor'
 export interface Folder { id: string; parentId: string | null; name: string; version: number }
 export interface SpecSummary { id: string; folderId: string | null; code: string; name: string; caseCount: number; version: number }
 export interface Spec extends Definition { id: string; kind: string; folderId: string | null; code: string; name: string; version: number }
-export interface CaseState { id: string; latest: Verdict; first: Verdict; attempts: number; running: boolean; status: AttemptStatus | null; stale: boolean; executedAt: string | null; executionId: string | null; attemptId: string | null; environment: string | null }
+export interface CaseState { id: string; latest: Verdict; first: Verdict; attempts: number; running: boolean; status: AttemptStatus | null; stale: boolean; executedAt: string | null; executionId: string | null; attemptId: string | null; environment: string | null; /** latest が手動判定によるもの */ manual: boolean; cause: FailureCause | null; ticketId: string | null }
 export interface Case { id: string; version: number; code: string; name: string; note: string; tags: string[]; values: Values }
 
-export const NO_RESULT: Omit<CaseState, 'id'> = { latest: 'PENDING', first: 'PENDING', attempts: 0, running: false, status: null, stale: false, executedAt: null, executionId: null, attemptId: null, environment: null }
+export const NO_RESULT: Omit<CaseState, 'id'> = { latest: 'PENDING', first: 'PENDING', attempts: 0, running: false, status: null, stale: false, executedAt: null, executionId: null, attemptId: null, environment: null, manual: false, cause: null, ticketId: null }
 
 const plain = { type: 'text', plain: true } as const
 /** どの仕様にもある列。値はケースの項目として保存する */
@@ -39,11 +39,11 @@ function fromCells(cells: Readonly<Record<string, CellValue>>): Partial<Pick<Cas
   }
 }
 
-export const saveCases = async (base: string, p: Pending, key: string): Promise<Record<string, number>> =>
+export const saveCases = async (base: string, p: Pending, key: string, origins: ReadonlyMap<string, string> = new Map()): Promise<Record<string, number>> =>
   (await api<{ versions: Record<string, number> }>('POST', `${base}/cases/batchUpdate`, {
     headers: { 'idempotency-key': key },
     body: {
-      creates: p.creates.map(({ cells, ...c }) => ({ ...c, ...fromCells(cells) })), updates: p.updates.map(({ cells, ...u }) => ({ ...u, ...fromCells(cells) })), deletes: p.deletes,
+      creates: p.creates.map(({ cells, ...c }) => ({ ...c, ...fromCells(cells), ...(origins.has(c.id) && { generationId: origins.get(c.id) }) })), updates: p.updates.map(({ cells, ...u }) => ({ ...u, ...fromCells(cells) })), deletes: p.deletes,
     },
   })).versions
 

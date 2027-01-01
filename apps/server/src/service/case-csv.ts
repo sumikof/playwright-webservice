@@ -130,7 +130,8 @@ export function planCsv(csv: string, columns: readonly ColumnDef[], cases: reado
     for (const [key, def] of defs) {
       const raw = at(key)
       if (raw === undefined) continue
-      if (def.sensitive && raw === CSV_MASK) { if (!current) masked++; continue }
+      // 伏せた印は、機密を外した後に取り込んでも値とみなさない
+      if (raw === CSV_MASK) { if (!current) masked++; continue }
       // 編集していないセルは、今の値のままにする。入力エラーの「1E5」が、正しい文字の値に変わるのを防ぐ
       const now = current && (current.values[key] ?? UNSET)
       fields.values[key] = now && raw === exportCell(now, ruleOf(def)) ? now : importCell(raw, ruleOf(def))

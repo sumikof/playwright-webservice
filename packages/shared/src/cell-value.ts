@@ -16,7 +16,7 @@ export type CellValue =
   /** 型に合わない入力。利用者が貼り付けた文字を失わないよう原文を保持する */
   | { k: 'invalid'; raw: string; reason: InvalidReason }
 
-export type InvalidReason = 'number' | 'boolean' | 'date' | 'select' | 'ref'
+export type InvalidReason = 'number' | 'boolean' | 'date' | 'select' | 'ref' | 'undecided'
 
 export type ColumnType = 'text' | 'number' | 'boolean' | 'date' | 'select'
 
@@ -32,6 +32,8 @@ export interface ColumnRule {
 export type BlankPolicy = 'unset' | 'empty' | 'keep'
 
 export const UNSET: CellValue = Object.freeze({ k: 'unset' })
+/** 生成したケースの、まだ決めていない期待値。人が決めるまで実行の対象から外す */
+export const UNDECIDED: CellValue = Object.freeze({ k: 'invalid', raw: '（未確定）', reason: 'undecided' })
 export const NULL: CellValue = Object.freeze({ k: 'null' })
 
 const REF = /^\$\{([A-Za-z][\w-]*(?:\.[\w-]+)+)\}$/
@@ -57,13 +59,14 @@ function parseDate(raw: string): string | undefined {
 
 /**
  * セルの表記文字列を値にする。
- * 空 = 未設定 / `""` = 空文字 / `NULL` = NULL / `${a.b}` = 参照 / `'` 始まり = 以降をそのまま文字列
+ * 空 = 未設定 / `""` = 空文字 / `NULL` = NULL / `（未確定）` = 期待値をまだ決めていない / `${a.b}` = 参照 / `'` 始まり = 以降をそのまま文字列
  */
 export function parseCell(input: string, rule: ColumnRule): CellValue {
   if (input === '') return UNSET
   if (rule.plain) return { k: 'text', v: input }
   if (input === '""') return { k: 'text', v: '' }
   if (input === 'NULL') return NULL
+  if (input === '（未確定）') return UNDECIDED
   const ref = REF.exec(input)
   if (ref) return { k: 'ref', path: ref[1]! }
   // 数値列へあえて文字を入れるなど、型の境界を試すケースのため、どの型の列でも使える

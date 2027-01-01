@@ -1,4 +1,4 @@
-import { ancestorsOf, type Binding, type Check, type Definition, edgesOf, expand, MAX_STEPS, type Procedure, RUN_BUILTINS, type Rule, type StepDef, UNARY_OPS, type WaitCheck, waitChecks, type WaitRule } from '@pws/shared'
+import { ancestorsOf, type Binding, CALC_ARGS, type Check, type Definition, edgesOf, expand, mapRule, mapRuleValues, MAX_STEPS, type Procedure, REGISTERED, RUN_BUILTINS, type Rule, type StepDef, UNARY_OPS, type WaitCheck, waitChecks, type WaitRule } from '@pws/shared'
 import { and, eq, inArray } from 'drizzle-orm'
 import { operation } from '../db/schema/index.js'
 import { compilePattern } from '../verify/evaluate.js'
@@ -6,8 +6,13 @@ import { checkReference } from '../verify/scope.js'
 import type { Queryable } from './context.js'
 import type { Issue } from './errors.js'
 
-export const checksIn = (rule: Rule): Check[] => ('op' in rule ? [rule] : 'not' in rule ? checksIn(rule.not) : ('all' in rule ? rule.all : rule.any).flatMap(checksIn))
-export const bindingsIn = (rule: Rule): Binding[] => checksIn(rule).flatMap((c) => [c.actual, c.expected, c.to].filter((b) => b !== undefined))
+/** 組合せを分けた、1つずつの条件 */
+export const rulesIn = (rule: Rule): Rule[] => ('not' in rule ? rulesIn(rule.not) : 'all' in rule ? rule.all.flatMap(rulesIn) : 'any' in rule ? rule.any.flatMap(rulesIn) : 'each' in rule ? [rule, ...rulesIn(rule.rule)] : [rule])
+export const checksIn = (rule: Rule): Check[] => rulesIn(rule).filter((r) => 'op' in r)
+/** 計算の中も含む、固定値と参照。行の値(row.<列>)は除く */
+export const bindingsIn = (rule: Rule): Binding[] => { const out: Binding[] = []; mapRule(rule, (b) => { out.push(b); return b }); return out }
+/** 計算のまとまり */
+export const calcsIn = (rule: Rule): Binding[] => { const out: Binding[] = []; mapRuleValues(rule, (b) => { if (b.from === 'calc') out.push(b); return b }); return out }
 
 const waitsIn = (s: StepDef): WaitCheck[] => (s.kind === 'wait' ? waitChecks(s.condition) : [])
 /** 工程が使う条件式。検証・分岐・待機で同じ形を使う */
@@ -53,11 +58,24 @@ export async function checkSteps(db: Queryable, projectId: string, def: Definiti
     const at = `steps.${i}`
     const before = ancestors.get(step.key)!
     const variables = new Set([...Object.keys(RUN_BUILTINS), ...[...setters].filter(([, by]) => before.has(by)).map(([name]) => name)])
-    const check = (path: string, b: Binding, steps: ReadonlySet<string>): void => add(path, b.from === 'ref' ? checkReference(b.path, def, steps, variables) : undefined)
+    const check = (path: string, b: Binding, steps: ReadonlySet<string>): void => {
+      if (b.from === 'calc') {
+        checkArgs(path, b)
+        for (const a of b.args) check(path, a, steps)
+      } else add(path, b.from === 'ref' ? checkReference(b.path, def, steps, variables) : undefined)
+    }
+    const checkArgs = (path: string, b: Binding): void => {
+      if (b.from !== 'calc') return
+      const n = CALC_ARGS[b.fn]
+      if (n === undefined ? b.args.length === 0 : b.args.length !== n) add(path, '計算に使う値の数が正しくありません')
+      for (const a of b.args) checkArgs(path, a)
+    }
     const checkRule = (path: string, rule: Rule, steps: ReadonlySet<string>): void => {
       for (const b of bindingsIn(rule)) check(path, b, steps)
+      for (const b of calcsIn(rule)) checkArgs(path, b)
+      for (const r of rulesIn(rule)) add(path, ruleProblem(r))
       for (const c of checksIn(rule)) {
-        if (!UNARY_OPS.has(c.op) && !c.expected) add(path, '期待値を指定してください')
+        if (c.op !== 'in' && !UNARY_OPS.has(c.op) && !c.expected) add(path, '期待値を指定してください')
         if (c.op === 'between' && !c.to) add(path, '範囲の上限を指定してください')
         if (c.op === 'matches' && c.expected?.from === 'const' && c.expected.value.k === 'text') {
           const re = compilePattern(c.expected.value.v)
@@ -98,6 +116,26 @@ export async function checkSteps(db: Queryable, projectId: string, def: Definiti
   for (const e of expand(def, procedures).issues) if (/自分自身|入れ子|を超えます|機密の入力/.test(e.message)) add(`steps.${index.get(e.key.split('/')[0]!) ?? 0}.procedureId`, e.message)
   if (def.steps.length > MAX_STEPS) add('steps', `工程は${MAX_STEPS}件までです`)
   return issues
+}
+
+/** 参照先によらない、条件そのものの誤り */
+function ruleProblem(r: Rule): string | undefined {
+  if ('op' in r) return r.op === 'in' && !r.list?.length ? '候補の値を追加してください' : undefined
+  if ('set' in r) return r.list.length === 0 ? '期待する値を追加してください' : undefined
+  if ('registered' in r) {
+    const known = Object.hasOwn(REGISTERED, r.registered) ? REGISTERED[r.registered] : undefined
+    const lacking = known?.args.find((a) => !Object.hasOwn(r.args, a.name))
+    return !known ? `検証 ${r.registered} は登録されていません` : lacking ? `「${lacking.title}」を指定してください` : undefined
+  }
+  if (!('rows' in r)) return undefined
+  if (r.columns.length === 0) return '比べる列を追加してください'
+  if (!r.ordered && !r.columns.some((c) => c.key)) return '行を対応付ける列を選ぶか、「並び順で比べる」を選んでください'
+  const twice = r.columns.find((c, i) => r.columns.findIndex((x) => x.expected === c.expected) !== i)
+  if (twice) return `期待の列 ${twice.expected} が重複しています`
+  if (r.expected.from !== 'table') return undefined
+  if (r.expected.rows.length === 0) return '期待する行を追加してください'
+  const names = r.columns.map((c) => c.expected)
+  return r.expected.rows.some((row) => names.some((n) => !Object.hasOwn(row, n))) ? '期待する行に、値のない列があります' : undefined
 }
 
 const waitDepth = (r: WaitRule): number => ('all' in r ? 1 + Math.max(0, ...r.all.map(waitDepth)) : 'any' in r ? 1 + Math.max(0, ...r.any.map(waitDepth)) : 0)
