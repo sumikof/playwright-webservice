@@ -4,6 +4,7 @@ import type { ArtifactStore } from '../artifact-store.js'
 import type { Db } from '../db/client.js'
 import { auditLog, project, projectMember } from '../db/schema/index.js'
 import { AppError, notFound } from './errors.js'
+import type { AuthSettings } from './external-auth.js'
 import type { SecretBox } from './secret-box.js'
 
 export type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
@@ -16,9 +17,9 @@ export type Enqueue = (tx: Tx, stepIds: readonly string[], afterSeconds?: number
 export interface Actor {
   userId: string
   isSystemAdmin: boolean
-  channel: 'web' | 'cli' | 'worker' | 'api'
+  channel: 'web' | 'cli' | 'worker' | 'api' | 'mcp'
   /** APIトークンで来た要求。1つのプロジェクトの中で、決めた権限まで使える */
-  token?: { id: string; projectId: string; role: ProjectRole } | undefined
+  token?: { id: string; projectId: string; role: ProjectRole; scope: 'notify' | 'api' } | undefined
   requestId?: string
 }
 
@@ -28,6 +29,10 @@ export interface Settings {
   /** 接続してよい playwright-api のホスト */
   allowedHosts: readonly string[]
   enqueue: Enqueue
+  /** 省略時はローカル認証だけ */
+  auth?: AuthSettings | undefined
+  /** 利用者が開くURL。MCP で Origin を確かめるために使う */
+  publicUrl?: string | undefined
   /** 未設定なら証跡を保存しない */
   artifacts?: ArtifactStore | undefined
 }
@@ -51,7 +56,9 @@ export async function requireRole(db: Queryable, actor: Actor, projectId: string
   const role = strongestRole(rows.map((r) => r.role))
   if (!role || (actor.token && actor.token.projectId !== projectId)) throw notFound()
   // トークンの権限は、発行した人の現在の権限を超えない
-  const allowed = actor.token && hasRole(role, actor.token.role) ? actor.token.role : role
+  const limited = actor.token && hasRole(role, actor.token.role) ? actor.token.role : role
+  // 接続先・秘密・所属などの管理者の操作は、トークンでは行えない
+  const allowed = actor.token && limited === 'admin' ? 'designer' : limited
   if (!hasRole(allowed, required)) throw new AppError('FORBIDDEN', 'この操作を行う権限がありません')
   return allowed
 }

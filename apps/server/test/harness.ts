@@ -92,8 +92,8 @@ export const settings: Settings = {
   secrets: SecretBox.parse(`k1:${Buffer.alloc(32, 7).toString('base64')}`), allowedHosts: ['127.0.0.1', 'localhost'] }
 
 export const noEvents = { subscribe: () => () => {}, close: async () => {} }
-export function createHarness({ db }: TestDb, events: Events = noEvents) {
-  const app = createApp({ logger: createLogger('silent', 'test'), db, settings, events, checkReady: async () => {} })
+export function createHarness({ db }: TestDb, events: Events = noEvents, more: Partial<Settings> = {}) {
+  const app = createApp({ logger: createLogger('silent', 'test'), db, settings: { ...settings, ...more }, events, checkReady: async () => {} })
   const user = async (opts: { systemAdmin?: boolean; login?: boolean } = {}): Promise<Client> => {
     const loginName = `u${randomUUID().slice(0, 8)}`
     const [u] = await db.insert(s.appUser).values({ displayName: `利用者 ${loginName}`, isSystemAdmin: opts.systemAdmin ?? false }).returning()

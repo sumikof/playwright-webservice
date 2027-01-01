@@ -1,9 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { and, eq, isNull, lt, ne, sql } from 'drizzle-orm'
 import type { Db } from '../db/client.js'
-import { appUser, localCredential, userIdentity, userSession } from '../db/schema/index.js'
-import { type Actor, audit, type Ctx } from './context.js'
+import { appUser, localCredential, loginThrottle, userIdentity, userSession } from '../db/schema/index.js'
+import { type Actor, audit, type Ctx, type Tx } from './context.js'
 import { AppError } from './errors.js'
+import { type AuthSettings, LOCAL_ONLY } from './external-auth.js'
 import { hashPassword, loginFailed, verifyPassword } from './password.js'
 
 const IDLE_MINUTES = 60
@@ -14,13 +15,15 @@ const LOCK_MINUTES = 15
 const digest = (token: string): string => createHash('sha256').update(token).digest('hex')
 const minutes = (n: number) => sql`make_interval(mins => ${n})`
 
-type Origin = Omit<Actor, 'userId' | 'isSystemAdmin'>
+export type Origin = Omit<Actor, 'userId' | 'isSystemAdmin'>
 
 export interface Session {
   actor: Actor
   tokenHash: string
   csrfToken: string
   mustChangePassword: boolean
+  /** どの方式でログインしたか */
+  provider: 'local' | 'ldap' | 'oidc'
 }
 
 /**
@@ -42,29 +45,55 @@ async function checkPassword(db: Db, by: { loginName: string } | { userId: strin
   return { userId: row.userId, ok }
 }
 
-export async function login(db: Db, origin: Origin, input: { loginName: string; password: string }): Promise<{ token: string }> {
+/** ログインの成立。Cookie に入れる値を返し、DBにはハッシュだけを残す */
+export async function issueSession(tx: Tx, origin: Origin, userId: string, identityId: string, detail?: unknown): Promise<{ token: string }> {
+  const token = randomBytes(32).toString('base64url')
+  await tx.delete(userSession).where(lt(userSession.expiresAt, sql`now()`))
+  await tx.insert(userSession).values({
+    tokenHash: digest(token), userId, identityId, csrfToken: randomBytes(32).toString('base64url'),
+    expiresAt: sql`now() + make_interval(hours => ${SESSION_HOURS})`,
+  })
+  await audit(tx, { ...origin, userId }, { action: 'auth.login', detail })
+  return { token }
+}
+
+export async function login(db: Db, origin: Origin, input: { loginName: string; password: string }, auth: AuthSettings = LOCAL_ONLY): Promise<{ token: string }> {
+  if (auth.local === 'off') throw new AppError('FORBIDDEN', 'この方法ではログインできません')
   const checked = await checkPassword(db, { loginName: input.loginName }, input.password)
   const [user] = checked ? await db.select().from(appUser).where(and(eq(appUser.id, checked.userId), isNull(appUser.disabledAt))) : []
-  if (!checked?.ok || !user) {
+  if (!checked?.ok || !user || (auth.local === 'admin' && !user.isSystemAdmin)) {
     // 入力された利用者名は記録しない(誤ってパスワードを入力することがある)
     await audit(db, { ...origin, ...(checked && { userId: checked.userId }) }, { action: 'auth.login', outcome: 'failure' })
     throw loginFailed()
   }
-  const token = randomBytes(32).toString('base64url')
-  await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     const [identity] = await tx
       .insert(userIdentity)
       .values({ userId: user.id, provider: 'local', issuer: 'local', subject: user.id, lastLoginAt: new Date() })
       .onConflictDoUpdate({ target: [userIdentity.issuer, userIdentity.subject], set: { lastLoginAt: new Date() } })
       .returning({ id: userIdentity.id })
-    await tx.delete(userSession).where(lt(userSession.expiresAt, sql`now()`))
-    await tx.insert(userSession).values({
-      tokenHash: digest(token), userId: user.id, identityId: identity!.id, csrfToken: randomBytes(32).toString('base64url'),
-      expiresAt: sql`now() + make_interval(hours => ${SESSION_HOURS})`,
-    })
-    await audit(tx, { ...origin, userId: user.id }, { action: 'auth.login' })
+    return issueSession(tx, origin, user.id, identity!.id)
   })
-  return { token }
+}
+
+/**
+ * 外部の認証サーバーへ試す前に、回数を1つ使う。ローカルと同じ5回・15分。
+ * 際限なく試されて、ADのアカウントが停止するのを防ぐ。
+ */
+export async function throttled<T>(db: Db, issuer: string, name: string, work: () => Promise<T | undefined>): Promise<T | undefined> {
+  const t = loginThrottle
+  const key = digest(`${issuer}\n${name.trim().toLowerCase()}`)
+  await db.insert(t).values({ key }).onConflictDoNothing()
+  const next = sql`case when ${t.lockedUntil} is null then ${t.failedCount} + 1 else 1 end`
+  const taken = await db.update(t)
+    .set({ failedCount: next, lockedUntil: sql`case when ${next} >= ${MAX_FAILURES} then now() + ${minutes(LOCK_MINUTES)} end`, updatedAt: new Date() })
+    .where(and(eq(t.key, key), sql`(${t.lockedUntil} is null or ${t.lockedUntil} <= now())`)).returning({ key: t.key })
+  if (taken.length === 0) return undefined
+  // 認証サーバーにつながらない間の試みは、失敗に数えない
+  const giveBack = (): Promise<unknown> => db.update(t).set({ failedCount: sql`greatest(${t.failedCount} - 1, 0)`, lockedUntil: null }).where(eq(t.key, key))
+  const result = await work().catch(async (err: unknown) => { await giveBack(); throw err })
+  if (result !== undefined) await db.delete(t).where(eq(t.key, key))
+  return result
 }
 
 /** 毎回DBを確認し、無効化や権限の変更を次の要求から反映する */
@@ -72,12 +101,13 @@ export async function resolveSession(db: Db, origin: Origin, token: string): Pro
   const tokenHash = digest(token)
   const [row] = await db
     .select({
-      userId: appUser.id, isSystemAdmin: appUser.isSystemAdmin, csrfToken: userSession.csrfToken, mustChange: localCredential.mustChange,
+      userId: appUser.id, isSystemAdmin: appUser.isSystemAdmin, csrfToken: userSession.csrfToken, mustChange: localCredential.mustChange, provider: userIdentity.provider,
       stale: sql<boolean>`${userSession.lastSeenAt} < now() - ${minutes(1)}`,
     })
     .from(userSession)
     .innerJoin(appUser, eq(appUser.id, userSession.userId))
     .leftJoin(localCredential, eq(localCredential.userId, appUser.id))
+    .leftJoin(userIdentity, eq(userIdentity.id, userSession.identityId))
     .where(
       and(
         eq(userSession.tokenHash, tokenHash), isNull(appUser.disabledAt), sql`${userSession.expiresAt} > now()`,
@@ -88,7 +118,9 @@ export async function resolveSession(db: Db, origin: Origin, token: string): Pro
   if (row.stale) await db.update(userSession).set({ lastSeenAt: sql`now()` }).where(eq(userSession.tokenHash, tokenHash))
   return {
     actor: { ...origin, userId: row.userId, isSystemAdmin: row.isSystemAdmin },
-    tokenHash, csrfToken: row.csrfToken, mustChangePassword: row.mustChange ?? false,
+    tokenHash, csrfToken: row.csrfToken, provider: row.provider ?? 'local',
+    // 仮パスワードを変えるまで止めるのは、そのパスワードで入った場合だけ
+    mustChangePassword: (row.provider ?? 'local') === 'local' && (row.mustChange ?? false),
   }
 }
 

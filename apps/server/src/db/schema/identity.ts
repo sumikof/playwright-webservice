@@ -25,12 +25,42 @@ export const userIdentity = pgTable(
     provider: identityProvider('provider').notNull(),
     issuer: text('issuer').notNull(),
     subject: text('subject').notNull(),
+    /** ログインに使う名前。一覧で見分けるための控えで、対応付けには使わない */
+    name: text('name'),
+    /** 最後のログインで得たグループ。対応表が変わったら、ここから所属を作り直す */
+    groups: text('groups').array().notNull().default(sql`'{}'`),
     linkedBy: uuid('linked_by').references(() => appUser.id),
     lastLoginAt: at('last_login_at'),
     createdAt: createdAt(),
   },
   (t) => [unique().on(t.issuer, t.subject), index().on(t.userId)],
 )
+
+/** 認証には成功したが、まだ利用者に結び付いていない人。管理者が選んで結び付ける */
+export const pendingIdentity = pgTable(
+  'pending_identity',
+  {
+    id: id(),
+    provider: identityProvider('provider').notNull(),
+    issuer: text('issuer').notNull(),
+    subject: text('subject').notNull(),
+    name: text('name'),
+    displayName: text('display_name').notNull(),
+    email: text('email'),
+    groups: text('groups').array().notNull().default(sql`'{}'`),
+    createdAt: createdAt(),
+    lastSeenAt: at('last_seen_at').notNull().defaultNow(),
+  },
+  (t) => [unique().on(t.issuer, t.subject)],
+)
+
+/** 外部の認証サーバーへ試す回数の制限。名前はハッシュだけを置く(誤ってパスワードを入力することがある) */
+export const loginThrottle = pgTable('login_throttle', {
+  key: text('key').primaryKey(),
+  failedCount: integer('failed_count').notNull().default(0),
+  lockedUntil: at('locked_until'),
+  updatedAt: at('updated_at').notNull().defaultNow(),
+})
 
 export const localCredential = pgTable('local_credential', {
   userId: uuid('user_id').primaryKey().references(() => appUser.id),
@@ -62,9 +92,11 @@ export const project = pgTable('project', {
   code: text('code').notNull().unique(),
   name: text('name').notNull(),
   archivedAt: at('archived_at'),
+  /** 証跡を残す日数。NULL は消さない。結果と判定は、日数にかかわらず残す */
+  evidenceDays: integer('evidence_days'),
   createdAt: createdAt(),
   version: version(),
-})
+}, (t) => [check('project_evidence_days', sql`${t.evidenceDays} between 1 and 3650`)])
 
 export const projectMember = pgTable(
   'project_member',
@@ -91,6 +123,9 @@ export const groupMapping = pgTable(
   (t) => [unique().on(t.projectId, t.issuer, t.externalGroup)],
 )
 
+/** notify: 通知と環境の状態の登録だけ。api: REST と MCP で資産と実行を扱う */
+export const tokenScope = pgEnum('token_scope', ['notify', 'api'])
+
 /** 有効権限 = min(トークンのrole, 発行者の現在のrole) */
 export const apiToken = pgTable(
   'api_token',
@@ -101,6 +136,7 @@ export const apiToken = pgTable(
     name: text('name').notNull(),
     tokenPrefix: text('token_prefix').notNull(),
     tokenHash: text('token_hash').notNull().unique(),
+    scope: tokenScope('scope').notNull().default('notify'),
     role: projectRole('role').notNull(),
     expiresAt: at('expires_at').notNull(),
     revokedAt: at('revoked_at'),

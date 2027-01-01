@@ -167,14 +167,14 @@ const chunks = <T>(list: readonly T[], size = 2000): T[][] => Array.from({ lengt
 // ---- 進捗と一覧 ----
 
 export type BatchView = {
-  id: string; /** 1回の実行操作の対象は、1つのテスト仕様のケース */ specId: string; specKind: string; specName: string; environmentName: string; requestedBy: string; createdAt: Date
+  id: string; /** 計画からの実行 */ planId: string | null; /** 1回の実行操作の対象は、1つのテスト仕様のケース */ specId: string; specKind: string; specName: string; environmentName: string; requestedBy: string; createdAt: Date
   total: number; finished: number; needsAttention: number; /** 中断中で、終わっていない件数 */ paused: number
   /** 手動判定があれば、それを使う */ verdicts: Partial<Record<Verdict, number>>; /** 手動で判定した件数 */ manual: number
 }
 export async function listBatches({ db, actor }: Ctx, projectId: string, q: { specId?: string | undefined; id?: string | undefined; open?: boolean | undefined; limit: number }): Promise<BatchView[]> {
   await requireRole(db, actor, projectId, 'viewer')
   const { rows } = await db.execute<Omit<BatchView, 'createdAt'> & { createdAt: string }>(sql`
-    select b.id, s.id as "specId", s.kind as "specKind", s.name as "specName", e.name as "environmentName", u.display_name as "requestedBy", b.created_at as "createdAt", t.total, t.finished, t.attention as "needsAttention", t.paused, t.verdicts, t.manual
+    select b.id, b.plan_id as "planId", s.id as "specId", s.kind as "specKind", s.name as "specName", e.name as "environmentName", u.display_name as "requestedBy", b.created_at as "createdAt", t.total, t.finished, t.attention as "needsAttention", t.paused, t.verdicts, t.manual
     from run_batch b join environment e on e.id = b.environment_id join app_user u on u.id = b.requested_by
     join lateral (select c.spec_id from execution_attempt a join execution x on x.id = a.execution_id join test_case c on c.id = x.case_id where a.batch_id = b.id limit 1) k on true
     join test_spec s on s.id = k.spec_id
@@ -383,6 +383,7 @@ export async function reconcile(ctx: Ctx, projectId: string, stepId: string, inp
 /** エラーになった工程だけをやり直す。更新された可能性があるときは、未登録だと確かめたことを求める */
 export async function retryStep(ctx: Ctx, projectId: string, stepId: string, input: { confirmedNotExecuted: boolean }): Promise<void> {
   await requireRole(ctx.db, ctx.actor, projectId, 'executor')
+  if (ctx.actor.token && input.confirmedNotExecuted) throw new AppError('FORBIDDEN', '未登録であることの確認は、人が画面から行ってください')
   await ctx.db.transaction(async (tx) => {
     const { a, step } = await lockStep(tx, ctx, projectId, stepId)
     if (step.status !== 'ERROR' || a.row.intent === 'CANCEL') throw new AppError('INVALID_STATE', 'やり直せるのは、エラーになった工程だけです')

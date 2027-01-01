@@ -10,7 +10,8 @@ import type { Events } from '../run/events.js'
 import type { Logger } from '../logger.js'
 import type { Settings } from '../service/context.js'
 import { AppError } from '../service/errors.js'
-import { type App, errorSchema, newRouter } from './kit.js'
+import { type App, errorSchema, MCP_DB, newRouter } from './kit.js'
+import { mcpRoute } from './mcp.js'
 import { adminRoutes } from './routes/admin.js'
 import { assetRoutes } from './routes/assets.js'
 import { runRoutes } from './routes/runs.js'
@@ -19,6 +20,7 @@ import { scenarioRoutes } from './routes/scenario.js'
 import { transferRoutes } from './routes/transfer.js'
 import { environmentRoutes } from './routes/environments.js'
 import { authenticate, authRoutes, loginRoute } from './routes/auth.js'
+import { identityRoutes } from './routes/identities.js'
 
 export interface AppDeps {
   logger: Logger
@@ -61,8 +63,9 @@ export function createApp({ logger, db, settings, events, checkReady, webRoot }:
   app.use(requestId())
   app.use((c, next) => (ARTIFACT_PATH.test(c.req.path) ? forArtifact : c.req.path.startsWith('/trace/') ? forTraceViewer : forApp)(c, next))
   app.use(async (c, next) => {
-    c.set('db', db)
+    c.set('db', (c.env as { [MCP_DB]?: Db } | undefined)?.[MCP_DB] ?? db)
     c.set('settings', settings)
+    c.set('logger', logger)
     await next()
   })
 
@@ -104,12 +107,14 @@ export function createApp({ logger, db, settings, events, checkReady, webRoot }:
   app.use('/api/v1/*', rejectNul)
   authRoutes(app)
   adminRoutes(app)
+  identityRoutes(app)
   environmentRoutes(app)
   assetRoutes(app)
   runRoutes(app, events)
   scenarioRoutes(app)
   qualityRoutes(app)
   transferRoutes(app)
+  mcpRoute(app, { db, settings, logger, limit: bulk })
 
   app.all('/api/*', (c) => c.notFound())
   if (webRoot) app.use(serveStatic({ root: webRoot }))

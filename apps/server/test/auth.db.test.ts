@@ -59,7 +59,7 @@ describe('セッション', () => {
   it('ログイン以外のすべてのAPIが、未ログインを401で拒否する', async () => {
     const doc = (await (await h.app.request('/api/openapi.json')).json()) as { paths: Record<string, Record<string, unknown>> }
     const routes = Object.entries(doc.paths).flatMap(([path, ops]) => Object.keys(ops).map((method) => [method.toUpperCase(), path] as const))
-      .filter(([, path]) => path.startsWith('/api/v1/') && path !== '/api/v1/auth/login')
+      .filter(([, path]) => path.startsWith('/api/v1/') && !/^\/api\/v1\/auth\/(login|methods|oidc\/(start|callback))$/.test(path))
     expect(routes.length).toBeGreaterThan(10)
     const anonymous = new Client(h.app, '', '')
     for (const [method, path] of routes) {

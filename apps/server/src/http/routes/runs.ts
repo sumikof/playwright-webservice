@@ -23,7 +23,7 @@ const start = z.object({
   fresh: z.boolean().default(false).openapi({ description: 'true は新しい実行。false は再実行とし、初回の結果を残す' }),
 }).refine((v) => (v.caseIds === undefined) !== (v.filter === undefined), { message: 'caseIds か filter のどちらか一方を指定してください', path: ['caseIds'] }).openapi('RunStart')
 const batch = z.object({
-  id: uuid, specId: uuid, specKind: z.string(), specName: z.string(), environmentName: z.string(), requestedBy: z.string(), createdAt: timestamp, total: z.number(), finished: z.number(), needsAttention: z.number(), paused: z.number(), verdicts: z.partialRecord(verdict, z.number()), manual: z.number(),
+  id: uuid, planId: uuid.nullable(), specId: uuid, specKind: z.string(), specName: z.string(), environmentName: z.string(), requestedBy: z.string(), createdAt: timestamp, total: z.number(), finished: z.number(), needsAttention: z.number(), paused: z.number(), verdicts: z.partialRecord(verdict, z.number()), manual: z.number(),
 }).openapi('RunBatch')
 const summary = z.object({ id: uuid, attemptNo: z.number(), status: attemptStatus, verdict, manualVerdict: verdict.nullable(), startedAt: time, finishedAt: time, requestedBy: z.string(), environmentName: z.string() }).openapi('AttemptSummary')
 const batchAttempt = z.object({ id: uuid, caseId: uuid, caseCode: z.string(), caseName: z.string(), attemptNo: z.number(), status: attemptStatus, verdict, manualVerdict: verdict.nullable(), startedAt: time, finishedAt: time }).openapi('BatchAttempt')

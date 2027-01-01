@@ -62,7 +62,7 @@ const planItem = z.object({
   latest: z.enum(['PASS', 'FAIL', 'ERROR', 'SKIP', 'PENDING', 'REVIEW']), attemptId: uuid.nullable(), status: z.string().nullable(), finishedAt: timestamp.nullable(), manual: z.boolean(), stale: z.boolean(),
   first: verdict, judgedOn: z.string().nullable(), attempts: z.number(), assigneeId: uuid.nullable(), assignee: z.string().nullable(), assigneeActive: z.boolean(), plannedOn: z.string().nullable(),
 }).openapi('PlanItem')
-const token = z.object({ id: uuid, name: z.string(), tokenPrefix: z.string(), role: z.enum(PROJECT_ROLES), owner: z.string(), expiresAt: timestamp, revokedAt: timestamp.nullable(), lastUsedAt: timestamp.nullable(), createdAt: timestamp }).openapi('ApiToken')
+const token = z.object({ id: uuid, name: z.string(), tokenPrefix: z.string(), role: z.enum(PROJECT_ROLES), scope: z.enum(tokens.TOKEN_SCOPES), mine: z.boolean(), owner: z.string(), expiresAt: timestamp, revokedAt: timestamp.nullable(), lastUsedAt: timestamp.nullable(), createdAt: timestamp }).openapi('ApiToken')
 
 export function scenarioRoutes(app: App): void {
   // ---- 営業日カレンダー ----
@@ -128,7 +128,7 @@ export function scenarioRoutes(app: App): void {
     c.json({ items: await tokens.listTokens(ctxOf(c), c.req.valid('param').pid) }, 200))
   app.openapi(createRoute({
     method: 'post', path: `${P}/tokens`, summary: 'APIトークンの発行。本文はこの応答でだけ返す',
-    request: { params: projectParam, body: body(z.object({ name, role: z.enum(PROJECT_ROLES).default('executor'), days: z.number().int().min(1).max(tokens.TOKEN_MAX_DAYS) })) }, responses: ok(z.object({ id: uuid, token: z.string() })),
+    request: { params: projectParam, body: body(z.object({ name, role: z.enum(['designer', 'executor', 'viewer']).default('executor'), scope: z.enum(tokens.TOKEN_SCOPES).default('notify'), days: z.number().int().min(1).max(tokens.TOKEN_MAX_DAYS) })) }, responses: ok(z.object({ id: uuid, token: z.string() })),
   }), async (c) => c.json(await tokens.createToken(ctxOf(c), c.req.valid('param').pid, c.req.valid('json')), 200))
   app.openapi(createRoute({ method: 'post', path: `${P}/tokens/{id}/revoke`, summary: 'APIトークンの失効', request: { params: param }, responses: noContent }), async (c) => {
     const { pid, id } = c.req.valid('param')

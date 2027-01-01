@@ -7,8 +7,12 @@ import { hashPassword } from './password.js'
 const columns = {
   id: appUser.id, displayName: appUser.displayName, email: appUser.email, isSystemAdmin: appUser.isSystemAdmin,
   disabledAt: appUser.disabledAt, version: appUser.version, loginName: localCredential.loginName,
+  identities: sql<IdentityView[]>`coalesce((select json_agg(json_build_object('id', i.id, 'provider', i.provider, 'issuer', i.issuer, 'subject', i.subject, 'name', i.name, 'groups', i.groups, 'lastLoginAt', i.last_login_at) order by i.created_at) from user_identity i where i.user_id = ${appUser.id} and i.provider <> 'local'), '[]')`,
 }
-export type UserView = { id: string; displayName: string; email: string | null; isSystemAdmin: boolean; disabledAt: Date | null; version: number; loginName: string | null }
+export type IdentityView = { id: string; provider: 'ldap' | 'oidc'; issuer: string; subject: string; name: string | null; groups: string[]; lastLoginAt: string | null }
+/** 一覧で見分けるための名前。ローカルの利用者名がなければ、外部のログイン名 */
+export const shownName = sql<string | null>`coalesce(${localCredential.loginName}, (select i.name from user_identity i where i.user_id = ${appUser.id} and i.name is not null order by i.last_login_at desc nulls last limit 1))`
+export type UserView = { id: string; displayName: string; email: string | null; isSystemAdmin: boolean; disabledAt: Date | null; version: number; loginName: string | null; identities: IdentityView[] }
 
 const find = async (tx: Tx, id: string): Promise<UserView | undefined> =>
   (await tx.select(columns).from(appUser).leftJoin(localCredential, eq(localCredential.userId, appUser.id)).where(eq(appUser.id, id)))[0]
@@ -96,13 +100,13 @@ export type MemberCandidate = { id: string; displayName: string; loginName: stri
 /** プロジェクトへ追加する利用者を探す。認可は呼び出し側で済ませる */
 export function searchCandidates(db: Ctx['db'], projectId: string, q: string): Promise<MemberCandidate[]> {
   return db
-    .select({ id: appUser.id, displayName: appUser.displayName, loginName: localCredential.loginName })
+    .select({ id: appUser.id, displayName: appUser.displayName, loginName: shownName })
     .from(appUser)
     .leftJoin(localCredential, eq(localCredential.userId, appUser.id))
     .where(
       and(
         isNull(appUser.disabledAt),
-        or(ilike(appUser.displayName, likePattern(q)), ilike(localCredential.loginName, likePattern(q))),
+        or(ilike(appUser.displayName, likePattern(q)), ilike(shownName, likePattern(q))),
         sql`not exists (select 1 from ${projectMember} m where m.project_id = ${projectId} and m.user_id = ${appUser.id} and not m.via_group)`,
       ),
     )

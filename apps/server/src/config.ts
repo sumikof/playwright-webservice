@@ -1,5 +1,51 @@
 import { z } from 'zod'
+import { type AuthSettings } from './service/external-auth.js'
+import { LdapDirectory } from './service/ldap.js'
+import { Oidc } from './service/oidc.js'
 import { SecretBox } from './service/secret-box.js'
+
+const list = (separator: RegExp) => z.string().default('').transform((v) => v.split(separator).map((s) => s.trim()).filter((s) => s !== ''))
+/** 空文字は未設定と同じに扱う(ConfigMap では項目を残したまま空にすることが多い) */
+const optional = z.string().trim().transform((v) => (v === '' ? undefined : v)).optional()
+const isLocalhost = (u: URL): boolean => ['localhost', '127.0.0.1'].includes(u.hostname)
+const httpsUrl = optional.refine((v) => {
+  if (v === undefined) return true
+  const u = URL.parse(v)
+  return u !== null && u.username === '' && (u.protocol === 'https:' || (u.protocol === 'http:' && isLocalhost(u)))
+}, 'https:// で始まるURLを指定してください')
+
+const authSchema = z.object({
+  /** 利用者が開く、本システムのURL。OIDC の戻り先と、MCP の Origin の確認に使う */
+  PUBLIC_URL: httpsUrl,
+  AUTH_LOCAL: z.enum(['all', 'admin', 'off']).default('all'),
+  AUTH_UNKNOWN_USER: z.enum(['reject', 'create']).default('reject'),
+  LDAP_URL: list(/[\s,]+/).refine((v) => v.every((u) => /^ldaps?:\/\/[^/@]+$/.test(u)), 'ldaps://ホスト か ldap://ホスト（StartTLS を使う）を指定してください'),
+  LDAP_DOMAIN: optional,
+  LDAP_BASE_DN: optional,
+  LDAP_BIND_DN: optional,
+  LDAP_BIND_PASSWORD: optional,
+  LDAP_LABEL: z.string().default('社内アカウント（AD）'),
+  OIDC_ISSUER: httpsUrl,
+  OIDC_CLIENT_ID: optional,
+  OIDC_CLIENT_SECRET: optional,
+  OIDC_SCOPE: z.string().default('openid profile email').refine((v) => v.split(' ').includes('openid'), 'openid を含めてください'),
+  OIDC_GROUPS_CLAIM: optional,
+  OIDC_LABEL: z.string().default('シングルサインオン'),
+}).superRefine((v, ctx) => {
+  const need = (on: boolean, names: (keyof typeof v)[]): void => { if (on) for (const n of names) if (v[n] === undefined) ctx.addIssue({ code: 'custom', path: [n], message: '必要です' }) }
+  need(v.LDAP_URL.length > 0, ['LDAP_DOMAIN', 'LDAP_BASE_DN'])
+  need(v.LDAP_BIND_DN !== undefined, ['LDAP_BIND_PASSWORD'])
+  need(v.OIDC_ISSUER !== undefined, ['OIDC_CLIENT_ID', 'OIDC_CLIENT_SECRET', 'PUBLIC_URL'])
+  if (v.AUTH_LOCAL === 'off' && v.LDAP_URL.length === 0 && !v.OIDC_ISSUER) ctx.addIssue({ code: 'custom', path: ['AUTH_LOCAL'], message: 'ほかの認証方式がないため、off にできません' })
+})
+
+export function authSettings(v: z.infer<typeof authSchema>): AuthSettings {
+  return {
+    local: v.AUTH_LOCAL, unknownUser: v.AUTH_UNKNOWN_USER,
+    ldap: v.LDAP_URL.length > 0 ? new LdapDirectory({ urls: v.LDAP_URL, domain: v.LDAP_DOMAIN!, baseDn: v.LDAP_BASE_DN!, label: v.LDAP_LABEL, service: v.LDAP_BIND_DN ? { dn: v.LDAP_BIND_DN, password: v.LDAP_BIND_PASSWORD! } : undefined }) : undefined,
+    oidc: v.OIDC_ISSUER ? new Oidc({ issuer: v.OIDC_ISSUER, clientId: v.OIDC_CLIENT_ID!, clientSecret: v.OIDC_CLIENT_SECRET!, publicUrl: v.PUBLIC_URL!, scope: v.OIDC_SCOPE, groupsClaim: v.OIDC_GROUPS_CLAIM, label: v.OIDC_LABEL }) : undefined,
+  }
+}
 
 const schema = z.object({
   DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
@@ -27,7 +73,7 @@ const schema = z.object({
   EXTERNAL_RUN_LIMIT_MINUTES: z.coerce.number().positive().default(30),
   /** 停止要求から処理完了を待つ上限。Podの terminationGracePeriodSeconds より短くする */
   SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().positive().default(20_000),
-})
+}).and(authSchema)
 
 export type Config = z.infer<typeof schema>
 

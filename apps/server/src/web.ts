@@ -1,5 +1,5 @@
 import { serve } from '@hono/node-server'
-import { loadConfig } from './config.js'
+import { authSettings, loadConfig } from './config.js'
 import { createDb, createReadyCheck } from './db/client.js'
 import { createApp } from './http/app.js'
 import { FileArtifactStore } from './artifact-store.js'
@@ -18,7 +18,7 @@ await boss.start()
 const events = listenEvents(config.DATABASE_URL, logger)
 
 const app = createApp({
-  logger, db, events, settings: { secrets: config.SECRET_KEYS, allowedHosts: config.ENGINE_ALLOWED_HOSTS, enqueue: enqueueWith(boss), artifacts: config.ARTIFACT_DIR ? new FileArtifactStore(config.ARTIFACT_DIR) : undefined }, webRoot: config.WEB_ROOT, checkReady: createReadyCheck(pool),
+  logger, db, events, settings: { auth: authSettings(config), publicUrl: config.PUBLIC_URL, secrets: config.SECRET_KEYS, allowedHosts: config.ENGINE_ALLOWED_HOSTS, enqueue: enqueueWith(boss), artifacts: config.ARTIFACT_DIR ? new FileArtifactStore(config.ARTIFACT_DIR) : undefined }, webRoot: config.WEB_ROOT, checkReady: createReadyCheck(pool),
 })
 const server = serve({ fetch: app.fetch, port: config.PORT }, (info) => logger.info({ port: info.port }, 'web started'))
 

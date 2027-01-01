@@ -8,6 +8,7 @@ const user = z
   .object({
     id: uuid, loginName: z.string().nullable(), displayName: z.string(), email: z.string().nullable(), isSystemAdmin: z.boolean(),
     disabledAt: timestamp.nullable(), version: z.number(),
+    identities: z.array(z.object({ id: uuid, provider: z.enum(['ldap', 'oidc']), issuer: z.string(), subject: z.string(), name: z.string().nullable(), groups: z.array(z.string()), lastLoginAt: z.string().nullable() })),
   })
   .openapi('User')
 const project = z.object({ id: uuid, code: z.string(), name: z.string(), archivedAt: timestamp.nullable(), version: z.number() }).openapi('Project')

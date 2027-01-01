@@ -288,7 +288,9 @@ describe('外部通知とAPIトークン', () => {
     expect((await s.signal('k', '1', 'pws_wrong')).status).toBe(401)
     expect(JSON.stringify((await s.p.admin.get(`${s.p.base}/tokens`)).body)).not.toContain(s.made.token)
     expect(await w.sql('select count(*)::int as n from api_token where token_hash = $1 or token_prefix = $1', [s.made.token])).toEqual([{ n: 0 }])
-    expect((await s.p.designer.get(`${s.p.base}/tokens`)).status).toBe(403)
+    // 管理者以外に見えるのは、自分のトークンだけ
+    expect((await s.p.designer.get(`${s.p.base}/tokens`)).body.items).toEqual([])
+    expect((await s.p.designer.post(`${s.p.base}/tokens/${s.made.id}/revoke`, {})).status).toBe(404)
     const weak = (await s.p.admin.post(`${s.p.base}/tokens`, { name: '閲覧', role: 'viewer', days: 1 })).body.token
     expect((await s.signal('k', '2', weak)).status).toBe(403)
     expect((await s.signal('k', '3')).status).toBe(200)
