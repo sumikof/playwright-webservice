@@ -4,6 +4,7 @@ import { api, ApiError, messageOf } from '../api'
 import type { SpecSummary } from '../cases/api'
 import { AttemptResult } from '../cases/ResultPanel'
 import { useRunEvents } from '../cases/runEvents'
+import { type Dates, StartDate, useStartCheck } from '../cases/startCheck'
 import { ErrorNote, Field, Form, type Values } from '../form'
 import { type TableRow, TableStore } from '../table/store'
 import { type TableActions, type TableColumn, TableEditor } from '../table/TableEditor'
@@ -35,11 +36,11 @@ const FILTERS = [
 export function Plans({ projectId, role, rowHeight, planId, onSelect }: { projectId: string; role: ProjectRole; rowHeight: number; planId: string | undefined; onSelect: (id: string | undefined, replace?: boolean) => void }): ReactNode {
   const base = `/projects/${projectId}`
   const canEdit = hasRole(role, 'designer')
-  const { data, error, reload } = useLoad(useCallback(async (signal: AbortSignal) => {
+  const { data, error, reload, refresh } = useLoad(useCallback(async (signal: AbortSignal) => {
     const [plans, environments] = await Promise.all([api<{ items: Plan[] }>('GET', `${base}/plans`, { signal }), api<{ items: { id: string; name: string }[] }>('GET', `${base}/environments`, { signal })])
     return { plans: plans.items, environments: environments.items }
   }, [base]))
-  const tick = useRunEvents(projectId, useCallback(async () => reload(), [reload]))
+  const tick = useRunEvents(projectId, refresh)
   const [dialog, setDialog] = useState<'new' | Plan>()
   const plan = data?.plans.find((p) => p.id === planId) ?? (planId ? undefined : data?.plans[0])
   const left = (
@@ -98,7 +99,7 @@ function PlanItems({ projectId, role, rowHeight, tick, plan, canEdit, onChanged,
     if (!data) return
     const cell = (v: string): CellValue => (v === '' ? UNSET : { k: 'text', v })
     const ids = data.items.map((i) => i.caseId).join()
-    if (loaded.current !== ids || store.getSnapshot().rows.length === 0) store.load(data.items.map((i) => ({ id: i.caseId, version: 1, cells: { code: cell(i.caseCode), name: cell(i.caseName), spec: cell(i.specName) }, state: i })))
+    if (loaded.current !== ids ) store.replace(data.items.map((i) => ({ id: i.caseId, version: 1, cells: { code: cell(i.caseCode), name: cell(i.caseName), spec: cell(i.specName) }, state: i })))
     else store.setStates(new Map(data.items.map((i) => [i.caseId, i])))
     loaded.current = ids
   }, [data, store])
@@ -143,10 +144,22 @@ function PlanActions({ base, plan, role, canEdit, rows, actions: { targets, noti
       void act(async () => { const { changed } = await api<{ changed: number }>('POST', `${base}/freeze`, { version: plan.version }); return plan.status === 'draft' ? '計画を開始しました' : `${changed.toLocaleString()}件の版を更新しました` })
     }
   }
-  const run = (ids: string[], text: string): void => {
-    if (!confirm(`${plan.environmentName} で、${text}${ids.length.toLocaleString()}件を固定した版で実行しますか？`)) return
+  const [starting, setStarting] = useState<{ ids: string[]; check: PlanCheck }>()
+  const inspect = (ids: string[], businessDate?: string): Promise<PlanCheck> => api<PlanCheck>('POST', `${base}/check`, { body: { caseIds: ids, ...(businessDate && { businessDate }) } })
+  const ask = async (ids: string[]): Promise<void> => {
+    setBusy(true)
+    try {
+      setStarting({ ids, check: await inspect(ids) })
+    } catch (err) {
+      notify({ text: messageOf(err), tone: 'warn' })
+    } finally {
+      setBusy(false)
+    }
+  }
+  const run = (ids: string[], fresh: boolean, businessDate?: string): void => {
+    setStarting(undefined)
     void act(async () => {
-      const body = { caseIds: ids }
+      const body = { caseIds: ids, fresh, ...(businessDate && { businessDate }) }
       // 応答を失ったときは、同じ内容の押し直しを同じ要求として扱う
       const same = JSON.stringify(body)
       const key = lost.current?.body === same ? lost.current.key : crypto.randomUUID()
@@ -169,18 +182,41 @@ function PlanActions({ base, plan, role, canEdit, rows, actions: { targets, noti
     <span className={`st st-${{ draft: 'BLOCKED', active: 'RUNNING', closed: 'COMPLETED' }[plan.status]}`}>{STATUS[plan.status]}</span>
     <span className="muted">{plan.environmentName}{plan.targetBuild && `　${plan.targetBuild}`}{(plan.startsOn || plan.endsOn) && `　${plan.startsOn ?? ''}〜${plan.endsOn ?? ''}`}</span>
     {canRun && <>
-      <button className="run" disabled={busy || chosen.length === 0} onClick={() => run(chosen, '選んだ')}>▶ 実行（{chosen.length.toLocaleString()}件）</button>
-      <button disabled={busy || runnable.length === 0} onClick={() => run(runnable.map((r) => r.id), 'すべての')}>すべて実行</button>
-      {bad.length > 0 && <button disabled={busy} onClick={() => run(bad, '失敗した')}>失敗のみ再実行（{bad.length.toLocaleString()}件）</button>}
+      <button className="run" disabled={busy || chosen.length === 0} onClick={() => void ask(chosen)}>▶ 実行（{chosen.length.toLocaleString()}件）</button>
+      <button disabled={busy || runnable.length === 0} onClick={() => void ask(runnable.map((r) => r.id))}>すべて実行</button>
+      {bad.length > 0 && <button disabled={busy} onClick={() => void ask(bad)}>失敗のみ再実行（{bad.length.toLocaleString()}件）</button>}
     </>}
     {canEdit && plan.status !== 'closed' && <>
       <button onClick={onAdd}>仕様を追加…</button>
       <button disabled={busy || targets.size === 0} onClick={() => confirm(`選んだ${targets.size.toLocaleString()}件を、計画の対象から外しますか？ 結果は残ります`) && void act(async () => `${(await api<{ removed: number }>('POST', `${base}/items/batchUpdate`, { body: { removeCaseIds: [...targets] } })).removed.toLocaleString()}件を外しました`)}>対象から外す</button>
       <button className={plan.status === 'draft' || plan.unfrozen > 0 ? 'primary' : ''} disabled={busy || plan.items === 0} onClick={freeze}>{plan.status === 'draft' ? '版を固定して開始' : `改訂を取り込む${plan.outdated + plan.unfrozen > 0 ? `（${(plan.outdated + plan.unfrozen).toLocaleString()}件）` : ''}`}</button>
     </>}
+    {starting && <PlanStart {...{ plan }} first={starting.check} count={starting.ids.length} inspect={(date) => inspect(starting.ids, date)} onClose={() => setStarting(undefined)} onStart={(fresh, date) => run(starting.ids, fresh, date)} />}
     {canEdit && <button onClick={onEdit}>設定…</button>}
     {canEdit && plan.status !== 'draft' && <button disabled={busy} onClick={() => (plan.status === 'closed' || confirm('計画を終了しますか？ 終了した計画は実行できません。あとで再開できます')) && void act(async () => { await api('PATCH', base, { version: plan.version, body: { closed: plan.status === 'active' } }); return plan.status === 'active' ? '計画を終了しました' : '計画を再開しました' })}>{plan.status === 'closed' ? '計画を再開' : '終了'}</button>}
   </>
+}
+
+interface PlanCheck { total: number; executed: number; writes: { name: string; unclassified: boolean }[]; setup: { specId: string; level: 'error' | 'warning'; message: string }[]; dates: Dates | null; dated: boolean }
+/** 計画の実行の確認。固定した版で使う操作と、二重に登録するおそれ、開始日を示す */
+function PlanStart({ plan, first, count, inspect, onStart, onClose }: { plan: Plan; first: PlanCheck; count: number; inspect: (date?: string) => Promise<PlanCheck>; onStart: (fresh: boolean, businessDate?: string) => void; onClose: () => void }): ReactNode {
+  const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => ref.current?.showModal(), [])
+  const [fresh, setFresh] = useState(false)
+  const date = useStartCheck(inspect, first)
+  const { check } = date
+  const problems = [...new Set(check.setup.filter((f) => f.level === 'error').map((f) => f.message))]
+  return (
+    <dialog ref={ref} className="dialog" aria-label="計画の実行の確認" onCancel={onClose}>
+      <h2>{plan.environmentName} で{count.toLocaleString()}件を、固定した版で実行します</h2>
+      {problems.length > 0 && <><p className="bad">次の問題がある仕様は実行しません</p><ul className="reasons">{problems.slice(0, 10).map((m) => <li key={m}>{m}</li>)}</ul></>}
+      {check.dated && <StartDate value={date} />}
+      {check.writes.length > 0 && <p>業務データを更新する操作: <b>{check.writes.map((w) => `${w.name}${w.unclassified ? '（未分類）' : ''}`).join('、')}</b></p>}
+      {check.executed > 0 && check.writes.length > 0 && <p className="bad">{check.executed.toLocaleString()}件は実行済みです。もう一度更新するため、同じデータが二重に登録されることがあります</p>}
+      {check.executed > 0 && <label className="check"><input type="checkbox" checked={fresh} onChange={(e) => setFresh(e.target.checked)} />再実行ではなく、新しい実行として数え直す（初回の結果を今回のものにする）</label>}
+      <div className="line end"><button onClick={onClose}>やめる</button><button className="primary" autoFocus disabled={date.pending} onClick={() => onStart(fresh, date.businessDate)}>{count.toLocaleString()}件を実行する</button></div>
+    </dialog>
+  )
 }
 
 function SpecPicker({ projectId, onPick, onClose }: { projectId: string; onPick: (ids: string[]) => Promise<void>; onClose: () => void }): ReactNode {

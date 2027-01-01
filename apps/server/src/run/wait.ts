@@ -1,6 +1,6 @@
 import { type Binding, conditionOf, type Rule, type StepDef, tokyoTime, type WaitCheck, waitChecks, waitMet } from '@pws/shared'
-import { and, asc, eq, gte } from 'drizzle-orm'
-import { externalSignal, systemEndpoint, waitCondition } from '../db/schema/index.js'
+import { and, asc, eq, gte, sql } from 'drizzle-orm'
+import { appUser, externalSignal, systemEndpoint, waitCondition } from '../db/schema/index.js'
 import type { QueryResult } from '../engine/client.js'
 import type { Tx } from '../service/context.js'
 import { endpointClient } from '../service/environments.js'
@@ -15,7 +15,7 @@ import type { EngineDeps } from './engine.js'
 type WaitDef = StepDef & { kind: 'wait' | 'manual' }
 type Row = typeof waitCondition.$inferSelect
 /** 評価の根拠。画面にそのまま示す */
-export interface Evidence { message: string; output?: unknown; result?: 'ok' | 'ng'; comment?: string }
+export interface Evidence { message: string; output?: unknown; signalId?: string; result?: 'ok' | 'ng'; comment?: string }
 /** 通信して調べること。トランザクションの外で行う */
 export interface Need { key: string; run: () => Promise<QueryResult | undefined> }
 export type Seen = Map<string, QueryResult | undefined>
@@ -97,9 +97,10 @@ export async function evaluateWait(tx: Tx, deps: EngineDeps, a: Attempt, step: S
           : [r.value.date >= config.date, `業務日付 ${r.value.date}${r.value.date >= config.date ? '' : `。${config.date} になるまで待ちます`}${from}`]
       results.set(row, { met, evidence: { message }, again: timing.statePoll })
     } else if (check.kind === 'signal') {
-      // 前回の実行への通知で進まないよう、この試行が始まった後のものだけを使う
-      const [hit] = await tx.select().from(externalSignal).where(and(eq(externalSignal.environmentId, a.environmentId), eq(externalSignal.key, config.key), gte(externalSignal.receivedAt, a.row.createdAt))).orderBy(asc(externalSignal.receivedAt)).limit(1)
-      results.set(row, hit ? { met: true, evidence: { message: `「${config.key}」の通知を受けました（${hhmm(hit.receivedAt)}）`, output: await a.mask(hit.payload) } } : { met: false, evidence: { message: `「${config.key}」の通知を待っています` }, again: timing.signalPoll })
+      // 前回の実行への通知で進まないよう、この試行が始まった後のものだけを使う。
+      // 先に終わった待機が使った通知は、翌日の同じ名前の通知とみなさない。同時に待っている工程どうしは、同じ通知で進める
+      const [hit] = await tx.select().from(externalSignal).where(and(eq(externalSignal.environmentId, a.environmentId), eq(externalSignal.key, config.key), gte(externalSignal.receivedAt, a.row.createdAt), sql`not exists (select 1 from ${waitCondition} w where w.step_execution_id = any(${sql.param(a.steps.map((s) => s.id))}::uuid[]) and w.satisfied_at <= ${step.startedAt!.toISOString()}::timestamptz and w.last_evidence->>'signalId' = ${externalSignal.id}::text)`)).orderBy(asc(externalSignal.receivedAt)).limit(1)
+      results.set(row, hit ? { met: true, evidence: { message: `「${config.key}」の通知を受けました（${hhmm(hit.receivedAt)}）`, signalId: hit.id, output: await a.mask(hit.payload) } } : { met: false, evidence: { message: `「${config.key}」の通知を待っています` }, again: timing.signalPoll })
     } else if (check.kind === 'query') {
       if (!seen.has(row.id)) {
         const need = await queryNeed(tx, deps, a, row.id, check)
@@ -154,11 +155,14 @@ export async function finishWait(a: Attempt, step: StepRow, def: WaitDef, rows: 
 }
 
 async function queryNeed(tx: Tx, deps: EngineDeps, a: Attempt, key: string, check: WaitCheck & { kind: 'query' }): Promise<Need | string> {
+  const [requester] = await tx.select({ disabledAt: appUser.disabledAt }).from(appUser).where(eq(appUser.id, a.row.requestedBy))
+  if (requester?.disabledAt) return '実行した利用者が無効になったため、照会を止めました'
   const target = (await loadTargets(tx, a.row.projectId, a.environmentId, [check.operationId])).get(check.operationId)
   if (!target?.endpoint?.enabled || !target.available || target.kind !== 'query') return '待機に使う照会が、この環境で使えません'
   const built = buildInput(check.inputs as Record<string, Binding>, target.contract!.inputSchema, await a.resolver())
   const errors = built.issues.filter((i) => i.level === 'error')
   if (errors.length > 0) return errors.map((i) => `入力 ${i.field}: ${i.message}`).join('。')
+  if (built.deferred) return 'まだ決まらない値を使っているため、照会できません'
   if (built.sensitive.length > 0 && !target.endpoint.allowSensitive) return `機密の値（${built.sensitive.join('、')}）を送る許可が、接続先にありません`
   const [endpoint] = await tx.select().from(systemEndpoint).where(eq(systemEndpoint.id, target.endpoint.id))
   try {

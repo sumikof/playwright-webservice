@@ -227,7 +227,7 @@ export function Tokens({ projectId }: { projectId: string }): ReactNode {
       <Form className="form line" submit="発行する" onSubmit={async (v, form) => { setCreated((await api<{ token: string }>('POST', path, { body: { name: v.name, days: Number(v.days) } })).token); form.reset(); reload() }}>
         {(issue) => <>
           <Field label="トークンの用途" hint="例: 夜間バッチの完了通知" issue={issue('name')}>{(p) => <input {...p} name="name" required />}</Field>
-          <Field label="有効な日数" issue={issue('days')}>{(p) => <input {...p} name="days" type="number" min={1} max={366} defaultValue={90} required />}</Field>
+          <Field label="有効な日数" issue={issue('days')}>{(p) => <input {...p} name="days" type="number" min={1} max={365} defaultValue={90} required />}</Field>
         </>}
       </Form>
     </section>

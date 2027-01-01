@@ -10,7 +10,7 @@ afterEach(() => { vi.useRealTimers() })
 const submitted = (): string[] => w.api.received.filter((r) => r.method === 'POST' && r.path.endsWith('/runs')).map((r) => r.body.customer)
 const wait = (key: string, condition: object, more = {}) => ({ key, name: key, kind: 'wait', assertions: [], condition, ...more })
 const manual = (key: string, more = {}) => ({ key, name: key, kind: 'manual', assertions: [], instruction: '帳票を見る', requireComment: false, ...more })
-const again = async () => { if (vi.isFakeTimers()) vi.setSystemTime(Date.now() + 1000); w.poke(); await w.drain() }
+const again = async () => { if (vi.isFakeTimers()) vi.setSystemTime(Date.now() + 1000); await w.poke(); await w.drain() }
 type Setup = Awaited<ReturnType<ScenarioWorld['setup']>>
 /** D0 受注 → D1 のバッチを待って出荷 → D2 売上 */
 const threeDays = (s: Setup) => [
@@ -28,7 +28,7 @@ describe('複数営業日のシナリオ', () => {
     const spec = await s.spec('scenario', [column('who')], threeDays(s))
     expect(spec.first.status, JSON.stringify(spec.first.body)).toBe(200)
     const c = await spec.addCase({ who: text('Z') })
-    expect((await s.p.viewer.post(`${spec.base}/check`, { environmentId: s.envId, caseIds: [c] })).body).toMatchObject({ runnable: 1, dates: { businessDays: ['2026-10-01', '2026-10-02', '2026-10-06'] } })
+    expect((await s.p.executor.post(`${spec.base}/check`, { environmentId: s.envId, caseIds: [c] })).body).toMatchObject({ runnable: 1, dates: { businessDays: ['2026-10-01', '2026-10-02', '2026-10-06'] } })
     await spec.run([c])
     await w.drain()
     expect(await spec.statuses(c)).toEqual({ entry: 'COMPLETED', night: 'WAITING', ship: 'BLOCKED', sales: 'BLOCKED' })

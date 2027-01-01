@@ -33,7 +33,12 @@ export function BindingField({ projectId, label, value, onChange, sources, type 
         ))}
         <option value="=">固定値を入力…</option>
       </select>
-      {value?.from === 'const' && <input key={text} aria-label={`${label}の固定値`} defaultValue={text} onBlur={(e) => e.target.value !== text && onChange({ from: 'const', value: parse(e.target.value) })} />}
+      {value?.from === 'const' && <input key={text} aria-label={`${label}の固定値`} defaultValue={text} onKeyDown={(e) => {
+        // Enter で送信するフォームの中でも、入力した値を先に反映する
+        if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
+        e.preventDefault()
+        e.currentTarget.blur()
+      }} onBlur={(e) => e.target.value !== text && onChange({ from: 'const', value: parse(e.target.value) })} />}
       <RefPicker projectId={projectId} label={label} onPick={(p) => onChange({ from: 'ref', path: p })} />
     </span>
   )

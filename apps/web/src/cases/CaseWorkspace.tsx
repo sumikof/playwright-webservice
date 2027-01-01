@@ -17,7 +17,7 @@ import { CsvTools } from './CsvTools'
 import { ResultPanel } from './ResultPanel'
 import { RunControls } from './RunControls'
 import { useRunEvents } from './runEvents'
-import { SpecTree } from './SpecTree'
+import { type Edited, SpecTree } from './SpecTree'
 import { AddToPlan } from '../plans/AddToPlan'
 import { ScenarioProgress } from '../scenario/ScenarioProgress'
 import { Revisions, type Usage, Usages } from './Revisions'
@@ -39,12 +39,19 @@ export function CaseWorkspace({ projectId, role, rowHeight, specId, caseId, onSe
   const [refresh, setRefresh] = useState(0)
   const [tab, setTab] = useState<Tab>(caseId ? 'progress' : TABS[kind][0]!)
   const [watching, setWatching] = useState(caseId)
-  if (caseId && caseId !== watching) { setWatching(caseId); setTab('progress') }
+  // 画面の中で選んだケースを、URL に残る古いケースへ戻さない
+  const [routed, setRouted] = useState(caseId)
+  if (caseId !== routed) { setRouted(caseId); if (caseId) { setWatching(caseId); setTab('progress') } }
   const { data, error, reload } = useLoad(useCallback(
     async (signal: AbortSignal) => (specId ? api<Spec>('GET', `/projects/${projectId}/specs/${specId}`, { signal }) : null), [projectId, specId],
   ))
   // 切り替え中に、前の仕様を編集できる状態で残さない
-  const spec = data?.id === specId ? data : undefined
+  const loaded = data?.id === specId ? data : undefined
+  // 名称や場所だけを変えたときは、編集中の内容を残したまま版だけを進める。ほかの人の変更が間に入っていれば進めず、保存のときに示す
+  const [renamed, setRenamed] = useState<Renamed>()
+  const spec = useMemo(() => (loaded && renamed?.id === loaded.id && renamed.from === loaded.version ? { ...loaded, ...renamed.now } : loaded), [loaded, renamed])
+  const edited = (r: Edited): void => { if (spec?.id === r.id && spec.version === r.from) setRenamed({ id: r.id, from: loaded!.version, now: r.now }) }
+  const saved = (): void => { reload(); setRefresh((n) => n + 1) }
   const missing = error instanceof ApiError && error.status === 404
   const content = (): ReactNode => {
     if (!spec) return <Panes center={error && !missing ? <ErrorNote error={error} /> : <p className="empty">{missing ? 'この仕様は見つかりません。左のツリーから選び直してください' : specId ? '読み込んでいます…' : '左のツリーから選んでください'}</p>} />
@@ -56,13 +63,14 @@ export function CaseWorkspace({ projectId, role, rowHeight, specId, caseId, onSe
     )
     if (tab === 'progress') return <ScenarioProgress key={spec.id} {...{ projectId, spec, role, tabs }} caseId={watching} onWatch={setWatching} />
     if (tab === 'usages') return <Panes center={<>{tabs}<div className="page"><Usages path={`/projects/${projectId}/specs/${spec.id}`} /></div></>} />
-    if (tab === 'revisions') return <Panes center={<>{tabs}<div className="page"><Revisions key={spec.version} type="spec" path={`/projects/${projectId}/specs/${spec.id}`} version={spec.version} canEdit={canEdit} onRestored={reload} /></div></>} />
-    if (tab !== 'cases') return <Panes center={<>{tabs}<DefinitionEditor key={`${spec.id}/${spec.version}`} {...{ projectId, spec, canEdit, tab, kind }} onSaved={reload} /></>} />
-    return <SpecCases key={`${spec.id}/${spec.version}`} {...{ projectId, spec, rowHeight, canEdit, tabs }} role={role} onChanged={() => setRefresh((n) => n + 1)} onWatch={(id) => { setWatching(id); setTab('progress') }} />
+    if (tab === 'revisions') return <Panes center={<>{tabs}<div className="page"><Revisions key={spec.version} type="spec" path={`/projects/${projectId}/specs/${spec.id}`} version={spec.version} canEdit={canEdit} onRestored={saved} /></div></>} />
+    if (tab !== 'cases') return <Panes center={<>{tabs}<DefinitionEditor key={`${spec.id}/${loaded!.version}`} {...{ projectId, spec, canEdit, tab, kind }} onSaved={saved} /></>} />
+    return <SpecCases key={`${spec.id}/${loaded!.version}`} {...{ projectId, spec, rowHeight, canEdit, tabs }} role={role} onChanged={() => setRefresh((n) => n + 1)} onWatch={(id) => { if (canLeave()) { setWatching(id); setTab('progress') } }} />
   }
-  return <Workspace storageKey={kind} left={<>{head}<SpecTree {...{ projectId, canEdit, refresh, kind }} onSelect={(id, replace) => { setWatching(undefined); onSelect(id, replace) }} selected={specId} /></>}>{content()}</Workspace>
+  return <Workspace storageKey={kind} left={<>{head}<SpecTree {...{ projectId, canEdit, refresh, kind }} onSelect={(id, replace) => { setWatching(undefined); onSelect(id, replace) }} selected={specId} onEdited={edited} /></>}>{content()}</Workspace>
 }
 
+interface Renamed { id: string; from: number; now: Edited['now'] }
 const defining = (tab: Tab): boolean => tab === 'steps' || tab === 'columns'
 
 /** 手順と列をまとめて編集する。操作を追加すると列も増えるため、保存も一度に行う */
@@ -70,7 +78,8 @@ function DefinitionEditor({ projectId, spec, canEdit, tab, kind, onSaved }: { ki
   const usagePath = kind === 'procedure' ? `/projects/${projectId}/specs/${spec.id}/usages` : undefined
   const loadUsages = useCallback(async (signal: AbortSignal) => (usagePath ? (await api<{ items: Usage[] }>('GET', usagePath, { signal })).items : []), [usagePath])
   const usages = useLoad(loadUsages).data ?? []
-  const saved = useMemo<Definition>(() => ({ columns: spec.columns, steps: spec.steps }), [spec])
+  const saved = useMemo<Definition>(() => ({ columns: spec.columns, steps: spec.steps }), [spec.columns, spec.steps])
+  const [saving, setSaving] = useState(false)
   const [def, setDef] = useState(saved)
   const [error, setError] = useState<unknown>()
   const dirty = def !== saved
@@ -79,11 +88,13 @@ function DefinitionEditor({ projectId, spec, canEdit, tab, kind, onSaved }: { ki
   const save = async (): Promise<void> => {
     if (removed.length > 0 && !confirm(`${removed.map((c) => c.title).join('、')} の列を外しますか？ 入力済みの値は残り、同じ参照名で列を作り直すと戻ります`)) return
     setError(undefined)
+    setSaving(true)
     try {
       await api('PUT', `/projects/${projectId}/specs/${spec.id}/definition`, { version: spec.version, body: def })
       onSaved()
     } catch (err) {
       setError(err)
+      setSaving(false)
     }
   }
   const setColumns = (columns: ColumnDef[]): void => {
@@ -95,7 +106,7 @@ function DefinitionEditor({ projectId, spec, canEdit, tab, kind, onSaved }: { ki
   const issues = error instanceof ApiError ? error.issues : []
   const hidden = issues.some((i) => i.path.startsWith(tab === 'steps' ? 'columns.' : 'steps.'))
   return (
-    <div className="page">
+    <fieldset className="plain page" disabled={saving}>
       {canEdit && <div className="line">
         <button className="primary" disabled={!dirty} onClick={() => void save()}>手順と列を保存</button><button disabled={!dirty} onClick={() => setDef(saved)}>変更を取り消す</button>
         {dirty && <span className="muted">保存していない変更があります</span>}
@@ -107,7 +118,7 @@ function DefinitionEditor({ projectId, spec, canEdit, tab, kind, onSaved }: { ki
         {kind === 'procedure' ? <p className="muted">呼び出す側から受け取る値です。</p> : <p className="muted">ケースID・名称・タグ・備考は、どの仕様にもあります。型や選択肢を変えると、入力済みの値を新しい型で読み直します。読めない値は元の文字のまま残ります。</p>}
         <ColumnDefs columns={def.columns} onChange={setColumns} saved={new Set(spec.columns.map((c) => c.key))} withRole={kind !== 'procedure'} issues={issues} readOnly={!canEdit} />
       </>}
-    </div>
+    </fieldset>
   )
 }
 

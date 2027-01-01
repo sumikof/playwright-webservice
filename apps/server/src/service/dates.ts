@@ -3,19 +3,26 @@ import { and, eq } from 'drizzle-orm'
 import { environment, environmentStateSource } from '../db/schema/index.js'
 import { loadCalendar, spread } from './calendars.js'
 import type { Ctx, Queryable } from './context.js'
-import type { Finding } from './preflight.js'
+import { referencedAssets } from '../verify/scope.js'
+import type { Assets, Finding } from './preflight.js'
 import { freshState, readState } from './state.js'
 
 /** D0 から順に並べた業務日付と、予定の実日付 */
 export interface DatePlan { businessDays: string[]; plannedDays: string[] }
 
+/** 手順と値が使う最後の営業日。共通データや環境別の値を通して使う日付も数える */
+export function lastUsedDay(def: Definition, values: readonly unknown[], assets: Assets): number | undefined {
+  const used = referencedAssets([def, ...values], assets)
+  return lastDay(def, [...values, ...[...used.shared].map((k) => assets.shared[k]), ...[...used.env].map((k) => assets.env[k])])
+}
+
 /** 業務日付を使う手順なら、開始の前に取得し直しておく。通信するため、トランザクションの外で呼ぶ */
-export async function refreshBusinessDate(ctx: Ctx, environmentId: string, def: Definition, values: readonly unknown[]): Promise<void> {
-  if (lastDay(def, values) !== undefined) await freshState(ctx, environmentId, { kind: 'business_date', key: '' })
+export async function refreshBusinessDate(ctx: Ctx, environmentId: string, def: Definition, values: readonly unknown[], assets: Assets): Promise<void> {
+  if (lastUsedDay(def, values, assets) !== undefined) await freshState(ctx, environmentId, { kind: 'business_date', key: '' })
 }
 
 /** D0 を決め、使う日付をすべて計算する。日付を使わない手順では plan を返さない */
-export async function planDates(db: Queryable, environmentId: string, def: Definition, values: readonly unknown[], requested?: string): Promise<{ plan?: DatePlan; findings: Finding[] }> {
+export async function planDates(db: Queryable, environmentId: string, def: Definition, values: readonly unknown[], assets: Assets, requested?: string): Promise<{ plan?: DatePlan; findings: Finding[] }> {
   const findings: Finding[] = []
   const error = (at: string, message: string): void => void findings.push({ level: 'error', at, message })
   const batches = def.steps.flatMap((s) => (s.kind === 'wait' ? waitChecks(s.condition).flatMap((c) => (c.kind === 'batch' ? [{ at: s.key, name: s.name, key: c.key }] : [])) : []))
@@ -23,7 +30,7 @@ export async function planDates(db: Queryable, environmentId: string, def: Defin
     const known = new Set((await db.select({ key: environmentStateSource.key }).from(environmentStateSource).where(and(eq(environmentStateSource.environmentId, environmentId), eq(environmentStateSource.kind, 'batch')))).map((r) => r.key))
     for (const b of batches) if (!known.has(b.key)) error(b.at, `${b.name}: バッチ「${b.key}」が、この環境に登録されていません`)
   }
-  const last = lastDay(def, values)
+  const last = lastUsedDay(def, values, assets)
   if (last === undefined) return { findings }
   const [env] = await db.select({ calendarId: environment.calendarId }).from(environment).where(eq(environment.id, environmentId))
   // 直前に取得し直しているため、古さは問わない

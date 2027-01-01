@@ -3,6 +3,7 @@ import { and, asc, desc, eq, sql } from 'drizzle-orm'
 import { appUser, environmentObservation, environmentStateSource, operation, systemEndpoint } from '../db/schema/index.js'
 import type { PlaywrightApiClient } from '../engine/client.js'
 import { masker } from '../run/mask.js'
+import { rouse } from '../run/wake.js'
 import { buildInput } from '../verify/input.js'
 import { digJson } from '../verify/scope.js'
 import { audit, type Ctx, type Queryable, requireRole, type Tx } from './context.js'
@@ -43,8 +44,17 @@ export async function readState(db: Queryable, environmentId: string, w: Wanted,
   return { state: 'known', value: row.value as Observed, observedAt: row.observedAt, source: row.source }
 }
 
+const running = new Map<string, Promise<void>>()
+/** 同じ状態を同時に知りたい工程が多くても、照会は1回で済ませる */
+export function observe(ctx: Pick<Ctx, 'db' | 'settings'>, sourceId: string, date: string | undefined): Promise<void> {
+  const key = `${sourceId}/${date ?? ''}`
+  const now = running.get(key) ?? observeNow(ctx, sourceId, date).finally(() => running.delete(key))
+  running.set(key, now)
+  return now
+}
+
 /** playwright-api の名前付きクエリで取得し、記録する。失敗も記録し、古い値を現在の値とみなさない */
-export async function observe(ctx: Pick<Ctx, 'db' | 'settings'>, sourceId: string, date: string | undefined): Promise<void> {
+async function observeNow(ctx: Pick<Ctx, 'db' | 'settings'>, sourceId: string, date: string | undefined): Promise<void> {
   const { db } = ctx
   const [source] = await db.select().from(environmentStateSource).where(eq(environmentStateSource.id, sourceId))
   if (!source?.operationId) return
@@ -78,8 +88,10 @@ async function query(ctx: Access, source: Source, date: string | undefined): Pro
     throw err
   }
   const r = await client.runQuery(target.externalId, built.input)
-  if (r.outcome !== 'ok') return { error: masker(token ? [token] : [])(r.message) }
-  return interpret(source, { rows: r.rows, rowCount: r.rowCount }, date)
+  // 接続先が認証の情報をそのまま返しても、残さない
+  const mask = masker(token ? [token] : [])
+  if (r.outcome !== 'ok') return { error: mask(r.message) }
+  return mask(interpret(source, { rows: r.rows, rowCount: r.rowCount }, date))
 }
 
 const resolveInput = (b: Binding, date: string | undefined): { state: 'ok'; value: Exclude<CellValue, { k: 'ref' }>; sensitive: boolean } | { state: 'missing'; message: string } => {
@@ -101,7 +113,7 @@ export function interpret(source: Pick<Source, 'kind' | 'valuePath' | 'successVa
   if (!found.found && output.rowCount === 0) return { value: { date: date!, status: '記録なし', done: false } }
   if (!found.found) return { error: `照会の結果に ${source.valuePath} がありません` }
   const status = String(found.value ?? 'NULL').trim()
-  return { value: { date: date!, status, done: status === source.successValue.trim() } }
+  return { value: { date: date!, status: status.slice(0, 200), done: status === source.successValue.trim() } }
 }
 
 /** 古ければ取得し直してから読む */
@@ -114,12 +126,9 @@ export async function freshState(ctx: Ctx, environmentId: string, w: Wanted, max
 
 /** 業務日付かバッチの状態が変わった。待っている工程を、次の確認時刻より先に起こす */
 async function wakeForState(tx: Tx, { settings }: Pick<Ctx, 'settings'>, projectId: string, environmentId: string): Promise<void> {
-  const { rows } = await tx.execute<{ id: string }>(sql`
-    select s.id from step_execution s join execution_attempt a on a.id = s.attempt_id join execution e on e.id = a.execution_id
-    where a.project_id = ${projectId} and a.finished_at is null and e.environment_id = ${environmentId}
-      and ((s.status = 'READY' and s.expected_business_date is not null)
+  await rouse(tx, settings, sql`a.project_id = ${projectId} and a.finished_at is null and e.environment_id = ${environmentId}
+      and ((s.status = 'READY' and s.observed_business_date is distinct from s.expected_business_date)
         or (s.status = 'WAITING' and exists (select 1 from wait_condition w where w.step_execution_id = s.id and w.satisfied_at is null and w.kind in ('business_date', 'batch'))))`)
-  await settings.enqueue(tx, rows.map((r) => r.id))
 }
 
 // ---- 画面とAPI ----

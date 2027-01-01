@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { type CellValue, type ColumnDef, type Definition, edgesOf, expand, type ExpandIssue, formatCell, hasRole, normalizeSteps, parseCell, type Procedure, ruleOf, type StepDef, type Values } from '@pws/shared'
+import { type CellValue, type ColumnDef, type Definition, edgesOf, expand, type ExpandIssue, formatCell, hasRole, MAX_STEPS, normalizeSteps, parseCell, type Procedure, ruleOf, type StepDef, type Values } from '@pws/shared'
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { appUser, assertion, assetChange, folder, sharedDataSet, specColumn, stepDependency, testCase, testSpec, testStep } from '../db/schema/index.js'
 import { contentHash } from '../engine/contract.js'
@@ -150,7 +150,7 @@ export async function loadProcedures(db: Queryable, projectId: string, def: Defi
 const proceduresIn = (def: Definition): string[] => [...new Set(def.steps.flatMap((s) => (s.kind === 'procedure' ? [s.procedureId] : [])))]
 
 /** 共通手順を展開した、実行する形の定義 */
-export async function loadExpanded(db: Queryable, projectId: string, specId: string): Promise<{ source: Definition; definition: Definition; issues: ExpandIssue[] }> {
+export async function loadExpanded(db: Queryable, projectId: string, specId: string): Promise<{ source: Definition; definition: Definition; issues: ExpandIssue[]; tooLarge?: true }> {
   const source = await loadDefinition(db, specId)
   return { source, ...expand(source, await loadProcedures(db, projectId, source)) }
 }
@@ -182,6 +182,11 @@ export async function updateSpec({ db, actor }: Ctx, projectId: string, id: stri
         if (users.length > 0) throw new AppError('INVALID_STATE', `この共通手順は使われています（${users.slice(0, 5).map((u) => u.code).join('、')}${users.length > 5 ? ' など' : ''}）`)
       }
       const set = { ...patch, ...(archived !== undefined && { archivedAt: archived ? new Date() : null }) }
+      if (archived === false) {
+        // 保管している間に、使っている共通手順が変わったことがある
+        await lockProcedures(tx, projectId)
+        Object.assign(set, { contentHash: definitionHash((await loadExpanded(tx, projectId, id)).definition) })
+      }
       await tx.update(testSpec).set({ ...set, version: version + 1, updatedAt: new Date() }).where(eq(testSpec.id, id))
       const diff = Object.fromEntries(Object.entries({ ...patch, archived }).filter(([, v]) => v !== undefined).map(([k, v]) => [k, [k === 'archived' ? before.archivedAt !== null : before[k as keyof typeof before], v]]))
       await recordChange(tx, actor.userId, projectId, 'spec', [{ id, version: version + 1, diff }])
@@ -203,7 +208,7 @@ function checkColumns(columns: readonly ColumnDef[]): Issue[] {
   })
   return issues
 }
-const RESERVED = new Set(['code', 'name', 'note', 'tags', 'latest', 'first'])
+const RESERVED = new Set(['code', 'name', 'note', 'tags', 'latest', 'first', 'created', 'deleted', 'restored'])
 
 export const caseHash = (values: Values): string => contentHash(values)
 
@@ -237,7 +242,11 @@ export async function saveDefinition({ db, actor }: Ctx, projectId: string, id: 
     await tx.update(testSpec).set({ contentHash: definitionHash(expand(input, procedures).definition), version: version + 1, updatedAt: new Date() }).where(eq(testSpec.id, id))
     if (kind === 'procedure') {
       // 呼び出す側の結果も「編集前」になるよう、展開した内容のハッシュを計算し直す
-      for (const user of await usersOf(tx, id)) await tx.update(testSpec).set({ contentHash: definitionHash((await loadExpanded(tx, projectId, user.id)).definition) }).where(eq(testSpec.id, user.id))
+      for (const user of await usersOf(tx, id)) {
+        const { definition, tooLarge } = await loadExpanded(tx, projectId, user.id)
+        if (tooLarge) throw new AppError('VALIDATION_FAILED', `この共通手順を使う「${user.name}」の工程が、展開すると${MAX_STEPS}件を超えます`)
+        await tx.update(testSpec).set({ contentHash: definitionHash(definition) }).where(eq(testSpec.id, user.id))
+      }
     }
     await recordChange(tx, actor.userId, projectId, 'spec', [{ id, version: version + 1, diff: { definition: [before, input] } }])
     await audit(tx, actor, { action: 'spec.update_definition', projectId, targetType: 'spec', targetId: id, detail: { version: version + 1, convertedCases } })

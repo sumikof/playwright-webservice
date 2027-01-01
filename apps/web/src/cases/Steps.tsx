@@ -7,7 +7,7 @@ import { CheckFields, shortName } from './CheckFields'
 import { type Catalog, type Contracts, columnType, inputsOf, outputsOf, useCatalog, useContracts } from './contracts'
 import { branches, FlowChart } from './FlowChart'
 import { addOperation, OperationPicker, SIDE_EFFECT, uniqueKey } from './OperationPicker'
-import { BranchEditor, DeadlineField, ManualEditor, newStep, Order, ProcedureEditor, procedureOutputs, type Procedures, removeStep, useProcedures, WaitEditor } from './StepKinds'
+import { BranchEditor, DeadlineField, lacksBranch, ManualEditor, moveStep, newStep, Order, ProcedureEditor, procedureOutputs, type Procedures, removeStep, renameBranch, useProcedures, WaitEditor } from './StepKinds'
 
 export type SpecKind = 'integration' | 'scenario' | 'procedure'
 export const KIND_TEXT: Record<StepDef['kind'], string> = { operation: '操作', verify: '検証', set_variable: '値の設定', branch: '分岐', wait: '待機', manual: '人の確認', procedure: '共通手順' }
@@ -22,11 +22,7 @@ export function Steps({ projectId, specId, kind, def, onChange, canEdit, issues 
 
   const { steps } = def
   const setSteps = (next: StepDef[]): void => onChange({ ...def, steps: next })
-  const move = (i: number, d: number): void => {
-    const next = [...steps]
-    next.splice(i + d, 0, ...next.splice(i, 1))
-    setSteps(next)
-  }
+  const move = (i: number, d: number): void => setSteps(moveStep(steps, i, i + d))
   const add = (type: Exclude<StepDef['kind'], 'operation'>): void => {
     const all = sourcesFor({ ...def, steps: [...steps, { key: '', name: '', kind: 'verify', assertions: [] }] }, catalog, contracts.data, procedures.data, steps.length, false, kind)
     const step = newStep(type, def, all, procedures.data, specId)
@@ -39,7 +35,7 @@ export function Steps({ projectId, specId, kind, def, onChange, canEdit, issues 
     return KIND_TEXT[s.kind]
   }
   return (
-    <fieldset className="plain steps" disabled={!canEdit}>
+    <div className="steps">
       <ErrorNote error={contracts.error ?? procedures.error} />
       {issues.filter((x) => x.path === 'steps').map((x) => <p key={x.message} className="bad">{x.message}</p>)}
       {branches(steps) && <FlowChart steps={steps} selected={open} onSelect={setOpen} />}
@@ -54,27 +50,28 @@ export function Steps({ projectId, specId, kind, def, onChange, canEdit, issues 
                 <small className="muted">
                   {s.day ? `D${s.day}・` : ''}{describe(s)}{s.assertions.length > 0 && `・検証${s.assertions.length}件`}
                 </small>
-                {own.length > 0 && <span className="bad">{own.map((x) => x.message).join('。')}</span>}
-                <span className="actions push">
+                {own.length > 0 && <span className="bad">{own.map((x) => `${condition(x.path)}${x.message}`).join('。')}</span>}
+                {own.length === 0 && open !== s.key && lacksBranch(steps, s.key) && <span className="bad">どの枝に続くかを指定してください</span>}
+                {canEdit && <span className="actions push">
                   <button type="button" aria-label={`${s.name}を上へ`} disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
                   <button type="button" aria-label={`${s.name}を下へ`} disabled={i === steps.length - 1} onClick={() => move(i, 1)}>↓</button>
                   <button type="button" aria-label={`${s.name}を削除`} onClick={() => setSteps(removeStep(steps, s.key))}>削除</button>
-                </span>
+                </span>}
               </header>
-              {open === s.key && <Step {...{ projectId, specId, kind, def, catalog }} contracts={contracts.data} procedures={procedures.data} index={i} onChange={(next) => setSteps(steps.map((x) => (x === s ? next : x)))} />}
+              {open === s.key && <fieldset className="plain" disabled={!canEdit}><Step {...{ projectId, specId, kind, def, catalog }} contracts={contracts.data} procedures={procedures.data} index={i} onChange={(next) => setSteps(steps.map((x) => (x === s ? next : x)))} onRename={(from, to) => setSteps(renameBranch(steps, s.key, from, to))} /></fieldset>}
             </li>
           )
         })}
       </ol>
-      {steps.length === 0 && <p className="empty">「操作を追加」から、画面操作やDB照会を選んでください。必要な列と割当を自動で作ります</p>}
-      <div className="line">
+      {steps.length === 0 && <p className="empty">{canEdit ? '「操作を追加」から、画面操作やDB照会を選んでください。必要な列と割当を自動で作ります' : '工程がまだありません'}</p>}
+      {canEdit && <div className="line">
         <button type="button" className={steps.length === 0 ? 'primary' : ''} onClick={() => setPicking(true)}>＋ 操作を追加</button>
         <button type="button" onClick={() => add('verify')}>＋ 検証だけの工程</button>
         <button type="button" onClick={() => add('set_variable')}>＋ 値の設定</button>
         <button type="button" onClick={() => add('branch')}>＋ 分岐</button>
         {kind !== 'integration' && <><button type="button" onClick={() => add('wait')}>＋ 待機</button><button type="button" onClick={() => add('manual')}>＋ 人の確認</button></>}
         <button type="button" disabled={!procedures.data?.list.some((p) => p.id !== specId)} title="「共通資産」で作った共通手順を呼び出します" onClick={() => add('procedure')}>＋ 共通手順</button>
-      </div>
+      </div>}
       {picking && (
         <OperationPicker projectId={projectId} catalog={catalog} onClose={() => setPicking(false)} onPick={(op, inputs, outputs) => {
           const next = addOperation(def, op, inputs, outputs, steps.length)
@@ -84,10 +81,12 @@ export function Steps({ projectId, specId, kind, def, onChange, canEdit, issues 
           setPicking(false)
         }} />
       )}
-    </fieldset>
+    </div>
   )
 }
 
+/** 待機の誤りが、どの条件のものか。画面の「条件2」と同じ番号で示す */
+const condition = (path: string): string => { const n = [...path.matchAll(/\.(?:all|any)\.(\d+)/g)].map((m) => Number(m[1]) + 1); return n.length > 0 ? `条件${n.join('-')}: ` : '' }
 const variablesIn = (steps: readonly StepDef[]): Set<string> => new Set(steps.flatMap((s) => (s.kind === 'set_variable' ? s.set.map((v) => v.name) : [])))
 
 /** その工程で選べる値。必ず先に終わる工程の出力だけを出す。検証では、その工程自身の出力も選べる */
@@ -108,7 +107,7 @@ function sourcesFor(def: Definition, catalog: Catalog, contracts: Contracts | un
   return [...(own ? outputs : []), ...columns('input', '入力値の列'), ...columns('expected', '期待値の列'), ...columns('attribute', '属性の列'), ...(own ? [] : outputs), ...days, ...run]
 }
 
-function Step({ projectId, specId, kind, def, catalog, contracts, procedures, index, onChange }: { projectId: string; specId: string; kind: SpecKind; def: Definition; catalog: Catalog; contracts: Contracts | undefined; procedures: Procedures | undefined; index: number; onChange: (s: StepDef) => void }): ReactNode {
+function Step({ projectId, specId, kind, def, catalog, contracts, procedures, index, onChange, onRename }: { onRename: (from: string, to: string) => void; projectId: string; specId: string; kind: SpecKind; def: Definition; catalog: Catalog; contracts: Contracts | undefined; procedures: Procedures | undefined; index: number; onChange: (s: StepDef) => void }): ReactNode {
   const step = def.steps[index]!
   const before = useMemo(() => sourcesFor(def, catalog, contracts, procedures, index, false, kind), [def, catalog, contracts, procedures, index, kind])
   const after = useMemo(() => sourcesFor(def, catalog, contracts, procedures, index, true, kind), [def, catalog, contracts, procedures, index, kind])
@@ -119,7 +118,7 @@ function Step({ projectId, specId, kind, def, catalog, contracts, procedures, in
     <div className="step-body">
       <label className="line">工程の名前<input aria-label="工程の名前" value={step.name} onChange={(e) => onChange({ ...step, name: e.target.value })} /><code>steps.{step.key}</code></label>
       <Order steps={def.steps} index={index} days={kind !== 'integration'} onChange={onChange} />
-      {step.kind === 'branch' && <BranchEditor {...{ projectId, step, onChange }} sources={before} />}
+      {step.kind === 'branch' && <BranchEditor {...{ projectId, step, onChange, onRename }} sources={before} />}
       {step.kind === 'wait' && <><h3>待つ条件</h3><WaitEditor {...{ projectId, catalog, contracts }} sources={before} stepKey={step.key} day={step.day ?? 0} rule={step.condition} onChange={(condition) => onChange({ ...step, condition })} /></>}
       {step.kind === 'manual' && <ManualEditor {...{ step, onChange }} />}
       {(step.kind === 'wait' || step.kind === 'manual') && <DeadlineField value={step.deadline} day={step.day ?? 0} onChange={(deadline) => onChange({ ...step, deadline })} />}

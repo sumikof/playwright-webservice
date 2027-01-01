@@ -50,12 +50,12 @@ const inputs = z.record(z.string().max(300), binding)
 const day = z.number().int().min(0).max(366)
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, '時刻は 09:30 の形で入力してください')
 const waitCheck = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('datetime'), day, time }), z.object({ kind: z.literal('business_date'), day }), z.object({ kind: z.literal('batch'), key: z.string().min(1).max(100), day }),
-  z.object({ kind: z.literal('query'), operationId: uuid, inputs, until: nested(3) }), z.object({ kind: z.literal('signal'), key: binding }), z.object({ kind: z.literal('manual'), label: z.string().trim().min(1).max(500) }),
+  z.object({ kind: z.literal('datetime'), day, time }), z.object({ kind: z.literal('business_date'), day }), z.object({ kind: z.literal('batch'), key: z.string().trim().min(1, 'バッチの名前を入力してください').max(100), day }),
+  z.object({ kind: z.literal('query'), operationId: z.uuid('照会を選んでください'), inputs, until: nested(3) }), z.object({ kind: z.literal('signal'), key: binding }), z.object({ kind: z.literal('manual'), label: z.string().trim().min(1, '人が確かめる内容を入力してください').max(500) }),
 ])
 const waitRule = (depth: number): z.ZodType<WaitRule> => {
   if (depth === 0) return waitCheck
-  const child = z.array(waitRule(depth - 1)).min(1).max(20)
+  const child = z.array(waitRule(depth - 1)).min(1, '待つ条件を追加してください').max(20)
   return z.union([waitCheck, z.object({ all: child }), z.object({ any: child })])
 }
 const deadline = z.object({ day, time }).optional()

@@ -682,7 +682,7 @@ describe('レビューで見つかった誤り', () => {
     expect((await s.p.executor.post(`${s.p.base}/batches/${batchId}/cancel`)).status).toBe(200)
     await s.run([ids[0]!])
     jobs.length = 0
-    await sql(`update step_execution set next_check_at = now() - interval '10 seconds' where status = 'READY' and project_id = $1`, [s.p.id])
+    await sql(`update step_execution set next_check_at = now() - interval '2 minutes' where status = 'READY' and project_id = $1`, [s.p.id])
     await engine.sweep()
     await drain()
     expect((await s.states()).get(ids[0]!).latest).toBe('PASS')

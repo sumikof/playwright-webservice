@@ -69,6 +69,20 @@ describe('共通手順の展開', () => {
     expect(expand({ columns: [], steps: [call('ship', { inputs: {} })] }, procedures).issues[0]!.message).toContain('orderId')
     expect(expand({ columns: [], steps: [call('ship')] }, new Map()).issues[0]!.message).toContain('見つかりません')
   })
+  it('入れ子の掛け算で工程が増えすぎるときは、組み立てる前に止める', () => {
+    const nest = (to: string): Procedure => ({ name: to, definition: { columns: [], steps: Array.from({ length: 100 }, (_, i) => step(`s${i}`, { kind: 'procedure', procedureId: to, inputs: {} } as Partial<StepDef>)) } })
+    const many = new Map([['A', nest('B')], ['B', nest('C')], ['C', nest('D')], ['D', { name: 'D', definition: { columns: [], steps: [step('x')] } }]])
+    const started = Date.now()
+    const r = expand({ columns: [], steps: [step('top', { kind: 'procedure', procedureId: 'A', inputs: {} } as Partial<StepDef>)] }, many)
+    expect([r.tooLarge, r.issues.map((i) => i.message)]).toEqual([true, ['共通手順を展開すると、工程が500件を超えます']])
+    expect(Date.now() - started).toBeLessThan(1000)
+  })
+  it('機密の入力に固定値を渡せない。入れ子を通しても同じ', () => {
+    const fixed = { from: 'const', value: { k: 'text', v: 'hunter2' } } as const
+    expect(expand({ columns: [], steps: [call('ship', { inputs: { orderId: ref('input.o'), pin: fixed } })] }, procedures).issues).toEqual([{ key: 'ship', message: expect.stringContaining('機密の入力') }])
+    const outer: Procedure = { name: '外', definition: { columns: [column('p')], steps: [call('in', { inputs: { orderId: ref('input.p'), pin: ref('input.p') } })] } }
+    expect(expand({ columns: [], steps: [step('a', { kind: 'procedure', procedureId: 'O', inputs: { p: fixed } } as Partial<StepDef>)] }, new Map([...procedures, ['O', outer]])).issues.map((i) => i.key)).toEqual(['a'])
+  })
   it('共通手順がなければ、元の定義をそのまま返す', () => {
     const def: Definition = { columns: [], steps: [step('a'), step('b')] }
     expect(expand(def, procedures).definition).toBe(def)

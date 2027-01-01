@@ -1,4 +1,4 @@
-import { type CellValue, conditionalSteps, type Definition, type ExpandIssue, ruleOf, type SideEffect, UNSET, validateCell, type Values, waitChecks } from '@pws/shared'
+import { type CellValue, conditionalSteps, type Definition, type ExpandIssue, hasRole, ruleOf, type SideEffect, UNSET, validateCell, type Values, waitChecks } from '@pws/shared'
 import { and, eq, inArray, isNull, or } from 'drizzle-orm'
 import { endpointOperation, environment, environmentValue, operation, operationContract, sharedDataRow, sharedDataSet, systemEndpoint, targetSystem, testCase } from '../db/schema/index.js'
 import { EMPTY_EXPECTED, isMeaningless, SECRET_IN_CHECK } from '../verify/evaluate.js'
@@ -136,7 +136,7 @@ export interface CheckResult {
 
 export async function checkSpec(ctx: Ctx, projectId: string, specId: string, input: { environmentId: string; caseIds: string[]; businessDate?: string | undefined }): Promise<CheckResult> {
   const { db, actor } = ctx
-  await requireRole(db, actor, projectId, 'viewer')
+  const role = await requireRole(db, actor, projectId, 'viewer')
   const [env] = await db.select({ id: environment.id }).from(environment).where(and(eq(environment.projectId, projectId), eq(environment.id, input.environmentId), isNull(environment.archivedAt)))
   if (!env) throw notFound()
   const cases = await db
@@ -147,8 +147,9 @@ export async function checkSpec(ctx: Ctx, projectId: string, specId: string, inp
   const { definition: def, issues } = await loadExpanded(db, projectId, specId)
   const [targets, assets] = await Promise.all([loadTargets(db, projectId, input.environmentId, operationsIn(def)), loadAssets(db, projectId, input.environmentId)])
   const values = cases.map((c) => c.values)
-  if (!input.businessDate) await refreshBusinessDate(ctx, input.environmentId, def, values)
-  const dates = await planDates(db, input.environmentId, def, values, input.businessDate)
+  // 閲覧だけの人の操作では、対象システムへ照会を送らない
+  if (!input.businessDate && hasRole(role, 'executor')) await refreshBusinessDate(ctx, input.environmentId, def, values, assets)
+  const dates = await planDates(db, input.environmentId, def, values, assets, input.businessDate)
   const setup = [...checkSetup(def, targets, issues), ...dates.findings]
   const checked = cases.map((c) => ({ id: c.id, findings: checkCase(def, targets, assets, c.values) }))
   const blocked = checked.filter((c) => c.findings.some((f) => f.level === 'error')).length

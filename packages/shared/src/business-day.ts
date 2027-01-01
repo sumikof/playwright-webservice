@@ -21,9 +21,14 @@ export function businessDays(c: Calendar, from: string, n: number): string[] {
   return days
 }
 
-/** 対象システムが返す日付。20261001、2026/10/01、2026-10-01T00:00:00 を読む */
+/** 対象システムが返す日付。20261001、2026/10/01、2026-10-01T00:00:00 を読む。時差の付いた日時は、日本時間の日付にする */
 export function parseBusinessDate(v: unknown): string | undefined {
-  const m = /^\s*(\d{4})(?:-(\d{1,2})-(\d{1,2})|\/(\d{1,2})\/(\d{1,2})|(\d{2})(\d{2}))(?:[T ].*)?\s*$/.exec(String(v ?? ''))
+  const s = String(v ?? '').trim()
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}.*(?:Z|[+-]\d{2}(?::?\d{2})?)$/i.test(s)) {
+    const at = new Date(s.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00').replace(/([+-]\d{2})(\d{2})$/, '$1:$2'))
+    return Number.isNaN(at.getTime()) ? undefined : todayInTokyo(at)
+  }
+  const m = /^\s*(\d{4})(?:-(\d{1,2})-(\d{1,2})|\/(\d{1,2})\/(\d{1,2})|(\d{2})(\d{2}))(?:[T ].*)?\s*$/.exec(s)
   if (!m) return undefined
   const day = `${m[1]}-${(m[2] ?? m[4] ?? m[6])!.padStart(2, '0')}-${(m[3] ?? m[5] ?? m[7])!.padStart(2, '0')}`
   const date = new Date(`${day}T00:00:00Z`)

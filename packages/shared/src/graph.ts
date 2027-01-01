@@ -118,12 +118,17 @@ export interface ExpandIssue { key: string; message: string }
  * 共通手順を、呼び出した場所に展開する。中の工程は ship/confirm のように表す。
  * 呼び出しの工程は、中がすべて終わった印として残し、共通手順の変数を出力に持つ。
  */
-export function expand(def: Definition, procedures: ReadonlyMap<string, Procedure>): { definition: Definition; issues: ExpandIssue[] } {
+export function expand(def: Definition, procedures: ReadonlyMap<string, Procedure>): { definition: Definition; issues: ExpandIssue[]; tooLarge?: true } {
   const issues: ExpandIssue[] = []
   if (!def.steps.some((s) => s.kind === 'procedure')) return { definition: def, issues }
 
+  // 組み立ててから数えると、入れ子の掛け算でメモリを使い切る
+  let count = 0
+  const exposed = new Set<string>()
+  const tooMany = `共通手順を展開すると、工程が${MAX_STEPS}件を超えます`
   const visit = (steps: readonly StepDef[], trail: readonly string[]): StepDef[] =>
     steps.flatMap((step, i): StepDef[] => {
+      if (++count > MAX_STEPS) return []
       if (step.kind !== 'procedure') return [step.after || i === 0 ? step : { ...step, after: [{ key: steps[i - 1]!.key }] }]
       const fail = (message: string): StepDef[] => { issues.push({ key: step.key, message }); return [step] }
       const found = procedures.get(step.procedureId)
@@ -134,9 +139,14 @@ export function expand(def: Definition, procedures: ReadonlyMap<string, Procedur
       const own = visit(found.definition.steps, [...trail, step.procedureId])
       const columns = new Map(found.definition.columns.map((c) => [c.key, c]))
       for (const c of columns.values()) if (c.required && !step.inputs[c.key]) issues.push({ key: step.key, message: `${step.name}: 入力「${c.title}」が割り当てられていません` })
+      for (const c of columns.values()) if (c.sensitive && step.inputs[c.key] && isSecretConstant({ ...step.inputs[c.key]!, sensitive: true })) exposed.add(step.key)
       const inner = own.map((s, k): StepDef => {
         const edges = s.after ?? (k === 0 ? [] : [{ key: own[k - 1]!.key }])
-        const moved = mapBindings(s, (b) => rebind(b, step.key, step.inputs, columns, step.day ?? 0))
+        const moved = mapBindings(s, (b) => {
+          const r = rebind(b, step.key, step.inputs, columns, step.day ?? 0)
+          if (isSecretConstant(r)) exposed.add(step.key)
+          return r
+        })
         const later = (d: { day: number; time: string }) => ({ ...d, day: d.day + (step.day ?? 0) })
         return {
           ...moved, key: `${step.key}/${s.key}`, name: `${step.name} / ${s.name}`,
@@ -150,9 +160,13 @@ export function expand(def: Definition, procedures: ReadonlyMap<string, Procedur
       return [...inner, { ...step, inputs: {}, after: inner.length === 0 ? entry : inner.map((s) => ({ key: s.key })) }]
     })
   const steps = visit(def.steps, [])
-  if (steps.length > MAX_STEPS) issues.push({ key: '', message: `共通手順を展開すると、工程が${MAX_STEPS}件を超えます` })
+  // 途中で打ち切った手順は使わせない。打ち切りが原因のほかの誤りも出さない
+  if (count > MAX_STEPS) return { definition: def, issues: [{ key: '', message: tooMany }], tooLarge: true }
+  for (const key of exposed) issues.push({ key, message: '機密の入力に、固定値は使えません。手順を見る人に値が見えるためです。機密の列か、環境別の値に登録した秘密値を参照してください' })
   return { definition: { ...def, steps }, issues }
 }
+
+const isSecretConstant = (b: Binding): boolean => !!b.sensitive && b.from === 'const' && !['ref', 'unset', 'null', 'empty'].includes(b.value.k)
 
 /** 共通手順の中の参照を、呼び出し元から見た参照に直す */
 function rebind(b: Binding, prefix: string, inputs: Record<string, Binding>, columns: ReadonlyMap<string, ColumnDef>, days: number): Binding {

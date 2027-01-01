@@ -18,7 +18,7 @@ export interface Actor {
   isSystemAdmin: boolean
   channel: 'web' | 'cli' | 'worker' | 'api'
   /** APIトークンで来た要求。1つのプロジェクトの中で、決めた権限まで使える */
-  token?: { projectId: string; role: ProjectRole } | undefined
+  token?: { id: string; projectId: string; role: ProjectRole } | undefined
   requestId?: string
 }
 
@@ -80,7 +80,7 @@ export interface AuditEntry {
 /** 変更と同じトランザクションで呼ぶ。監査を残せない変更は成立させない */
 export async function audit(tx: Queryable, actor: Omit<Actor, 'userId' | 'isSystemAdmin'> & { userId?: string }, e: AuditEntry): Promise<void> {
   await tx.insert(auditLog).values({
-    actorId: actor.userId, channel: actor.channel, requestId: actor.requestId, action: e.action, projectId: e.projectId,
+    actorId: actor.userId, tokenId: actor.token?.id, channel: actor.channel, requestId: actor.requestId, action: e.action, projectId: e.projectId,
     targetType: e.targetType, targetId: e.targetId, outcome: e.outcome ?? 'success', detail: e.detail,
   })
 }

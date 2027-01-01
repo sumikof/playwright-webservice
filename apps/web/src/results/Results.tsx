@@ -10,7 +10,7 @@ import { useLoad } from '../useLoad'
 import { VERDICT_TEXT, VerdictBadge } from '../Verdict'
 import { Panes, Workspace } from '../workspace/Workspace'
 
-interface Batch { id: string; specId: string; specName: string; environmentName: string; requestedBy: string; createdAt: string; total: number; finished: number; needsAttention: number; verdicts: Partial<Record<Verdict, number>> }
+interface Batch { id: string; specId: string; specKind: string; specName: string; environmentName: string; requestedBy: string; createdAt: string; total: number; finished: number; needsAttention: number; verdicts: Partial<Record<Verdict, number>> }
 interface Item { id: string; caseId: string; caseCode: string; caseName: string; attemptNo: number; status: AttemptStatus; verdict: Verdict; startedAt: string | null; finishedAt: string | null }
 type State = Pick<Item, 'status' | 'verdict' | 'startedAt' | 'finishedAt'>
 const EMPTY: State = { status: 'READY', verdict: 'PENDING', startedAt: null, finishedAt: null }
@@ -35,8 +35,8 @@ const FILTERS = [
 export function Results({ projectId, role, rowHeight, batchId, onSelect }: { projectId: string; role: ProjectRole; rowHeight: number; batchId: string | undefined; onSelect: (id: string | undefined, replace?: boolean) => void }): ReactNode {
   const [limit, setLimit] = useState(PAGE)
   const list = useLoad(useCallback((signal: AbortSignal) => api<{ items: Batch[] }>('GET', `/projects/${projectId}/batches?limit=${limit}`, { signal }), [projectId, limit]))
-  const { reload } = list
-  const tick = useRunEvents(projectId, useCallback(async () => reload(), [reload]))
+  const { refresh } = list
+  const tick = useRunEvents(projectId, refresh)
   const items = list.data?.items ?? []
   const selected = batchId ?? items[0]?.id
   const left = (
@@ -80,7 +80,7 @@ function BatchResult({ projectId, role, rowHeight, tick, batchId, batch }: { pro
       center={<TableEditor
         {...{ store, rowHeight }} columns={COLUMNS} name={batch?.specName ?? '実行結果'} settingsKey="columns.results" filters={FILTERS} canEdit={false} loading={data ? undefined : '読み込み中'} empty="実行したケースがありません"
         onSave={() => Promise.resolve({})} readConflicts={() => []} onActive={setActiveId}
-        actions={() => batch && <a href={`#integration/${batch.specId}`}>テスト仕様を開く</a>}
+        actions={() => batch && <a href={`#${batch.specKind}/${batch.specId}`}>{batch.specKind === 'scenario' ? 'シナリオ' : 'テスト仕様'}を開く</a>}
       />}
       bottom={active ? <AttemptResult key={active} projectId={projectId} attemptId={active} {...{ role, tick }} onChanged={reload} /> : <p className="empty">ケースを選ぶと、期待値と実測値、証跡を表示します</p>}
     />

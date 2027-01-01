@@ -2,7 +2,7 @@ import { type CellValue, type Definition, UNSET, type Values } from '@pws/shared
 import { and, asc, desc, eq, gt, lte, sql } from 'drizzle-orm'
 import { assetChange, sharedDataRow, sharedDataSet, testCase } from '../db/schema/index.js'
 import { applyCaseBatch } from './cases.js'
-import { type Ctx, type Queryable, requireRole } from './context.js'
+import { audit, type Ctx, type Queryable, requireRole } from './context.js'
 import { AppError, conflict, notFound } from './errors.js'
 import { type RowSnapshot, type SharedColumn, snapshot } from './shared-data.js'
 import { type AssetType, loadDefinition, recordChange, reinterpret, saveDefinition } from './specs.js'
@@ -97,6 +97,7 @@ export async function restoreRevision(ctx: Ctx, projectId: string, type: AssetTy
     // 行の版は集合の版を超えない。集合の版を使えば、前の版を開いている人の保存と取り違えない
     if (rows.length > 0) await tx.insert(sharedDataRow).values(rows.map((r) => ({ ...r, projectId, setId: id, version: next })))
     await recordChange(tx, actor.userId, projectId, 'shared_data', [{ id, version: next, diff: { before: { name: set.name, columns: set.columns }, after: { name, columns }, beforeRows, restored: version } }])
+    await audit(tx, actor, { action: 'shared_data.restore', projectId, targetType: 'shared_data', targetId: id, detail: { restored: version, version: next, rows: rows.length } })
     return { version: next }
   })
 }

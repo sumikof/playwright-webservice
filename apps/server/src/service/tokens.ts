@@ -8,7 +8,7 @@ import { AppError, notFound } from './errors.js'
 
 const PREFIX = 'pws_'
 const hash = (token: string): string => createHash('sha256').update(token).digest('hex')
-export const TOKEN_MAX_DAYS = 366
+export const TOKEN_MAX_DAYS = 365
 export type TokenView = { id: string; name: string; tokenPrefix: string; role: ProjectRole; owner: string; expiresAt: Date; revokedAt: Date | null; lastUsedAt: Date | null; createdAt: Date }
 
 export async function listTokens({ db, actor }: Ctx, projectId: string): Promise<TokenView[]> {
@@ -48,5 +48,5 @@ export async function resolveToken(db: Db, requestId: string, token: string): Pr
   if (!row) return undefined
   // 使うたびに書き込まない
   await db.update(t).set({ lastUsedAt: new Date() }).where(and(eq(t.id, row.id), or(isNull(t.lastUsedAt), lt(t.lastUsedAt, new Date(Date.now() - 60_000)))))
-  return { userId: row.userId, isSystemAdmin: false, channel: 'api', requestId, token: { projectId: row.projectId, role: row.role } }
+  return { userId: row.userId, isSystemAdmin: false, channel: 'api', requestId, token: { id: row.id, projectId: row.projectId, role: row.role } }
 }

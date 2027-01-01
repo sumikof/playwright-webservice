@@ -9,8 +9,12 @@ const NOUN: Record<SpecKind, [name: string, short: string]> = { integration: ['�
 
 type Dialog = { type: 'folder' | 'spec'; folderId: string | null } | { type: 'editFolder'; folder: Folder } | { type: 'editSpec'; spec: SpecSummary }
 
+/** 設定を変えた仕様。from は変える前の版 */
+export interface Edited { id: string; from: number; now: { version: number; code: string; name: string } }
+
 /** フォルダとテスト仕様のツリー */
-export function SpecTree({ projectId, kind, selected, onSelect, canEdit, refresh }: {
+export function SpecTree({ projectId, kind, selected, onSelect, canEdit, refresh, onEdited }: {
+  onEdited: (r: Edited) => void
   projectId: string; kind: SpecKind; selected: string | undefined; onSelect: (id: string | undefined, replace?: boolean) => void; canEdit: boolean
   /** 値が変わったら読み直す */
   refresh: unknown
@@ -74,7 +78,7 @@ export function SpecTree({ projectId, kind, selected, onSelect, canEdit, refresh
       {specs.length === 0 && <p className="empty">{canEdit ? `「＋${short}」から${noun}を作成してください` : `${noun}がまだありません`}</p>}
       {dialog && (
         <TreeDialog
-          dialog={dialog} {...{ base, kind, folders, selected }} onClose={() => setDialog(undefined)}
+          dialog={dialog} {...{ base, kind, folders, selected }} onEdited={onEdited} onClose={() => setDialog(undefined)}
           onDone={(id) => { setDialog(undefined); reload(); if (id !== undefined) onSelect(id ?? undefined) }}
         />
       )}
@@ -82,7 +86,7 @@ export function SpecTree({ projectId, kind, selected, onSelect, canEdit, refresh
   )
 }
 
-function TreeDialog({ dialog: d, base, kind, folders, selected, onClose, onDone }: { dialog: Dialog; base: string; kind: SpecKind; folders: Folder[]; selected: string | undefined; onClose: () => void; /** null は、開いている仕様を閉じる */
+function TreeDialog({ dialog: d, base, kind, folders, selected, onClose, onDone, onEdited }: { onEdited: (r: Edited) => void;  dialog: Dialog; base: string; kind: SpecKind; folders: Folder[]; selected: string | undefined; onClose: () => void; /** null は、開いている仕様を閉じる */
   onDone: (selectId?: string | null) => void }): ReactNode {
   const ref = useRef<HTMLDialogElement>(null)
   const [error, setError] = useState<unknown>()
@@ -113,7 +117,10 @@ function TreeDialog({ dialog: d, base, kind, folders, selected, onClose, onDone 
         if (d.type === 'folder') { await api('POST', `${base}/folders`, { body: { kind, parentId: place, name: v.name } }); return onDone() }
         if (d.type === 'spec') return onDone((await api<{ id: string }>('POST', `${base}/specs`, { body: { kind, folderId: place, code: v.code, name: v.name } })).id)
         if (d.type === 'editFolder') await api('PATCH', `${base}/folders/${d.folder.id}`, { version: d.folder.version, body: { name: v.name, parentId: place } })
-        if (spec) await api('PATCH', `${base}/specs/${spec.id}`, { version: spec.version, body: { code: v.code, name: v.name, folderId: place } })
+        if (spec) {
+          const { version } = await api<{ version: number }>('PATCH', `${base}/specs/${spec.id}`, { version: spec.version, body: { code: v.code, name: v.name, folderId: place } })
+          onEdited({ id: spec.id, from: spec.version, now: { version, code: v.code!, name: v.name! } })
+        }
         onDone()
       }}>
         {(issue) => <>

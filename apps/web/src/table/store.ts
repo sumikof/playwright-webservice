@@ -56,6 +56,14 @@ export class TableStore<S = object> {
   }
   getSnapshot = (): TableSnapshot<S> => this.snapshot
 
+  /** 行の集合が変わった一覧を、読み込んだ内容に置き換える。編集しない表に使う */
+  replace(rows: Parameters<TableStore<S>['load']>[0]): void {
+    this.rows = []
+    this.saved.clear()
+    this.states.clear()
+    this.load(rows)
+  }
+
   /** サーバーから読み込んだ行を末尾へ加える */
   load(rows: readonly { id: string; version: number; cells: Cells; state?: S }[]): void {
     for (const r of rows) {

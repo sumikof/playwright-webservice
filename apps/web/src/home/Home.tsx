@@ -21,13 +21,13 @@ const more = (total: number, shown: number): ReactNode => total > shown && <p cl
 /** S02 ホーム。人が動かないと進まないものを、ここだけで処理できるようにする */
 export function Home({ projectId, role }: { projectId: string; role: ProjectRole }): ReactNode {
   const base = `/projects/${projectId}`
-  const { data, error, reload } = useLoad(useCallback(async (signal: AbortSignal) => {
+  const { data, error, reload, refresh } = useLoad(useCallback(async (signal: AbortSignal) => {
     const [attention, open, batches] = await Promise.all([
       api<{ items: Attention[]; total: number }>('GET', `${base}/attention?limit=100`, { signal }), api<{ items: Open[]; total: number }>('GET', `${base}/open-scenarios?limit=200`, { signal }), api<{ items: Batch[] }>('GET', `${base}/batches?limit=20`, { signal }),
     ])
     return { attention, open, batches: batches.items }
   }, [base]))
-  const tick = useRunEvents(projectId, useCallback(async () => reload(), [reload]))
+  const tick = useRunEvents(projectId, refresh)
   const [view, setView] = useState<'attention' | 'open' | 'recent'>('attention')
   const [chosen, setChosen] = useState<{ attemptId: string; stepId: string }>()
   const attempt = useAttempt(projectId, chosen?.attemptId ?? null, tick)
@@ -35,6 +35,7 @@ export function Home({ projectId, role }: { projectId: string; role: ProjectRole
   const changed = (): void => { attempt.reload(); reload() }
   if (!data) return <main className="page">{error ? <ErrorNote error={error} /> : <p className="empty">読み込んでいます…</p>}</main>
   const { attention, open, batches } = data
+  const failed = batches.filter((b) => b.verdicts.FAIL || b.verdicts.ERROR)
   const due = open.items.filter((o) => today(o.plannedAt)).length
   const pick = (r: { attemptId: string; stepId: string }) => ({ className: chosen?.stepId === r.stepId ? 'on' : '', onClick: () => setChosen({ attemptId: r.attemptId, stepId: r.stepId }) })
   const caseName = (r: Attention | Open): ReactNode => <button className="link">{[r.caseCode, r.caseName].filter(Boolean).join(' ') || '（ID未設定）'}</button>
@@ -49,6 +50,7 @@ export function Home({ projectId, role }: { projectId: string; role: ProjectRole
       <Panes
         center={<div className="flow">
           <ErrorNote error={error} />
+          {view === 'attention' && failed.length > 0 && <p className="note" role="region" aria-label="失敗のある最近の実行">失敗のある最近の実行: {failed.slice(0, 5).map((b) => <span key={b.id}><a href={`#result/${b.id}`}>{b.specName}（{shortTime(b.createdAt)}）</a> {(['FAIL', 'ERROR'] as const).map((v) => b.verdicts[v] ? <span key={v} className="count"><VerdictBadge verdict={v} /> {b.verdicts[v].toLocaleString()}件　</span> : null)}</span>)}{failed.length > 5 && <>ほか{failed.length - 5}件は「最近の実行」にあります</>}</p>}
           {view === 'attention' && (attention.items.length === 0 ? <p className="empty">対応が必要なものはありません</p> : <>
             <table aria-label="対応が必要なもの">
               <thead><tr><th style={{ width: 110 }}>内容</th><th>ケース</th><th>仕様</th><th>工程</th><th>理由</th><th>環境</th><th style={{ width: 92 }}>いつから</th><th>実行者</th></tr></thead>

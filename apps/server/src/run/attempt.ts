@@ -4,12 +4,13 @@ import { assertionResult, assetRevision, attemptAsset, execution, executionAttem
 import type { Settings, Tx } from '../service/context.js'
 import { AppError } from '../service/errors.js'
 import { type Access, openSecret } from '../service/environments.js'
-import type { Assets } from '../service/preflight.js'
-import { bindingsIn, valuesOf } from '../service/steps.js'
+import { type Assets, loadTargets } from '../service/preflight.js'
+import { bindingsIn, callsOf, valuesOf } from '../service/steps.js'
 import { ENGINE_VERSION, evaluateRule, MASK } from '../verify/evaluate.js'
 import { referencedAssets, resolveBinding, type Resolved, type Scope, type Value } from '../verify/scope.js'
 import { maskAll, masker } from './mask.js'
 import { openWait } from './wait.js'
+import { held, rouse } from './wake.js'
 
 export type StepRow = typeof stepExecution.$inferSelect
 export type AttemptRow = typeof executionAttempt.$inferSelect
@@ -89,7 +90,9 @@ export class Attempt {
       if ('secretId' in entry && used.has(key)) secrets.set(entry.secretId, await openSecret(this.access(), this.row.projectId, entry.secretId))
     }
     // 接続先が認証の情報をそのまま返しても、結果に残さない
-    const endpoints = this.steps.flatMap((s) => (s.endpointId ? [s.endpointId] : []))
+    const waiting = this.def.steps.filter((s) => s.kind === 'wait').flatMap(callsOf).map((c) => c.operationId)
+    const targets = waiting.length === 0 ? [] : [...(await loadTargets(this.tx, this.row.projectId, this.environmentId, waiting)).values()]
+    const endpoints = [...this.steps.flatMap((s) => (s.endpointId ? [s.endpointId] : [])), ...targets.flatMap((t) => (t.endpoint ? [t.endpoint.id] : []))]
     const auth = endpoints.length === 0 ? [] : await this.tx.selectDistinct({ id: systemEndpoint.authSecretId }).from(systemEndpoint).where(inArray(systemEndpoint.id, endpoints))
     const sent = endpoints.length === 0 ? [] : await this.tx.selectDistinct({ id: stepSubmission.authSecretId }).from(stepSubmission).where(inArray(stepSubmission.stepExecutionId, this.steps.map((s) => s.id)))
     const tokens: string[] = []
@@ -183,6 +186,8 @@ export class Attempt {
       }))
     }
     const saved = output === undefined ? null : limit(mask(output))
+    // 枝の名前は定義の一部で、後続を選ぶのに使う。機密の値と同じ文字でも伏せない
+    if (def.kind === 'branch') (saved as { branch: string }).branch = (output as { branch: string }).branch
     if (saved !== null) scope.outputs = { ...scope.outputs, [step.stepPath]: saved }
     await this.change(step, event, { output: saved, error: null, verdict: judged ?? (checks.length === 0 ? 'SKIP' : aggregateVerdict(verdicts)) })
   }
@@ -223,12 +228,16 @@ export class Attempt {
     await this.complete(step, { type: 'finishedLocally' }, undefined)
   }
 
-  /** 前の工程が終わった工程を起動する。自システム内で終わる工程は、その場で最後まで進める */
-  private async advance(): Promise<void> {
-    const stateOf = (key: string) => {
+  private stateOf() {
+    return (key: string) => {
       const s = this.steps.find((x) => x.stepPath === key)!
       return { status: s.status, branch: s.kind === 'branch' ? (s.output as { branch?: string } | null)?.branch : undefined }
     }
+  }
+
+  /** 前の工程が終わった工程を起動する。自システム内で終わる工程は、その場で最後まで進める */
+  private async advance(): Promise<void> {
+    const stateOf = this.stateOf()
     for (let moved = this.row.intent === 'RUN'; moved; ) {
       moved = false
       for (const s of this.steps) {
@@ -244,6 +253,13 @@ export class Attempt {
         }
       }
     }
+  }
+
+  /** 中断の間に終わった工程があり、再開の後に、まだ進め直していない */
+  isBehind(): boolean {
+    if (this.row.intent !== 'RUN' || this.row.finishedAt) return false
+    const stateOf = this.stateOf()
+    return deriveAttemptStatus('RUN', this.steps.map((s) => s.status)) !== this.row.status || this.steps.some((s) => s.status === 'BLOCKED' && decide(this.edges.get(s.stepPath)!, stateOf))
   }
 
   /** 工程を変更した後に必ず呼ぶ。後続の起動、試行の状態と判定、空いた接続先の割り当てを行う */
@@ -262,7 +278,7 @@ export class Attempt {
     if (finished) {
       await this.tx.execute(sql`update execution set latest_verdict = ${verdict}, first_verdict = case when first_verdict = 'PENDING' then ${verdict}::verdict else first_verdict end, version = version + 1 where id = ${this.row.executionId}`)
     }
-    if (this.due.size > 0) await this.settings.enqueue(this.tx, [...this.due])
+    if (this.due.size > 0) await rouse(this.tx, this.settings, sql`s.id = any(${sql.param([...this.due])}::uuid[]) and ${held}`)
     this.due.clear()
     for (const id of this.touched) await wake(this.tx, this.settings, id)
     this.touched.clear()

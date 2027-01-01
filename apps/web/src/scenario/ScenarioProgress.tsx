@@ -22,15 +22,21 @@ const LIST_MAX = 300
 export const currentStep = (steps: readonly Step[]): Step | undefined =>
   steps.find((s) => s.status === 'RECONCILE' || s.status === 'ERROR' || datePassed(s)) ?? steps.find((s) => s.status === 'WAITING') ?? steps.find((s) => ['SUBMITTING', 'RUNNING', 'READY'].includes(s.status)) ?? steps.findLast((s) => s.status === 'COMPLETED') ?? steps[0]
 
+/** 人が入力する欄のある工程 */
+const needsPerson = (s: Step): boolean => s.status === 'RECONCILE' || s.status === 'ERROR' || datePassed(s) || (s.status === 'WAITING' && s.waits.some((w) => w.kind === 'manual' && !w.satisfiedAt))
+
 /** S20 シナリオの進行状況。ケースごとに、工程・待つ理由・引き継ぐ値を追う */
 export function ScenarioProgress({ projectId, spec, role, tabs, caseId, onWatch }: { projectId: string; spec: Spec; role: ProjectRole; tabs: ReactNode; caseId: string | undefined; onWatch: (id: string) => void }): ReactNode {
   const base = `/projects/${projectId}/specs/${spec.id}`
   const states = useLoad(useCallback((signal: AbortSignal) => queryStates(base, signal), [base]))
-  const { reload } = states
-  const tick = useRunEvents(projectId, useCallback(async () => reload(), [reload]))
+  const { reload, refresh } = states
+  const tick = useRunEvents(projectId, refresh)
   const [onlyOpen, setOnlyOpen] = useState(false)
   const all = states.data ?? NONE
-  const active = all.find((s) => s.id === caseId) ?? all.find((s) => s.running) ?? all.find((s) => s.attemptId) ?? all[0]
+  // 自動で選んだケースと工程は、見ている間に切り替えない。入力中のコメントが消えるため
+  const [pinned, setPinned] = useState<string>()
+  const active = all.find((s) => s.id === caseId) ?? all.find((s) => s.id === pinned) ?? all.find((s) => s.running) ?? all.find((s) => s.attemptId) ?? all[0]
+  if (active && active.id !== pinned) setPinned(active.id)
   const listed = useMemo(() => (onlyOpen ? all.filter((s) => s.running) : all), [all, onlyOpen])
   const shown = listed.slice(0, LIST_MAX)
   const ids = [...new Set([...shown.map((s) => s.id), ...(active ? [active.id] : [])])].join()
@@ -39,7 +45,9 @@ export function ScenarioProgress({ projectId, spec, role, tabs, caseId, onWatch 
   const attempt = useAttempt(projectId, active?.attemptId ?? null, tick)
   const data = attempt.data ?? undefined
   const [chosen, setChosen] = useState<{ attempt: string; step: string }>()
-  const step = data && ((chosen?.attempt === data.id ? data.steps.find((s) => s.key === chosen.step) : undefined) ?? currentStep(data.steps))
+  const [auto, setAuto] = useState<string>()
+  const step = data && ((chosen?.attempt === data.id ? data.steps.find((s) => s.key === chosen.step) : undefined) ?? data.steps.find((s) => s.id === auto && needsPerson(s)) ?? currentStep(data.steps))
+  if (step && step.id !== auto) setAuto(step.id)
   const changed = (): void => { attempt.reload(); reload() }
   if (!states.data) return <Panes center={<>{tabs}{states.error ? <ErrorNote error={states.error} /> : <p className="empty">読み込んでいます…</p>}</>} />
   return (

@@ -34,7 +34,10 @@ export async function createScenarioWorld() {
     }
   }
   /** 次の確認時刻が来たことにする */
-  const poke = (): void => { for (const j of jobs) j.at = Math.min(j.at, Date.now()) }
+  const poke = async (): Promise<void> => {
+    for (const j of jobs) j.at = Math.min(j.at, Date.now())
+    await t.pool.query(`update step_execution set next_check_at = $1 where next_check_at > $1 and status in ('WAITING', 'READY')`, [new Date()])
+  }
   const sql = async (q: string, values: unknown[] = []): Promise<any[]> => (await t.pool.query(q, values)).rows // eslint-disable-line @typescript-eslint/no-explicit-any
 
   const setup = async (o: { maxConcurrency?: number } = {}) => {

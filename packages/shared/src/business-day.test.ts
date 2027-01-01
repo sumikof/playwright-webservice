@@ -14,7 +14,7 @@ describe('営業日', () => {
     ['休業日に始めても D0 は動かさない', weekend, '2026-10-03', 1, ['2026-10-03', '2026-10-05']],
   ])('%s', (_, c, from, n, expected) => expect(businessDays(c, from, n)).toEqual(expected))
   it('営業日がないカレンダーでは、止まらずにエラーにする', () => expect(() => businessDays({ closedWeekdays: [0, 1, 2, 3, 4, 5, 6], exceptions: {} }, '2026-10-01', 1)).toThrow('営業日がありません'))
-  it.each([['20261001', '2026-10-01'], ['2026/10/1', '2026-10-01'], ['2026-10-01T00:00:00.000Z', '2026-10-01'], [20261001, '2026-10-01'], ['2026-02-30', undefined], ['20261301', undefined], ['', undefined], [null, undefined], ['2026/10-01', undefined]])('日付の読み取り %s', (v, expected) => expect(parseBusinessDate(v)).toBe(expected))
+  it.each([['20261001', '2026-10-01'], ['2026/10/1', '2026-10-01'], ['2026-10-01T00:00:00.000Z', '2026-10-01'], ['2026-09-30T15:00:00.000Z', '2026-10-01'], ['2026-09-30 15:00:00+00', '2026-10-01'], ['2026-10-01T00:00:00+0900', '2026-10-01'], ['2026-10-01T00:00:00', '2026-10-01'], [20261001, '2026-10-01'], ['2026-02-30', undefined], ['20261301', undefined], ['', undefined], [null, undefined], ['2026/10-01', undefined]])('日付の読み取り %s', (v, expected) => expect(parseBusinessDate(v)).toBe(expected))
   it('日本時間で日を決める', () => {
     expect(todayInTokyo(new Date('2026-09-30T15:00:00Z'))).toBe('2026-10-01')
     expect(tokyoTime('2026-10-01', '09:30').toISOString()).toBe('2026-10-01T00:30:00.000Z')

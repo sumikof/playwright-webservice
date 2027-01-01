@@ -1,16 +1,17 @@
-import type { Definition, Values, Verdict } from '@pws/shared'
+import { type Definition, type Values, type Verdict } from '@pws/shared'
 import { and, eq, inArray, isNull, notInArray, sql } from 'drizzle-orm'
 import { assetRevision, planAsset, planItem, testPlan } from '../db/schema/index.js'
 import { referencedAssets } from '../verify/scope.js'
 import { audit, type Ctx, type Queryable, requireRole, type Tx } from './context.js'
-import { refreshBusinessDate } from './dates.js'
+import { type DatePlan, lastUsedDay, planDates, refreshBusinessDate } from './dates.js'
 import { requireEnvironment } from './environments.js'
 import { AppError, conflict, invalid, notFound, uniqueOr } from './errors.js'
 import { once } from './idempotency.js'
-import { type Assets, loadAssets } from './preflight.js'
+import { type Assets, checkSetup, loadAssets, loadTargets } from './preflight.js'
 import { freeze, lockRevisions } from './revisions.js'
 import { freezeAssets, type Planned, start, type StartResult } from './runs.js'
 import { definitionHash, loadExpanded, lockProcedures } from './specs.js'
+import { operationsIn } from './steps.js'
 
 export type PlanStatus = 'draft' | 'active' | 'closed'
 export type PlanView = {
@@ -105,7 +106,7 @@ export async function changePlanItems({ db, actor }: Ctx, projectId: string, id:
     if (input.addCaseIds.some((c) => !ids.has(c))) throw invalid('addCaseIds', '追加できないケースが含まれています。削除されたか、別のプロジェクトのものです')
     const add = await tx.execute<{ id: string }>(sql`
       insert into plan_item (project_id, plan_id, case_id) select ${projectId}, ${id}, x from unnest(${sql.param([...ids])}::uuid[]) x
-      on conflict (plan_id, case_id) do update set removed_at = null, version = plan_item.version + 1 where plan_item.removed_at is not null returning id`)
+      on conflict (plan_id, case_id) do update set removed_at = null, spec_revision_id = null, case_revision_id = null, version = plan_item.version + 1 where plan_item.removed_at is not null returning id`)
     const remove = input.removeCaseIds.length === 0 ? [] : await tx.update(planItem).set({ removedAt: new Date(), version: sql`${planItem.version} + 1` }).where(and(eq(planItem.planId, id), isNull(planItem.removedAt), inArray(planItem.caseId, input.removeCaseIds))).returning({ id: planItem.id })
     await audit(tx, actor, { action: 'plan.change_items', projectId, targetType: 'plan', targetId: id, detail: { added: add.rows.length, removed: remove.length, specs: input.addSpecIds } })
     return { added: add.rows.length, removed: remove.length }
@@ -168,11 +169,38 @@ async function loadPlanned(db: Queryable, planId: string, caseIds: readonly stri
   }
   const assetRevisions = frozen.map((f) => ({ id: f.id, type: f.type, code: (f.content as { code?: string }).code ?? '' }))
   const out: (Planned & { specId: string })[] = []
-  for (const [specId, list] of Map.groupBy(rows, (r) => r.spec_id)) {
-    const [spec] = await db.select({ content: assetRevision.content }).from(assetRevision).where(eq(assetRevision.id, list[0]!.spec_rev))
-    out.push({ specId, planId, def: spec!.content as Definition, specRevisionId: list[0]!.spec_rev, assets, assetRevisions, cases: list.map((r) => ({ id: r.case_id, itemId: r.item, revisionId: r.case_rev, values: r.content.values })) })
+  for (const [specRevisionId, list] of Map.groupBy(rows, (r) => r.spec_rev)) {
+    const [spec] = await db.select({ content: assetRevision.content }).from(assetRevision).where(eq(assetRevision.id, specRevisionId))
+    out.push({ specId: list[0]!.spec_id, planId, def: spec!.content as Definition, specRevisionId, assets, assetRevisions, cases: list.map((r) => ({ id: r.case_id, itemId: r.item, revisionId: r.case_rev, values: r.content.values })) })
   }
   return out
+}
+
+export interface PlanCheck {
+  /** いま固定している版で実行できるケースの数 */ total: number; executed: number
+  writes: { name: string; unclassified: boolean }[]; setup: { specId: string; level: 'error' | 'warning'; message: string }[]
+  /** 仕様ごとの、D0 からの日付。最も長いものを返す */ dates: DatePlan | null; dated: boolean
+}
+/** 実行の前に、固定した版と環境を調べる */
+export async function checkPlan(ctx: Ctx, projectId: string, id: string, input: { caseIds?: string[] | undefined; businessDate?: string | undefined }): Promise<PlanCheck> {
+  const { db } = ctx
+  await requireRole(db, ctx.actor, projectId, 'executor')
+  const plan = await getPlan(ctx, projectId, id)
+  const out: PlanCheck = { total: 0, executed: 0, writes: [], setup: [], dates: null, dated: false }
+  const writes = new Map<string, PlanCheck['writes'][number]>()
+  for (const g of await loadPlanned(db, id, input.caseIds)) {
+    const values = g.cases.map((c) => c.values)
+    if (!input.businessDate) await refreshBusinessDate(ctx, plan.environmentId, g.def, values, g.assets)
+    const dates = await planDates(db, plan.environmentId, g.def, values, g.assets, input.businessDate)
+    const targets = await loadTargets(db, projectId, plan.environmentId, operationsIn(g.def))
+    for (const t of targets.values()) if (t.sideEffect !== 'read') writes.set(t.name, { name: t.name, unclassified: t.sideEffect === 'unclassified' })
+    out.setup.push(...[...checkSetup(g.def, targets), ...dates.findings].map((f) => ({ specId: g.specId, level: f.level, message: f.message })))
+    out.total += g.cases.length
+    out.dated ||= lastUsedDay(g.def, values, g.assets) !== undefined
+    if ((dates.plan?.businessDays.length ?? 0) > (out.dates?.businessDays.length ?? 0)) out.dates = dates.plan!
+  }
+  const { rows } = await db.execute<{ n: number }>(sql`select count(distinct i.id)::int as n from plan_item i join execution e on e.plan_item_id = i.id where i.plan_id = ${id} and i.removed_at is null ${input.caseIds ? sql`and i.case_id = any(${sql.param(input.caseIds)}::uuid[])` : sql``}`)
+  return { ...out, executed: rows[0]!.n, writes: [...writes.values()] }
 }
 
 export interface PlanRunInput { caseIds?: string[] | undefined; fresh: boolean; businessDate?: string | undefined }
@@ -181,7 +209,7 @@ export type PlanRunResult = { batches: (StartResult & { specId: string })[]; /**
 export async function runPlan(ctx: Ctx, projectId: string, id: string, key: string, input: PlanRunInput): Promise<PlanRunResult> {
   const role = await requireRole(ctx.db, ctx.actor, projectId, 'executor')
   const plan = await getPlan(ctx, projectId, id)
-  if (!input.businessDate) for (const p of await loadPlanned(ctx.db, id, input.caseIds)) await refreshBusinessDate(ctx, plan.environmentId, p.def, p.cases.map((c) => c.values))
+  if (!input.businessDate) for (const p of await loadPlanned(ctx.db, id, input.caseIds)) await refreshBusinessDate(ctx, plan.environmentId, p.def, p.cases.map((c) => c.values), p.assets)
   return ctx.db.transaction((tx) => once(tx, ctx.actor, key, { plan: id, ...input }, async () => {
     const locked = await lockPlan(tx, projectId, id)
     if (locked.status !== 'active') throw new AppError('INVALID_STATE', locked.status === 'draft' ? '計画を開始してから実行してください' : '終了した計画は実行できません')

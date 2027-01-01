@@ -13,10 +13,12 @@ import pg from 'pg'
 import { createDb, migrationsFolder } from '../src/db/client.js'
 import * as s from '../src/db/schema/index.js'
 import { createQueue, enqueueWith, migrateQueue } from '../src/queue.js'
+import { createCalendar } from '../src/service/calendars.js'
 import { queryCases, updateCases } from '../src/service/cases.js'
 import type { Ctx } from '../src/service/context.js'
 import * as environments from '../src/service/environments.js'
-import { cancel, getAttempt, listAttempts, reconcile, startRun } from '../src/service/runs.js'
+import { cancel, confirmWait, getAttempt, listAttempts, reconcile, startRun } from '../src/service/runs.js'
+import { putSource, recordState } from '../src/service/state.js'
 import { SecretBox } from '../src/service/secret-box.js'
 import { createSpec, saveDefinition } from '../src/service/specs.js'
 
@@ -163,6 +165,43 @@ try {
   await reconcile(ctx, pid, stuck.id, { result: 'done', comment: '検証', output: { userName: 'テストユーザー' } })
   await until('確認後の終了', async () => (await latest(lost)).finishedAt !== null)
   check('確認して値を補えば、続きから終わる', (await latest(lost)).verdict === 'PASS')
+
+  // 2営業日のシナリオ。画面操作 → DB照会の結果を待つ → 翌営業日の照会 → 人の確認。待つ間に Worker を止める
+  const calendar = await createCalendar(ctx, pid, { name: '営業日', closedWeekdays: [0, 6], exceptions: [] })
+  await environments.updateEnvironment(ctx, pid, env.id, 1, { calendarId: calendar.id })
+  const today = (date: string) => recordState(ctx, pid, env.id, { kind: 'business_date', key: '', date, note: '' })
+  await putSource(ctx, pid, env.id, 'business_date', '', 0, { operationId: null, inputs: {}, valuePath: '', successValue: '' })
+  await today('2026-10-02')
+  const { id: flowId } = await createSpec(ctx, pid, { kind: 'scenario', folderId: null, code: 'SC', name: '登録から翌営業日まで' })
+  const three = { op: 'eq' as const, expected: { from: 'const' as const, value: { k: 'number' as const, v: '3' } } }
+  await saveDefinition(ctx, pid, flowId, 1, {
+    columns: [col('email', 'text', 'input'), col('min', 'number', 'input'), col('expUser', 'text', 'expected'), col('expCount', 'number', 'expected')],
+    steps: [
+      { key: 'login', name: 'ログイン', kind: 'operation', operationId: op('login'), inputs: { email: ref('input.email'), password: ref('env.pw') }, assertions: [] },
+      { key: 'arrive', name: '商品の追加待ち', kind: 'wait', condition: { all: [{ kind: 'query', operationId: op('products'), inputs: { minPrice: ref('input.min') }, until: { ...three, actual: ref('steps.arrive.rowCount') } }] }, assertions: [] },
+      { key: 'next', name: '翌営業日の照会', kind: 'operation', day: 1, operationId: op('products'), inputs: { minPrice: ref('input.min') }, assertions: [{ name: '件数', enabled: true, rule: { ...three, actual: ref('steps.next.rowCount') } }] },
+      { key: 'eye', name: '目視', kind: 'manual', day: 1, instruction: '帳票', requireComment: false, assertions: [] },
+    ] as StepDef[],
+  })
+  const [flow] = await addCases(flowId, [good]) as [string]
+  await startRun(ctx, pid, randomUUID(), { specId: flowId, environmentId: env.id, caseIds: [flow], fresh: false })
+  const stepOf = async (key: string) => (await latest(flow)).steps.find((x) => x.key === key)!
+  await until('照会を待つ状態', async () => (await stepOf('arrive')).waits[0]?.lastEvaluatedAt != null)
+  check('照会の結果が条件を満たすまで待つ', (await stepOf('arrive')).status === 'WAITING', (await stepOf('arrive')).waits[0]!.evidence?.message)
+  kill(worker)
+  const target = new DatabaseSync(demoDb)
+  target.exec(`insert into products (id, name, price) values (4, '商品D', 700)`)
+  target.close()
+  worker = startWorker()
+  await until('待機の成立', async () => (await stepOf('arrive')).status === 'COMPLETED', 60)
+  await until('業務日付の確認', async () => (await stepOf('next')).observedBusinessDate !== null)
+  check('待つ間に Worker が止まっても続き、業務日付が進むまで翌日の工程を送らない', (await stepOf('next')).status === 'READY', [(await latest(flow)).businessDays, (await stepOf('next')).reason])
+  await today('2026-10-05')
+  await until('人の確認', async () => (await stepOf('eye')).status === 'WAITING', 60)
+  await confirmWait(ctx, pid, (await stepOf('eye')).waits.find((w) => w.kind === 'manual')!.id, { result: 'ok', comment: '' })
+  await until('シナリオの終了', async () => (await latest(flow)).finishedAt !== null)
+  const ended = await latest(flow)
+  check('業務日付が進むと翌営業日（週末を除く）の工程が動き、人の確認で終わる', ended.verdict === 'PASS' && ended.steps[0]!.submissions.length === 1, ended.steps.map((x) => `${x.name} ${x.status}`))
 
   // 10,000件の開始と取消(Workerを止め、開始そのものの時間を測る)
   kill(worker)

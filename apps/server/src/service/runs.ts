@@ -1,15 +1,17 @@
 import { type AttemptStatus, conditionOf, type ControlIntent, type Definition, type Edge, edgesOf, type ProjectRole, type StepDef, type StepStatus, todayInTokyo, tokyoTime, type Values, type Verdict, waitMet } from '@pws/shared'
-import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNull, type SQL, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { appUser, artifact, assertionResult, assetRevision, attemptAsset, environment, execution, executionAttempt, operationContract, runBatch, runVariable, stepExecution, stepSubmission, testCase, testSpec, waitCondition } from '../db/schema/index.js'
 import { contentHash } from '../engine/contract.js'
-import { Attempt, gated, nest, notify, seconds, wake } from '../run/attempt.js'
+import { Attempt, nest, notify, seconds, wake } from '../run/attempt.js'
 import { type Evidence, finishWait, loadWaits } from '../run/wait.js'
+import { held, rouse } from '../run/wake.js'
 import { MASK } from '../verify/evaluate.js'
 import { inputFields } from '../verify/input.js'
 import { referencedAssets } from '../verify/scope.js'
 import { type CaseFilter, selectCaseStates } from './cases.js'
 import { audit, type Ctx, requireRole, type Tx } from './context.js'
+import { requireEnvironment } from './environments.js'
 import { AppError, invalid, notFound } from './errors.js'
 import { once } from './idempotency.js'
 import { type Assets, checkCase, checkSetup, type Finding, loadAssets, loadTargets, pickEnv } from './preflight.js'
@@ -33,9 +35,10 @@ export type StartResult = { batchId: string; started: number; skipped: { id: str
 
 export async function startRun(ctx: Ctx, projectId: string, key: string, input: StartInput): Promise<StartResult> {
   const role = await requireRole(ctx.db, ctx.actor, projectId, 'executor')
+  await requireEnvironment(ctx.db, projectId, input.environmentId)
   if (!input.businessDate) {
     const values = await ctx.db.select({ values: testCase.values }).from(testCase).where(and(eq(testCase.projectId, projectId), eq(testCase.specId, input.specId), input.caseIds ? sql`${testCase.id} = any(${sql.param(input.caseIds)}::uuid[])` : undefined))
-    await refreshBusinessDate(ctx, input.environmentId, (await loadExpanded(ctx.db, projectId, input.specId)).definition, values)
+    await refreshBusinessDate(ctx, input.environmentId, (await loadExpanded(ctx.db, projectId, input.specId)).definition, values, await loadAssets(ctx.db, projectId, input.environmentId))
   }
   return ctx.db.transaction((tx) => once(tx, ctx.actor, key, { run: projectId, ...input }, () => start(tx, ctx, role, projectId, key, input)))
 }
@@ -48,13 +51,14 @@ export interface Planned {
 
 export async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole, projectId: string, key: string, input: StartInput, planned?: Planned): Promise<StartResult> {
   const { specId, environmentId } = input
+  // 定義の保存と同じ順にロックする
+  await lockRevisions(tx, projectId)
+  await lockProcedures(tx, projectId)
   const [env] = await tx.select({ id: environment.id }).from(environment).where(and(eq(environment.projectId, projectId), eq(environment.id, environmentId), isNull(environment.archivedAt)))
   // 固定する途中で定義やケースが変わらないようにする
   const [spec] = await tx.select().from(testSpec).where(and(eq(testSpec.projectId, projectId), eq(testSpec.id, specId))).for('share')
   if (!env || !spec) throw notFound()
   if (spec.archivedAt && !planned) throw new AppError('INVALID_STATE', '保管済みのテスト仕様は実行できません')
-  await lockRevisions(tx, projectId)
-  await lockProcedures(tx, projectId)
 
   let ids = input.caseIds
   if (input.filter) {
@@ -74,7 +78,7 @@ export async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole,
   const { definition: def, issues } = planned ? { definition: planned.def, issues: [] } : await loadExpanded(tx, projectId, specId)
   const [targets, assets] = [await loadTargets(tx, projectId, environmentId, operationsIn(def)), planned?.assets ?? (await loadAssets(tx, projectId, environmentId))]
   const errors = (list: Finding[]): string[] => list.filter((f) => f.level === 'error').map((f) => f.message)
-  const { plan, findings } = await planDates(tx, environmentId, def, cases.map((c) => c.values), input.businessDate)
+  const { plan, findings } = await planDates(tx, environmentId, def, cases.map((c) => c.values), assets, input.businessDate)
   const setup = errors([...checkSetup(def, targets, issues), ...findings])
   if (setup.length > 0) throw new AppError('VALIDATION_FAILED', `実行できません。${setup.join('。')}`)
 
@@ -130,7 +134,7 @@ export async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole,
         ...(plan && { expectedBusinessDate: plan.businessDays[s.day ?? 0]!, plannedAt: tokyoTime(plan.plannedDays[s.day ?? 0]!) }),
         status: entries.has(s.key) ? 'READY' as const : 'BLOCKED' as const,
         // 操作の工程は wake が渡す。それ以外はジョブが失われても掃引が拾えるよう、期限を付ける
-        nextCheckAt: local.has(s.key) ? seconds(60) : null,
+        nextCheckAt: local.has(s.key) ? new Date() : null,
       }
     }))
     for (const part of chunks(steps)) {
@@ -161,22 +165,23 @@ const chunks = <T>(list: readonly T[], size = 2000): T[][] => Array.from({ lengt
 // ---- 進捗と一覧 ----
 
 export type BatchView = {
-  id: string; /** 1回の実行操作の対象は、1つのテスト仕様のケース */ specId: string; specName: string; environmentName: string; requestedBy: string; createdAt: Date
-  total: number; finished: number; needsAttention: number; verdicts: Partial<Record<Verdict, number>>
+  id: string; /** 1回の実行操作の対象は、1つのテスト仕様のケース */ specId: string; specKind: string; specName: string; environmentName: string; requestedBy: string; createdAt: Date
+  total: number; finished: number; needsAttention: number; /** 中断中で、終わっていない件数 */ paused: number; verdicts: Partial<Record<Verdict, number>>
 }
-export async function listBatches({ db, actor }: Ctx, projectId: string, q: { specId?: string | undefined; id?: string | undefined; limit: number }): Promise<BatchView[]> {
+export async function listBatches({ db, actor }: Ctx, projectId: string, q: { specId?: string | undefined; id?: string | undefined; open?: boolean | undefined; limit: number }): Promise<BatchView[]> {
   await requireRole(db, actor, projectId, 'viewer')
   const { rows } = await db.execute<Omit<BatchView, 'createdAt'> & { createdAt: string }>(sql`
-    select b.id, s.id as "specId", s.name as "specName", e.name as "environmentName", u.display_name as "requestedBy", b.created_at as "createdAt", t.total, t.finished, t.attention as "needsAttention", t.verdicts
+    select b.id, s.id as "specId", s.kind as "specKind", s.name as "specName", e.name as "environmentName", u.display_name as "requestedBy", b.created_at as "createdAt", t.total, t.finished, t.attention as "needsAttention", t.paused, t.verdicts
     from run_batch b join environment e on e.id = b.environment_id join app_user u on u.id = b.requested_by
     join lateral (select c.spec_id from execution_attempt a join execution x on x.id = a.execution_id join test_case c on c.id = x.case_id where a.batch_id = b.id limit 1) k on true
     join test_spec s on s.id = k.spec_id
     cross join lateral (
-      select coalesce(sum(n), 0)::int as total, coalesce(sum(n) filter (where done), 0)::int as finished, coalesce(sum(n) filter (where attention), 0)::int as attention,
-        coalesce(jsonb_object_agg(verdict, n) filter (where done), '{}') as verdicts
-      from (select a.verdict, a.finished_at is not null as done, a.status = 'RECONCILE' as attention, count(*)::int as n from execution_attempt a where a.batch_id = b.id group by 1, 2, 3) g) t
+      select coalesce(sum(n), 0)::int as total, coalesce(sum(n) filter (where done), 0)::int as finished, coalesce(sum(n) filter (where attention), 0)::int as attention, coalesce(sum(n) filter (where paused and not done), 0)::int as paused,
+        coalesce((select jsonb_object_agg(v.verdict, v.n) from (select f.verdict, count(*)::int as n from execution_attempt f where f.batch_id = b.id and f.finished_at is not null group by 1) v), '{}') as verdicts
+      from (select a.finished_at is not null as done, a.status = 'RECONCILE' as attention, a.intent = 'PAUSE' as paused, count(*)::int as n from execution_attempt a where a.batch_id = b.id group by 1, 2, 3) g) t
     where b.project_id = ${projectId}
       ${q.id ? sql`and b.id = ${q.id}` : sql``}
+      ${q.open ? sql`and exists (select 1 from execution_attempt o where o.batch_id = b.id and o.finished_at is null)` : sql``}
       ${q.specId ? sql`and k.spec_id = ${q.specId}` : sql``}
     order by b.created_at desc limit ${q.limit}`)
   return rows.map((r) => ({ ...r, createdAt: new Date(r.createdAt) }))
@@ -368,7 +373,10 @@ export async function retryStep(ctx: Ctx, projectId: string, stepId: string, inp
   await requireRole(ctx.db, ctx.actor, projectId, 'executor')
   await ctx.db.transaction(async (tx) => {
     const { a, step } = await lockStep(tx, ctx, projectId, stepId)
-    if (step.status !== 'ERROR' || a.row.intent !== 'RUN') throw new AppError('INVALID_STATE', 'やり直せるのは、エラーになった工程だけです')
+    if (step.status !== 'ERROR' || a.row.intent === 'CANCEL') throw new AppError('INVALID_STATE', 'やり直せるのは、エラーになった工程だけです')
+    if (a.row.intent === 'PAUSE' && !a.row.finishedAt) throw new AppError('INVALID_STATE', '中断しています。再開してから、やり直してください')
+    // 中断の途中でエラーになって終わった。やり直しは、続きを進める指示でもある
+    a.row.intent = 'RUN'
     if (step.outcomeUncertain && !input.confirmedNotExecuted) throw invalid('confirmedNotExecuted', '業務データが更新された可能性があります。未登録であることを確かめてください')
     // lockStep が実行をロックした後に調べる。同時に始まった新しい実行も見つかる
     const { rows: newer } = await tx.execute(sql`
@@ -387,19 +395,21 @@ export async function cancel(ctx: Ctx, projectId: string, target: { batchId: str
   return ctx.db.transaction(async (tx) => {
     const one = 'attemptId' in target
     const where = one ? eq(executionAttempt.id, target.attemptId) : eq(executionAttempt.batchId, target.batchId)
-    const rows = await tx.select({ id: executionAttempt.id, status: executionAttempt.status, startedAt: executionAttempt.startedAt, finishedAt: executionAttempt.finishedAt }).from(executionAttempt).where(and(eq(executionAttempt.projectId, projectId), where)).orderBy(executionAttempt.id).for('update')
+    const rows = await tx.select({ id: executionAttempt.id, finishedAt: executionAttempt.finishedAt }).from(executionAttempt).where(and(eq(executionAttempt.projectId, projectId), where)).orderBy(executionAttempt.id).for('update')
     if (rows.length === 0) throw notFound()
     const active = rows.filter((r) => !r.finishedAt)
     if (active.length === 0) throw new AppError('INVALID_STATE', 'すでに終わっています')
-    // まだ何も送っていない試行は件数が多いため、まとめて取り消す
-    const isUntouched = (r: (typeof rows)[number]): boolean => r.status === 'READY' || (r.status === 'PAUSED' && !r.startedAt)
-    const untouched = active.filter(isUntouched).map((r) => r.id)
-    if (untouched.length > 0) {
-      await tx.execute(sql`update step_execution set status = 'CANCELLED', reason = '利用者が取り消しました', next_check_at = null, finished_at = now(), version = version + 1 where attempt_id = any(${sql.param(untouched)}::uuid[])`)
-      await tx.execute(sql`update execution_attempt set intent = 'CANCEL', status = 'CANCELLED', finished_at = now(), version = version + 1 where id = any(${sql.param(untouched)}::uuid[])`)
-      await tx.execute(sql`update execution e set latest_verdict = 'PENDING', version = e.version + 1 from execution_attempt a where a.execution_id = e.id and a.id = any(${sql.param(untouched)}::uuid[])`)
-    }
-    for (const { id } of active.filter((r) => !isUntouched(r))) {
+    // 接続先で動いていない試行は件数が多いため、まとめて取り消す
+    const ids = active.map((r) => r.id)
+    const external = new Set((await tx.selectDistinct({ id: stepExecution.attemptId }).from(stepExecution).where(and(sql`${stepExecution.attemptId} = any(${sql.param(ids)}::uuid[])`, inArray(stepExecution.status, ['SUBMITTING', 'RUNNING'])))).map((r) => r.id))
+    const idle = sql`any(${sql.param(ids.filter((id) => !external.has(id)))}::uuid[])`
+    await tx.execute(sql`update step_execution set status = 'CANCELLED', outcome_uncertain = status = 'RECONCILE', reason = '利用者が取り消しました', next_check_at = null, finished_at = now(), version = version + 1 where attempt_id = ${idle} and status in ('BLOCKED', 'READY', 'WAITING', 'RECONCILE')`)
+    await tx.execute(sql`
+      update execution_attempt a set intent = 'CANCEL', status = 'CANCELLED', finished_at = now(), version = a.version + 1,
+        verdict = coalesce((select s.verdict from step_execution s where s.attempt_id = a.id and s.verdict in ('FAIL', 'ERROR', 'REVIEW') order by array_position(array['FAIL', 'ERROR', 'REVIEW'], s.verdict::text) limit 1), 'PENDING')
+      where a.id = ${idle}`)
+    await tx.execute(sql`update execution e set latest_verdict = a.verdict, first_verdict = case when e.first_verdict = 'PENDING' then a.verdict else e.first_verdict end, version = e.version + 1 from execution_attempt a where a.execution_id = e.id and a.id = ${idle}`)
+    for (const id of external) {
       const a = (await Attempt.lock(tx, ctx.settings, id))!
       a.row.intent = 'CANCEL'
       await a.commit()
@@ -416,30 +426,30 @@ export async function setPaused(ctx: Ctx, projectId: string, target: { batchId: 
   return ctx.db.transaction(async (tx) => {
     const one = 'attemptId' in target
     const t = executionAttempt
-    const rows = await tx.select({ id: t.id, status: t.status, startedAt: t.startedAt, finishedAt: t.finishedAt, intent: t.intent }).from(t).where(and(eq(t.projectId, projectId), one ? eq(t.id, target.attemptId) : eq(t.batchId, target.batchId))).orderBy(t.id).for('update')
+    const rows = await tx.select({ id: t.id, finishedAt: t.finishedAt, intent: t.intent }).from(t).where(and(eq(t.projectId, projectId), one ? eq(t.id, target.attemptId) : eq(t.batchId, target.batchId))).orderBy(t.id).for('update')
     if (rows.length === 0) throw notFound()
     const wanted = rows.filter((r) => !r.finishedAt && r.intent === (paused ? 'RUN' : 'PAUSE'))
     if (wanted.length === 0) throw new AppError('INVALID_STATE', paused ? '中断できる実行がありません。すでに終わったか、中断しています' : '中断している実行がありません')
-    // まだ始まっていない試行は件数が多いため、まとめて変える
-    const idle = wanted.filter((r) => !r.startedAt && (r.status === 'READY' || r.status === 'PAUSED')).map((r) => r.id)
-    if (idle.length > 0) await tx.update(t).set({ intent: paused ? 'PAUSE' : 'RUN', status: paused ? 'PAUSED' : 'READY', version: sql`${t.version} + 1` }).where(sql`${t.id} = any(${sql.param(idle)}::uuid[])`)
-    for (const { id } of wanted.filter((r) => !idle.includes(r.id))) {
-      const a = (await Attempt.lock(tx, ctx.settings, id))!
-      a.row.intent = paused ? 'PAUSE' : 'RUN'
-      await a.commit()
-    }
-    if (!paused) await kick(tx, ctx, wanted.map((r) => r.id))
+    const ids = wanted.map((r) => r.id)
+    const has = (...list: string[]): SQL => sql`exists (select 1 from step_execution s where s.attempt_id = ${t.id} and s.status::text = any(${sql.param(list)}))`
+    // deriveAttemptStatus と同じ。中断の間に終わった工程の続きは、再開の後に Worker が進める
+    const status = paused ? sql`case when ${has('SUBMITTING', 'RUNNING')} then 'PAUSING' else 'PAUSED' end`
+      : sql`case when ${has('RECONCILE')} then 'RECONCILE' when ${has('SUBMITTING', 'RUNNING')} then 'RUNNING'
+          when ${has('READY')} then case when ${has('WAITING', 'COMPLETED', 'ERROR', 'SKIPPED')} then 'RUNNING' else 'READY' end when ${has('WAITING')} then 'WAITING' else 'READY' end`
+    await tx.update(t).set({ intent: paused ? 'PAUSE' : 'RUN', status: sql`(${status})::attempt_status`, version: sql`${t.version} + 1` }).where(sql`${t.id} = any(${sql.param(ids)}::uuid[])`)
+    if (!paused) await kick(tx, ctx, ids)
     await audit(tx, ctx.actor, { action: paused ? 'run.pause' : 'run.resume', projectId, targetType: one ? 'attempt' : 'batch', targetId: one ? target.attemptId : target.batchId, detail: { attempts: wanted.length } })
     await notify(tx, projectId)
     return { changed: wanted.length }
   })
 }
 
-/** 起動できる工程を、もう一度Workerへ渡す */
+/** 再開した試行を、もう一度Workerへ渡す。中断の間に終わった工程の続きを進めるため、起動できる工程がない試行も1つは渡す */
 async function kick(tx: Tx, { settings }: Ctx, attemptIds: string[]): Promise<void> {
-  const ready = await tx.select().from(stepExecution).where(and(eq(stepExecution.status, 'READY'), sql`${stepExecution.attemptId} = any(${sql.param(attemptIds)}::uuid[])`))
-  await settings.enqueue(tx, ready.filter((s) => !s.endpointId || gated(s)).map((s) => s.id))
-  for (const id of new Set(ready.flatMap((s) => (s.endpointId && !gated(s) ? [s.endpointId] : [])))) await wake(tx, settings, id)
+  const mine = sql`any(${sql.param(attemptIds)}::uuid[])`
+  await rouse(tx, settings, sql`s.attempt_id = ${mine} and ((s.status = 'READY' and ${held}) or s.id in (select distinct on (x.attempt_id) x.id from step_execution x where x.attempt_id = ${mine} and x.status in ('BLOCKED', 'WAITING') order by x.attempt_id, x.id))`)
+  const endpoints = await tx.selectDistinct({ id: stepExecution.endpointId }).from(stepExecution).where(sql`${stepExecution.attemptId} = ${mine} and ${stepExecution.status} = 'READY' and ${stepExecution.endpointId} is not null`)
+  for (const { id } of endpoints) await wake(tx, settings, id!)
 }
 
 /** 人が確かめる条件を確定する。ほかの条件が残っていれば、続けて待つ */

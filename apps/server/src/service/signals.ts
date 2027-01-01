@@ -1,5 +1,6 @@
 import { and, desc, eq, sql } from 'drizzle-orm'
 import { externalSignal } from '../db/schema/index.js'
+import { rouse } from '../run/wake.js'
 import { audit, type Ctx, requireRole } from './context.js'
 import { requireEnvironment } from './environments.js'
 
@@ -13,12 +14,9 @@ export async function receiveSignal(ctx: Ctx, projectId: string, environmentId: 
     await requireEnvironment(tx, projectId, environmentId)
     const [row] = await tx.insert(externalSignal).values({ projectId, environmentId, key, ...input }).onConflictDoNothing().returning({ id: externalSignal.id })
     if (!row) return { duplicate: true }
-    const { rows } = await tx.execute<{ id: string }>(sql`
-      select s.id from step_execution s join execution_attempt a on a.id = s.attempt_id join execution e on e.id = a.execution_id
-      where a.project_id = ${projectId} and a.finished_at is null and e.environment_id = ${environmentId} and s.status = 'WAITING'
+    const waiting = await rouse(tx, settings, sql`a.project_id = ${projectId} and a.finished_at is null and e.environment_id = ${environmentId} and s.status = 'WAITING'
         and exists (select 1 from wait_condition w where w.step_execution_id = s.id and w.satisfied_at is null and w.kind = 'signal' and w.config->>'key' = ${key})`)
-    await settings.enqueue(tx, rows.map((r) => r.id))
-    await audit(tx, actor, { action: 'signal.receive', projectId, targetType: 'environment', targetId: environmentId, detail: { key, dedupeKey: input.dedupeKey, waiting: rows.length } })
+    await audit(tx, actor, { action: 'signal.receive', projectId, targetType: 'environment', targetId: environmentId, detail: { key, dedupeKey: input.dedupeKey, waiting } })
     return { duplicate: false }
   })
 }

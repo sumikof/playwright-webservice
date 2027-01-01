@@ -1,11 +1,12 @@
-import { ancestorsOf, type ColumnDef, type Deadline, type Definition, type Edge, edgesOf, type StepDef, type WaitCheck, type WaitRule } from '@pws/shared'
-import { type ReactNode, useCallback, useMemo } from 'react'
+import { ancestorsOf, type ColumnDef, type Deadline, type Definition, type Edge, edgesOf, normalizeSteps, type StepDef, type WaitCheck, type WaitRule } from '@pws/shared'
+import { type ReactNode, useCallback, useMemo, useState } from 'react'
 import { api } from '../api'
 import { useLoad } from '../useLoad'
 import type { Spec, SpecSummary } from './api'
 import { BindingField, type Source } from './BindingField'
 import { CheckFields, newCheck } from './CheckFields'
 import { type Catalog, columnType, type Contracts, inputsOf, outputsOf } from './contracts'
+import { branches } from './FlowChart'
 import { uniqueKey } from './OperationPicker'
 
 type Of<K extends StepDef['kind']> = StepDef & { kind: K }
@@ -27,15 +28,38 @@ export const procedureOutputs = (spec: Spec | undefined): string[] => spec?.step
 
 // ---- 順序と営業日 ----
 
-/** 依存を省略した工程を、削除や入れ替えの前に明示する必要があるかを含めて、工程を取り除く */
+/** 省略した依存を書き出す。並べ替えや削除で、つながりが変わらないようにする */
+const explicit = (steps: readonly StepDef[]): StepDef[] => { const edges = edgesOf(steps); return steps.map((s) => ({ ...s, after: edges.get(s.key)! })) }
+
+/** 取り除いた工程を待っていた工程は、その前の工程を待つ */
 export function removeStep(steps: readonly StepDef[], key: string): StepDef[] {
   const gone = edgesOf(steps).get(key)!
-  return steps.filter((s) => s.key !== key).map((s) => {
-    if (!s.after?.some((e) => e.key === key)) return s
-    const after = s.after.flatMap((e) => (e.key === key ? gone : [e]))
+  return normalizeSteps(explicit(steps).filter((s) => s.key !== key).map((s) => {
+    const after = s.after!.flatMap((e) => (e.key === key ? gone : [e]))
     return { ...s, after: after.filter((e, i) => after.findIndex((x) => x.key === e.key && x.branch === e.branch) === i) }
-  })
+  }))
 }
+
+/** 並べ替える。一列の手順は動く順も変わり、分岐や並行のある手順は、つながりを保って表示の順だけを変える */
+export function moveStep(steps: readonly StepDef[], from: number, to: number): StepDef[] {
+  const linear = !branches(steps)
+  const next = linear ? steps.map(({ after: _, ...s }) => s as StepDef) : explicit(steps)
+  next.splice(to, 0, ...next.splice(from, 1))
+  return normalizeSteps(next)
+}
+
+/** 枝の名前を変えたら、その枝に続く工程も合わせる */
+export function renameBranch(steps: readonly StepDef[], key: string, from: string, to: string): StepDef[] {
+  return steps.map((s): StepDef => s.key === key && s.kind === 'branch'
+    ? { ...s, cases: s.cases.map((c) => (c.branch === from ? { ...c, branch: to } : c)), otherwise: s.otherwise === from ? to : s.otherwise }
+    : s.after ? { ...s, after: s.after.map((e) => (e.key === key && e.branch === from ? { ...e, branch: to } : e)) } : s)
+}
+
+/** 分岐に続くのに、どの枝かが決まっていない工程 */
+export const lacksBranch = (steps: readonly StepDef[], key: string): boolean => edgesOf(steps).get(key)!.some((e) => {
+  const from = steps.find((s) => s.key === e.key)
+  return from?.kind === 'branch' && ![...from.cases.map((c) => c.branch), from.otherwise].includes(e.branch ?? '')
+})
 
 export function Order({ steps, index, days, onChange }: { steps: readonly StepDef[]; index: number; days: boolean; onChange: (s: StepDef) => void }): ReactNode {
   const step = steps[index]!
@@ -60,7 +84,7 @@ export function Order({ steps, index, days, onChange }: { steps: readonly StepDe
         {index > 0 && <option value="first">最初から（ほかと並行）</option>}
         {options.length > 0 && <option value="chosen">工程を選ぶ…</option>}
       </select></label>
-      {previous?.kind === 'branch' && mode === 'previous' && <span className="bad">分岐の後は、「工程を選ぶ」で枝を指定してください</span>}
+      {lacksBranch(steps, step.key) && <span className="bad">分岐の後は、「工程を選ぶ」でどの枝に続くかを指定してください</span>}
       {mode === 'chosen' && (
         <fieldset className="plain picks" aria-label="先に終わる工程">
           {options.map(({ label, ...e }) => <label key={`${e.key}/${e.branch}`} className="check"><input type="checkbox" checked={has(e)} onChange={() => set(has(e) ? step.after!.filter((x) => !(x.key === e.key && (x.branch ?? '') === (e.branch ?? ''))) : [...step.after!.filter((x) => x.key !== e.key), e])} />{label}</label>)}
@@ -87,8 +111,19 @@ export function DeadlineField({ value, day, onChange }: { value: Deadline | unde
 
 // ---- 種類ごとの内容 ----
 
-export function BranchEditor({ projectId, step, sources, onChange }: { projectId: string; step: Of<'branch'>; sources: readonly Source[]; onChange: (s: StepDef) => void }): ReactNode {
+function BranchName({ label, value, others, onRename }: { label: string; value: string; others: readonly string[]; onRename: (to: string) => void }): ReactNode {
+  const [text, setText] = useState(value)
+  const name = text.trim()
+  const problem = name === '' ? '枝の名前を入力してください' : others.includes(name) ? '同じ名前の枝があります' : undefined
+  return <>
+    <input aria-label={label} aria-invalid={problem !== undefined} value={text} onChange={(e) => setText(e.target.value)} onBlur={() => { if (!problem && name !== value) onRename(name) }} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.blur() } }} />
+    {problem && <small className="bad">{problem}。「{value}」のままです</small>}
+  </>
+}
+
+export function BranchEditor({ projectId, step, sources, onChange, onRename }: { onRename: (from: string, to: string) => void; projectId: string; step: Of<'branch'>; sources: readonly Source[]; onChange: (s: StepDef) => void }): ReactNode {
   const names = new Set([...step.cases.map((c) => c.branch), step.otherwise])
+  const name = (label: string, value: string): ReactNode => <BranchName key={value} {...{ label, value }} others={[...names].filter((n) => n !== value)} onRename={(to) => onRename(value, to)} />
   const patch = (k: number, p: Partial<Of<'branch'>['cases'][number]>): void => onChange({ ...step, cases: step.cases.map((c, i) => (i === k ? { ...c, ...p } : c)) })
   return <>
     <h3>分岐</h3>
@@ -98,12 +133,12 @@ export function BranchEditor({ projectId, step, sources, onChange }: { projectId
       <tbody>
         {step.cases.map((c, k) => (
           <tr key={k}>
-            <td><input aria-label={`枝${k + 1}の名前`} value={c.branch} onChange={(e) => patch(k, { branch: e.target.value })} /></td>
+            <td>{name(`枝${k + 1}の名前`, c.branch)}</td>
             <CheckFields {...{ projectId, sources }} label={`枝${k + 1}の`} rule={c.when} onChange={(when) => patch(k, { when })} />
             <td className="actions"><button type="button" aria-label={`枝${k + 1}を削除`} disabled={step.cases.length === 1} onClick={() => onChange({ ...step, cases: step.cases.filter((_, i) => i !== k) })}>削除</button></td>
           </tr>
         ))}
-        <tr><td><input aria-label="どれにも当てはまらない枝の名前" value={step.otherwise} onChange={(e) => onChange({ ...step, otherwise: e.target.value })} /></td><td colSpan={5} className="muted">どれにも当てはまらないとき</td></tr>
+        <tr><td>{name('どれにも当てはまらない枝の名前', step.otherwise)}</td><td colSpan={5} className="muted">どれにも当てはまらないとき</td></tr>
       </tbody>
     </table>
     <button type="button" onClick={() => { let n = step.cases.length + 1; while (names.has(`枝${n}`)) n++; onChange({ ...step, cases: [...step.cases, { branch: `枝${n}`, when: newCheck(sources) }] }) }}>＋ 枝</button>

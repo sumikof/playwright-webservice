@@ -1,9 +1,13 @@
 import { OpenAPIHono, z } from '@hono/zod-openapi'
 import type { Context } from 'hono'
+import { ja } from 'zod/locales'
 import type { Db } from '../db/client.js'
 import type { Ctx, Settings } from '../service/context.js'
 import type { Session } from '../service/auth.js'
 import { AppError } from '../service/errors.js'
+
+// 個別に文を決めていない誤りも、日本語で示す
+z.config(ja())
 
 export type Env = { Variables: { requestId: string; session: Session; db: Db; settings: Settings } }
 export type App = OpenAPIHono<Env>

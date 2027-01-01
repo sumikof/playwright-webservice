@@ -34,6 +34,15 @@ const openScenario = z.object({
   attemptId: uuid, stepId: uuid, caseId: uuid, specId: uuid, specName: z.string(), caseCode: z.string(), caseName: z.string(), environmentName: z.string(), status: z.string(),
   stepName: z.string(), stepStatus: z.string(), message: z.string().nullable(), businessDate: z.string().nullable(), plannedAt: timestamp.nullable(), requestedBy: z.string(),
 }).openapi('OpenScenario')
+/** 再帰で処理する前に、深さを確かめる */
+function isDeep(v: unknown): boolean {
+  let level = [v]
+  for (let depth = 0; level.length > 0; depth++) {
+    if (depth > 20) return true
+    level = level.flatMap((x) => (typeof x === 'object' && x !== null ? Object.values(x) : []))
+  }
+  return false
+}
 const planInput = z.object({ code: z.string().trim().regex(/^[\p{L}\p{N}_.-]{1,60}$/u, '文字、数字と _ . - を使い、60文字以内で入力してください'), name, environmentId: uuid, targetBuild: z.string().trim().max(200).nullable(), startsOn: day.nullable(), endsOn: day.nullable() })
 const plan = planInput.extend({ id: uuid, environmentName: z.string(), status: z.enum(['draft', 'active', 'closed']), version: z.number(), items: z.number(), unfrozen: z.number(), outdated: z.number() }).openapi('Plan')
 const planItem = z.object({
@@ -82,7 +91,7 @@ export function scenarioRoutes(app: App): void {
     await state.recordState(ctxOf(c), pid, id, c.req.valid('json'))
     return c.body(null, 204)
   })
-  app.openapi(createRoute({ method: 'post', path: `${P}/environments/{id}/state/refresh`, summary: '照会で取得し直す', request: { params: param, body: body(z.object({ kind: stateKind, key: batchKey.default(''), date: day.optional() })) }, responses: ok(reading) }), async (c) => {
+  app.openapi(createRoute({ method: 'post', path: `${P}/environments/{id}/state/refresh`, summary: '照会で取得し直す', request: { params: param, body: body(z.object({ kind: stateKind, key: batchKey.default(''), date: day.optional() }).refine((v) => v.kind !== 'batch' || v.date, { path: ['date'], message: 'バッチは、業務日付を指定してください' })) }, responses: ok(reading) }), async (c) => {
     const { pid, id } = c.req.valid('param')
     return c.json(await state.refreshState(ctxOf(c), pid, id, c.req.valid('json')), 200)
   })
@@ -90,7 +99,7 @@ export function scenarioRoutes(app: App): void {
   // ---- 外部通知 ----
   app.openapi(createRoute({
     method: 'post', path: `${P}/environments/{id}/signals/{key}`, summary: '外部からの完了通知。待機より先に届いてもよい。同じ dedupeKey の二度目は無視する',
-    request: { params: param.extend({ key: signalKey }), body: body(z.object({ dedupeKey: z.string().min(1).max(200), payload: z.record(z.string(), z.unknown()).default({}).refine((v) => JSON.stringify(v).length <= 10_000, '内容は1万文字までです') })) },
+    request: { params: param.extend({ key: signalKey }), body: body(z.object({ dedupeKey: z.string().min(1).max(200), payload: z.record(z.string(), z.unknown()).default({}).refine((v) => !isDeep(v), '入れ子は20段までです').refine((v) => isDeep(v) || JSON.stringify(v).length <= 10_000, '内容は1万文字までです') })) },
     responses: ok(z.object({ duplicate: z.boolean() })),
   }), async (c) => {
     const { pid, id, key } = c.req.valid('param')
@@ -139,6 +148,16 @@ export function scenarioRoutes(app: App): void {
   app.openapi(createRoute({ method: 'post', path: `${P}/plans/{id}/freeze`, summary: '現在の内容を計画の版として固定する。最初の1回で計画を開始し、その後は改訂の取り込みになる', request: { params: param, headers: ifMatch }, responses: ok(z.object({ version: z.number(), changed: z.number() })) }), async (c) => {
     const { pid, id } = c.req.valid('param')
     return c.json(await plans.freezePlan(ctxOf(c), pid, id, versionOf(c.req.valid('header'))), 200)
+  })
+  app.openapi(createRoute({
+    method: 'post', path: `${P}/plans/{id}/check`, summary: '実行する前に、固定した版と環境を調べる', request: { params: param, body: body(z.object({ caseIds: z.array(uuid).min(1).max(20_000).optional(), businessDate: day.optional() })) },
+    responses: ok(z.object({
+      total: z.number(), executed: z.number().openapi({ description: 'この計画で、すでに実行したことのある件数' }), writes: z.array(z.object({ name: z.string(), unclassified: z.boolean() })), setup: z.array(z.object({ specId: uuid, level: z.enum(['error', 'warning']), message: z.string() })),
+      dates: z.object({ businessDays: z.array(z.string()), plannedDays: z.array(z.string()) }).nullable(), dated: z.boolean(),
+    })),
+  }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    return c.json(await plans.checkPlan(ctxOf(c), pid, id, c.req.valid('json')), 200)
   })
   app.openapi(createRoute({
     method: 'post', path: `${P}/plans/{id}/run`, summary: '固定した版で実行する', request: { params: param, headers: idempotencyKey, body: body(z.object({ caseIds: z.array(uuid).min(1).max(20_000).optional(), fresh: z.boolean().default(false), businessDate: day.optional() })) },

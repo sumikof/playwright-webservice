@@ -95,7 +95,7 @@ export async function checkSteps(db: Queryable, projectId: string, def: Definiti
   })
   if (kind === 'integration' && def.steps.some((s) => s.day || s.kind === 'wait' || s.kind === 'manual')) add('steps', '営業日・待機・人の確認は、業務シナリオでだけ使えます')
   // 入力の不足は、作りかけでも保存できるよう実行前検査で示す
-  for (const e of expand(def, procedures).issues) if (/自分自身|入れ子|を超えます/.test(e.message)) add(`steps.${index.get(e.key.split('/')[0]!) ?? 0}.procedureId`, e.message)
+  for (const e of expand(def, procedures).issues) if (/自分自身|入れ子|を超えます|機密の入力/.test(e.message)) add(`steps.${index.get(e.key.split('/')[0]!) ?? 0}.procedureId`, e.message)
   if (def.steps.length > MAX_STEPS) add('steps', `工程は${MAX_STEPS}件までです`)
   return issues
 }

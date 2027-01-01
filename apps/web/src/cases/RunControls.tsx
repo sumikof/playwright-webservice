@@ -4,27 +4,27 @@ import { api, ApiError, messageOf } from '../api'
 import { usePersisted } from '../persist'
 import type { TableActions } from '../table/TableEditor'
 import { useLoad } from '../useLoad'
-import { dayText } from '../format'
 import { VerdictBadge } from '../Verdict'
 import type { CaseRow } from './CaseWorkspace'
+import { type Dates, StartDate, useStartCheck } from './startCheck'
 
 interface Finding { level: 'error' | 'warning'; at: string; message: string }
-interface Check { total: number; runnable: number; writes: { name: string; unclassified: boolean }[]; setup: Finding[]; cases: { id: string; findings: Finding[] }[]; dates: { businessDays: string[]; plannedDays: string[] } | null }
+interface Check { total: number; runnable: number; writes: { name: string; unclassified: boolean }[]; setup: Finding[]; cases: { id: string; findings: Finding[] }[]; dates: Dates | null }
 /** 開始日の業務日付が決まらないときは、確認の画面で入力できるようにする */
 const needsDate = (check: Check): boolean => check.dates !== null || check.setup.some((f) => f.message.includes('開始日（D0）'))
-interface Batch { id: string; environmentName: string; requestedBy: string; total: number; finished: number; needsAttention: number; verdicts: Partial<Record<Verdict, number>> }
+interface Batch { id: string; environmentName: string; requestedBy: string; total: number; finished: number; needsAttention: number; paused: number; verdicts: Partial<Record<Verdict, number>> }
 
 /** これ以上の件数は、押し間違いを防ぐため件数を示して確かめる */
 const CONFIRM_FROM = 100
 
 export function RunControls({ projectId, specId, rows, tick, scenario = false, actions: { targets, save, notify }, busy }: { scenario?: boolean; projectId: string; specId: string; rows: readonly CaseRow[]; tick: number; actions: TableActions; busy: boolean }): ReactNode {
   const { data: environments } = useLoad(useCallback((signal: AbortSignal) => api<{ items: { id: string; name: string }[] }>('GET', `/projects/${projectId}/environments`, { signal }), [projectId]))
-  const batches = useLoad(useCallback((signal: AbortSignal) => api<{ items: Batch[] }>('GET', `/projects/${projectId}/batches?specId=${specId}&limit=5`, { signal }), [projectId, specId]))
+  const batches = useLoad(useCallback((signal: AbortSignal) => api<{ items: Batch[] }>('GET', `/projects/${projectId}/batches?specId=${specId}&open=true&limit=20`, { signal }), [projectId, specId]))
   const { reload } = batches
   useEffect(() => { if (tick > 0) reload() }, [tick, reload])
   const [stored, setEnvironment] = usePersisted<string>(`run.environment.${projectId}`, '')
   const [working, setWorking] = useState(false)
-  const [confirming, setConfirming] = useState<{ ids: string[]; check: Check; businessDate?: string }>()
+  const [confirming, setConfirming] = useState<{ ids: string[]; check: Check }>()
 
   const list = environments?.items ?? []
   const env = list.find((e) => e.id === stored) ?? list[0]
@@ -56,11 +56,12 @@ export function RunControls({ projectId, specId, rows, tick, scenario = false, a
       setWorking(false)
     }
   }
-  const request = (ids: string[], businessDate?: string): Promise<void> => guard(async () => {
+  const inspect = (environmentId: string, ids: string[], businessDate?: string): Promise<Check> => api<Check>('POST', `/projects/${projectId}/specs/${specId}/check`, { body: { environmentId, caseIds: ids, ...(businessDate && { businessDate }) } })
+  const request = (ids: string[]): Promise<void> => guard(async () => {
     if (!(await save())) return
-    const check = await api<Check>('POST', `/projects/${projectId}/specs/${specId}/check`, { body: { environmentId: env!.id, caseIds: ids, ...(businessDate && { businessDate }) } })
+    const check = await inspect(env!.id, ids)
     const repeated = check.writes.length > 0 && ids.some((id) => executed.has(id))
-    if (check.setup.length > 0 || check.cases.length > 0 || repeated || needsDate(check) || ids.length >= CONFIRM_FROM) setConfirming({ ids, check, ...(businessDate && { businessDate }) })
+    if (check.setup.length > 0 || check.cases.length > 0 || repeated || needsDate(check) || ids.length >= CONFIRM_FROM) setConfirming({ ids, check })
     else await start(ids, false)
   })
   const off = busy || working || !env
@@ -78,7 +79,7 @@ export function RunControls({ projectId, specId, rows, tick, scenario = false, a
           <progress max={b.total} value={b.finished} />{b.environmentName} {b.finished.toLocaleString()} / {b.total.toLocaleString()}件
           {(['FAIL', 'ERROR'] as const).map((v) => b.verdicts[v] ? <span key={v} className="count"><VerdictBadge verdict={v} />{b.verdicts[v]}</span> : null)}
           {b.needsAttention > 0 && <span className="bad">結果確認 {b.needsAttention}</span>}
-          {scenario && ([['pause', '中断'], ['resume', '再開']] as const).map(([action, label]) => <button key={action} disabled={working} title={action === 'pause' ? '続きから再開できます。送信済みの操作は、結果を受け取ってから止まります' : '中断したところから続けます'} onClick={() => void guard(async () => {
+          {scenario && ([['pause', '中断'], ['resume', '再開']] as const).filter(([action]) => (action === 'resume' ? b.paused > 0 : b.finished + b.paused < b.total)).map(([action, label]) => <button key={action} disabled={working} title={action === 'pause' ? '続きから再開できます。送信済みの操作は、結果を受け取ってから止まります' : '中断したところから続けます'} onClick={() => void guard(async () => {
             const { changed } = await api<{ changed: number }>('POST', `/projects/${projectId}/batches/${b.id}/${action}`)
             notify({ text: `${changed.toLocaleString()}件を${label}しました`, tone: 'info' })
           })}>{label}</button>)}
@@ -87,15 +88,17 @@ export function RunControls({ projectId, specId, rows, tick, scenario = false, a
           }}>取消</button>
         </span>
       ))}
-      {confirming && env && <Confirm {...confirming} environment={env.name} rows={rows} repeated={confirming.ids.filter((id) => executed.has(id)).length} onClose={() => setConfirming(undefined)} onStart={(fresh) => { const { ids, businessDate } = confirming; setConfirming(undefined); void guard(() => start(ids, fresh, businessDate)) }} onDate={(date) => request(confirming.ids, date)} />}
+      {confirming && env && <Confirm {...confirming} environment={env.name} rows={rows} repeated={confirming.ids.filter((id) => executed.has(id)).length} onClose={() => setConfirming(undefined)} onStart={(fresh, businessDate) => { const { ids } = confirming; setConfirming(undefined); void guard(() => start(ids, fresh, businessDate)) }} inspect={(date) => inspect(env.id, confirming.ids, date)} />}
     </>
   )
 }
 
-function Confirm({ check, environment, rows, repeated, businessDate, onDate, onStart, onClose }: { businessDate?: string; onDate: (date: string | undefined) => Promise<void>; check: Check; environment: string; rows: readonly CaseRow[]; repeated: number; onStart: (fresh: boolean) => void; onClose: () => void }): ReactNode {
+function Confirm({ check: first, environment, rows, repeated, inspect, onStart, onClose }: { inspect: (date?: string) => Promise<Check>; check: Check; environment: string; rows: readonly CaseRow[]; repeated: number; onStart: (fresh: boolean, businessDate?: string) => void; onClose: () => void }): ReactNode {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => ref.current?.showModal(), [])
   const [fresh, setFresh] = useState(false)
+  const date = useStartCheck(inspect, first)
+  const { check } = date
   const codes = new Map(rows.map((r) => [r.id, r.cells.code?.k === 'text' ? r.cells.code.v : '（ID未設定）']))
   const blocked = check.cases.filter((c) => c.findings.some((f) => f.level === 'error'))
   const warned = check.cases.length - blocked.length
@@ -105,13 +108,7 @@ function Confirm({ check, environment, rows, repeated, businessDate, onDate, onS
     <dialog ref={ref} className="dialog" aria-label="実行の確認" onCancel={onClose}>
       <h2>{environment} で{check.runnable.toLocaleString()}件を実行します</h2>
       {check.setup.map((f) => <p key={f.message} className={f.level === 'error' ? 'bad' : 'muted'}>{f.message}</p>)}
-      {needsDate(check) && (
-        <section aria-label="日付の予定">
-          <label>開始日（D0）の業務日付 <input type="date" defaultValue={businessDate ?? check.dates?.businessDays[0] ?? ''} key={businessDate ?? check.dates?.businessDays[0]} onChange={(e) => e.target.value && void onDate(e.target.value)} /></label>
-          {businessDate ? <button onClick={() => void onDate(undefined)}>環境の業務日付に合わせる</button> : check.dates && <small className="muted">環境の現在の業務日付です</small>}
-          {check.dates && <div className="scroll small"><table><thead><tr><th>営業日</th><th>業務日付</th><th>実施の予定</th></tr></thead><tbody>{check.dates.businessDays.map((d, i) => <tr key={d}><td>D{i}</td><td>{dayText(d)}</td><td>{dayText(check.dates!.plannedDays[i]!)}</td></tr>)}</tbody></table></div>}
-        </section>
-      )}
+      {(needsDate(check) || needsDate(first)) && <StartDate value={date} />}
       {check.writes.length > 0 && <p>業務データを更新する操作: <b>{check.writes.map((w) => `${w.name}${w.unclassified ? '（未分類）' : ''}`).join('、')}</b></p>}
       {repeated > 0 && check.writes.length > 0 && <p className="bad">{repeated.toLocaleString()}件は実行済みです。もう一度更新するため、同じデータが二重に登録されることがあります</p>}
       {blocked.length > 0 && <p className="bad">入力に問題がある{blocked.length.toLocaleString()}件は実行しません</p>}
@@ -120,7 +117,7 @@ function Confirm({ check, environment, rows, repeated, businessDate, onDate, onS
         <ul className="reasons">{reasons.slice(0, 20).map((g) => <li key={`${g[0]!.level}${g[0]!.message}`}>{g[0]!.message}<small className="muted">　{g.length.toLocaleString()}件: {g.slice(0, 5).map((f) => codes.get(f.id)).join('、')}{g.length > 5 && ' ほか'}</small></li>)}</ul>
       )}
       {repeated > 0 && <label className="check"><input type="checkbox" checked={fresh} onChange={(e) => setFresh(e.target.checked)} />再実行ではなく、新しい実行として数え直す（初回の結果を今回のものにする）</label>}
-      <div className="line end"><button onClick={onClose}>やめる</button><button className="primary" autoFocus disabled={check.runnable === 0} onClick={() => onStart(fresh)}>{check.runnable.toLocaleString()}件を実行する</button></div>
+      <div className="line end"><button onClick={onClose}>やめる</button><button className="primary" autoFocus disabled={check.runnable === 0 || date.pending} onClick={() => onStart(fresh, date.businessDate)}>{check.runnable.toLocaleString()}件を実行する</button></div>
     </dialog>
   )
 }
