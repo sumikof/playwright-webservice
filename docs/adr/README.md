@@ -11,3 +11,4 @@
 | [0005](0005-mcp-transport.md) | MCP はステートレス | 採用 |
 | [0006](0006-test-case-and-dataset.md) | テストケース1行に値を持たせる | 採用 |
 | [0007](0007-execution-state-model.md) | 実行状態と判定のモデル | 採用（利用者承認） |
+| [0008](0008-excel-library.md) | Excel の読み書きを自作する（ZIPとXMLの解析はライブラリ） | 承認待ち（Q-15） |
