@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect } from 'vitest'
 import { Engine, type TIMING } from '../src/run/engine.js'
-import { addOrderOperations, type FakeEngine, startFakeEngine } from './fake-engine.js'
+import { addOrderOperations, addStateQueries, type FakeEngine, startFakeEngine } from './fake-engine.js'
 import { createHarness, createTestDb, jobs, settings } from './harness.js'
 
 export const text = (v: string) => ({ k: 'text', v })
@@ -19,17 +19,7 @@ export async function createScenarioWorld() {
   const h = createHarness(t)
   const api: FakeEngine = await startFakeEngine()
   addOrderOperations(api)
-  /** 対象システムの状態。日付の書式は、よくある YYYYMMDD とする */
-  const target = { businessDate: '20261001', batches: new Map<string, string>() }
-  const rowsOf = (properties: object) => ({ type: 'array', items: { type: 'object', properties } })
-  api.queries.set('business-date', { summary: '業務日付', input: { type: 'object', properties: {} }, data: rowsOf({ business_date: { type: 'string' } }) })
-  api.queries.set('batch-status', { summary: 'バッチの状態', input: { type: 'object', properties: { batch: { type: 'string' }, date: { type: 'string' } }, required: ['batch', 'date'] }, data: rowsOf({ status: { type: 'string' } }) })
-  const orders = api.behaviour.query
-  api.behaviour.query = (id, p) => {
-    if (id === 'business-date') return [{ business_date: target.businessDate }]
-    if (id === 'batch-status') { const status = target.batches.get(`${p.batch}:${p.date}`); return status ? [{ status }] : [] }
-    return orders(id, p)
-  }
+  const target = addStateQueries(api)
   const engineWith = (timing: Partial<typeof TIMING> = {}): Engine => new Engine({ db: t.db, settings, timing: { ...FAST, ...timing } })
   const engine = engineWith()
   const drain = async (until: () => boolean | Promise<boolean> = () => false, max = 2000): Promise<void> => {

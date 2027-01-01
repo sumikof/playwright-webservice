@@ -18,20 +18,28 @@ import { ResultPanel } from './ResultPanel'
 import { RunControls } from './RunControls'
 import { useRunEvents } from './runEvents'
 import { SpecTree } from './SpecTree'
-import { Steps } from './Steps'
+import { AddToPlan } from '../plans/AddToPlan'
+import { ScenarioProgress } from '../scenario/ScenarioProgress'
+import { Revisions, type Usage, Usages } from './Revisions'
+import { type SpecKind, Steps } from './Steps'
 
 type State = Omit<CaseState, 'id'>
 export type CaseRow = TableRow<State>
 /** 最新結果が、現在の内容ではなく編集前の内容に対するものか。未保存の編集も含める */
 export const isStale = (r: CaseRow): boolean => r.state.attempts > 0 && !r.state.running && (r.state.stale || (r.saved !== null && r.saved !== r.cells))
 
-const TABS = [['cases', 'ケース'], ['steps', '手順と検証'], ['columns', '列の定義']] as const
-type Tab = (typeof TABS)[number][0]
+const TAB_TEXT = { progress: '進行状況', cases: 'ケース', steps: '手順と検証', columns: '列の定義', usages: '利用箇所', revisions: '版の履歴' }
+type Tab = keyof typeof TAB_TEXT
+const TABS: Record<SpecKind, Tab[]> = {
+  integration: ['cases', 'steps', 'columns', 'revisions'], scenario: ['cases', 'progress', 'steps', 'columns', 'revisions'], procedure: ['steps', 'columns', 'usages', 'revisions'],
+}
 
-export function CaseWorkspace({ projectId, role, rowHeight, specId, onSelect }: { projectId: string; role: ProjectRole; rowHeight: number; specId: string | undefined; onSelect: (id: string | undefined, replace?: boolean) => void }): ReactNode {
+export function CaseWorkspace({ projectId, role, rowHeight, specId, caseId, onSelect, kind = 'integration', head }: { kind?: SpecKind; /** 進行状況を開くケース */ caseId?: string | undefined; /** ツリーの上に置くもの */ head?: ReactNode; projectId: string; role: ProjectRole; rowHeight: number; specId: string | undefined; onSelect: (id: string | undefined, replace?: boolean) => void }): ReactNode {
   const canEdit = hasRole(role, 'designer')
   const [refresh, setRefresh] = useState(0)
-  const [tab, setTab] = useState<Tab>('cases')
+  const [tab, setTab] = useState<Tab>(caseId ? 'progress' : TABS[kind][0]!)
+  const [watching, setWatching] = useState(caseId)
+  if (caseId && caseId !== watching) { setWatching(caseId); setTab('progress') }
   const { data, error, reload } = useLoad(useCallback(
     async (signal: AbortSignal) => (specId ? api<Spec>('GET', `/projects/${projectId}/specs/${specId}`, { signal }) : null), [projectId, specId],
   ))
@@ -39,21 +47,29 @@ export function CaseWorkspace({ projectId, role, rowHeight, specId, onSelect }: 
   const spec = data?.id === specId ? data : undefined
   const missing = error instanceof ApiError && error.status === 404
   const content = (): ReactNode => {
-    if (!spec) return <Panes center={error && !missing ? <ErrorNote error={error} /> : <p className="empty">{missing ? 'このテスト仕様は見つかりません。左のツリーから選び直してください' : specId ? '読み込んでいます…' : '左のツリーからテスト仕様を選んでください'}</p>} />
+    if (!spec) return <Panes center={error && !missing ? <ErrorNote error={error} /> : <p className="empty">{missing ? 'この仕様は見つかりません。左のツリーから選び直してください' : specId ? '読み込んでいます…' : '左のツリーから選んでください'}</p>} />
     const tabs = (
-      <div className="tabs" role="tablist" aria-label="テスト仕様の内容">
-        {TABS.map(([id, label]) => <button key={id} role="tab" aria-selected={tab === id} onClick={() => { if (tab !== id && ((tab !== 'cases' && id !== 'cases') || canLeave())) setTab(id) }}>{label}</button>)}
+      <div className="tabs" role="tablist" aria-label="仕様の内容">
+        {TABS[kind].map((id) => <button key={id} role="tab" aria-selected={tab === id} onClick={() => { if (tab !== id && ((defining(tab) && defining(id)) || canLeave())) setTab(id) }}>{TAB_TEXT[id]}</button>)}
         <span className="push muted">{spec.code}</span>
       </div>
     )
-    if (tab !== 'cases') return <Panes center={<>{tabs}<DefinitionEditor key={`${spec.id}/${spec.version}`} {...{ projectId, spec, canEdit, tab }} onSaved={reload} /></>} />
-    return <SpecCases key={`${spec.id}/${spec.version}`} {...{ projectId, spec, rowHeight, canEdit, tabs }} role={role} onChanged={() => setRefresh((n) => n + 1)} />
+    if (tab === 'progress') return <ScenarioProgress key={spec.id} {...{ projectId, spec, role, tabs }} caseId={watching} onWatch={setWatching} />
+    if (tab === 'usages') return <Panes center={<>{tabs}<div className="page"><Usages path={`/projects/${projectId}/specs/${spec.id}`} /></div></>} />
+    if (tab === 'revisions') return <Panes center={<>{tabs}<div className="page"><Revisions key={spec.version} type="spec" path={`/projects/${projectId}/specs/${spec.id}`} version={spec.version} canEdit={canEdit} onRestored={reload} /></div></>} />
+    if (tab !== 'cases') return <Panes center={<>{tabs}<DefinitionEditor key={`${spec.id}/${spec.version}`} {...{ projectId, spec, canEdit, tab, kind }} onSaved={reload} /></>} />
+    return <SpecCases key={`${spec.id}/${spec.version}`} {...{ projectId, spec, rowHeight, canEdit, tabs }} role={role} onChanged={() => setRefresh((n) => n + 1)} onWatch={(id) => { setWatching(id); setTab('progress') }} />
   }
-  return <Workspace storageKey="integration" left={<SpecTree {...{ projectId, canEdit, refresh, onSelect }} kind="integration" selected={specId} />}>{content()}</Workspace>
+  return <Workspace storageKey={kind} left={<>{head}<SpecTree {...{ projectId, canEdit, refresh, kind }} onSelect={(id, replace) => { setWatching(undefined); onSelect(id, replace) }} selected={specId} /></>}>{content()}</Workspace>
 }
 
+const defining = (tab: Tab): boolean => tab === 'steps' || tab === 'columns'
+
 /** 手順と列をまとめて編集する。操作を追加すると列も増えるため、保存も一度に行う */
-function DefinitionEditor({ projectId, spec, canEdit, tab, onSaved }: { projectId: string; spec: Spec; canEdit: boolean; tab: 'steps' | 'columns'; onSaved: () => void }): ReactNode {
+function DefinitionEditor({ projectId, spec, canEdit, tab, kind, onSaved }: { kind: SpecKind; projectId: string; spec: Spec; canEdit: boolean; tab: 'steps' | 'columns'; onSaved: () => void }): ReactNode {
+  const usagePath = kind === 'procedure' ? `/projects/${projectId}/specs/${spec.id}/usages` : undefined
+  const loadUsages = useCallback(async (signal: AbortSignal) => (usagePath ? (await api<{ items: Usage[] }>('GET', usagePath, { signal })).items : []), [usagePath])
+  const usages = useLoad(loadUsages).data ?? []
   const saved = useMemo<Definition>(() => ({ columns: spec.columns, steps: spec.steps }), [spec])
   const [def, setDef] = useState(saved)
   const [error, setError] = useState<unknown>()
@@ -83,12 +99,13 @@ function DefinitionEditor({ projectId, spec, canEdit, tab, onSaved }: { projectI
       {canEdit && <div className="line">
         <button className="primary" disabled={!dirty} onClick={() => void save()}>手順と列を保存</button><button disabled={!dirty} onClick={() => setDef(saved)}>変更を取り消す</button>
         {dirty && <span className="muted">保存していない変更があります</span>}
+        {usages.length > 0 && <span className="bad">保存すると、この共通手順を使う{usages.length}件に反映されます（{usages.slice(0, 3).map((u) => u.name).join('、')}{usages.length > 3 && ' ほか'}）。開始した計画は変わりません</span>}
       </div>}
       <ErrorNote error={error} />
       {hidden && <p className="bad">「{tab === 'steps' ? '列の定義' : '手順と検証'}」に誤りがあります</p>}
-      {tab === 'steps' ? <Steps {...{ projectId, def, canEdit, issues }} onChange={setDef} /> : <>
-        <p className="muted">ケースID・名称・タグ・備考は、どの仕様にもあります。型や選択肢を変えると、入力済みの値を新しい型で読み直します。読めない値は元の文字のまま残ります。</p>
-        <ColumnDefs columns={def.columns} onChange={setColumns} saved={new Set(spec.columns.map((c) => c.key))} withRole issues={issues} readOnly={!canEdit} />
+      {tab === 'steps' ? <Steps {...{ projectId, def, canEdit, issues, kind }} specId={spec.id} onChange={setDef} /> : <>
+        {kind === 'procedure' ? <p className="muted">呼び出す側から受け取る値です。</p> : <p className="muted">ケースID・名称・タグ・備考は、どの仕様にもあります。型や選択肢を変えると、入力済みの値を新しい型で読み直します。読めない値は元の文字のまま残ります。</p>}
+        <ColumnDefs columns={def.columns} onChange={setColumns} saved={new Set(spec.columns.map((c) => c.key))} withRole={kind !== 'procedure'} issues={issues} readOnly={!canEdit} />
       </>}
     </div>
   )
@@ -108,7 +125,8 @@ const readConflicts = (current: unknown): RowConflict[] =>
 const copyCells = (cells: Cells): Cells => ({ ...cells, code: { k: 'text', v: `${cells.code?.k === 'text' ? cells.code.v : ''}-複製` } })
 const CHUNK = 1000
 
-function SpecCases({ projectId, spec, rowHeight, canEdit, role, tabs, onChanged }: {
+function SpecCases({ projectId, spec, rowHeight, canEdit, role, tabs, onChanged, onWatch }: {
+  onWatch: (caseId: string) => void
   projectId: string; spec: Spec; rowHeight: number; canEdit: boolean; role: ProjectRole; tabs: ReactNode; onChanged: () => void
 }): ReactNode {
   const base = `/projects/${projectId}/specs/${spec.id}`
@@ -168,12 +186,13 @@ function SpecCases({ projectId, spec, rowHeight, canEdit, role, tabs, onChanged 
           loading={progress ? `読み込み中 ${progress.done.toLocaleString()} / ${progress.total.toLocaleString()}件` : undefined}
           empty={canEdit ? '「行追加」か、Excelからの貼り付けでケースを追加できます' : 'ケースがまだありません'}
           onSave={(pending, key) => saveCases(base, pending, key)} onSaved={() => { onChanged(); void refreshStates().catch(() => {}) }} onActive={setActiveId}
-          actions={(a) => hasRole(role, 'executor') && <RunControls {...{ projectId, rows, tick }} specId={spec.id} actions={a} busy={progress !== null} />}
-          tools={(a) => <CsvTools {...{ projectId, store, columns, dirty, canEdit }} specId={spec.id} actions={a} busy={progress !== null} />}
+          actions={(a) => hasRole(role, 'executor') && <RunControls {...{ projectId, rows, tick }} specId={spec.id} scenario={spec.kind === 'scenario'} actions={a} busy={progress !== null} />}
+          tools={(a) => <>{canEdit && <AddToPlan projectId={projectId} actions={a} />}<CsvTools {...{ projectId, store, columns, dirty, canEdit }} specId={spec.id} actions={a} busy={progress !== null} /></>}
         />
       </>}
       right={active ? <CaseDetail projectId={projectId} columns={columns} row={active} canEdit={canEdit} onEdit={(col, value) => store.edit('セルの編集', [{ id: active.id, col, value }])} /> : none}
-      bottom={active ? <ResultPanel key={active.id} projectId={projectId} row={active} columns={columns} {...{ role, tick }} onChanged={() => void refreshStates().catch(() => {})} /> : none}
+      bottom={active ? <ResultPanel key={active.id} projectId={projectId} row={active} columns={columns} {...{ role, tick }} onChanged={() => void refreshStates().catch(() => {})} onRestored={canEdit && dirty === 0 ? () => setRound((n) => n + 1) : undefined}
+        {...(spec.kind === 'scenario' && { onWatch: () => onWatch(active.id) })} /> : none}
     />
   )
 }

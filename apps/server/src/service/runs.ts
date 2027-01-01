@@ -494,13 +494,15 @@ export async function acceptDate(ctx: Ctx, projectId: string, stepId: string, in
 
 export type Attention = {
   kind: 'reconcile' | 'manual' | 'overdue' | 'date_passed'; attemptId: string; stepId: string; caseId: string; specId: string; specKind: string
-  specName: string; caseCode: string; caseName: string; environmentName: string; stepPath: string; message: string | null; since: Date; requestedBy: string
+  specName: string; caseCode: string; caseName: string; environmentName: string; stepPath: string; stepName: string; message: string | null; since: Date; requestedBy: string
 }
+/** 固定した手順から、工程の名前を引く。絞り込んだ後の行にだけ使う */
+const stepName = sql`coalesce((select x->>'name' from asset_revision r, jsonb_array_elements(r.content->'steps') x where r.id = q."specRevisionId" and x->>'key' = q."stepPath"), q."stepPath") as "stepName"`
 /** 人が動かないと進まないもの。最新の試行だけを対象にする */
 export async function listAttention({ db, actor }: Ctx, projectId: string, limit: number): Promise<{ items: Attention[]; total: number }> {
   await requireRole(db, actor, projectId, 'viewer')
-  const { rows } = await db.execute<Omit<Attention, 'since'> & { since: string; total: number }>(sql`
-    select x.kind, a.id as "attemptId", s.id as "stepId", c.id as "caseId", t.id as "specId", t.kind as "specKind", t.name as "specName", c.code as "caseCode", c.name as "caseName", n.name as "environmentName",
+  const { rows } = await db.execute<Omit<Attention, 'since'> & { since: string; total: number; specRevisionId: string }>(sql`
+    select q.*, ${stepName} from (select a.spec_revision_id as "specRevisionId", x.kind, a.id as "attemptId", s.id as "stepId", c.id as "caseId", t.id as "specId", t.kind as "specKind", t.name as "specName", c.code as "caseCode", c.name as "caseName", n.name as "environmentName",
       s.step_path as "stepPath", coalesce(x.message, s.reason) as message, x.since, u.display_name as "requestedBy", count(*) over ()::int as total
     from execution_attempt a join step_execution s on s.attempt_id = a.id join execution e on e.id = a.execution_id and e.attempt_count = a.attempt_no
       join test_case c on c.id = e.case_id join test_spec t on t.id = c.spec_id join environment n on n.id = e.environment_id join app_user u on u.id = a.requested_by
@@ -510,6 +512,26 @@ export async function listAttention({ db, actor }: Ctx, projectId: string, limit
       union all (select case when w.deadline_at < now() then 'overdue' else 'manual' end, case when w.kind = 'manual' then w.config->>'label' end, coalesce(s.started_at, a.created_at)
         from wait_condition w where s.status = 'WAITING' and w.step_execution_id = s.id and w.satisfied_at is null and (w.deadline_at < now() or w.kind = 'manual') order by (w.kind = 'manual') desc limit 1)) x
     where a.project_id = ${projectId} and a.finished_at is null and a.intent <> 'CANCEL'
-    order by array_position(array['reconcile', 'overdue', 'date_passed', 'manual'], x.kind), x.since limit ${limit}`)
-  return { items: rows.map(({ total: _, ...r }) => ({ ...r, since: new Date(r.since) })), total: rows[0]?.total ?? 0 }
+    order by array_position(array['reconcile', 'overdue', 'date_passed', 'manual'], x.kind), x.since limit ${limit}) q`)
+  return { items: rows.map(({ total: _, specRevisionId: _r, ...r }) => ({ ...r, since: new Date(r.since) })), total: rows[0]?.total ?? 0 }
+}
+
+export type OpenScenario = {
+  attemptId: string; stepId: string; caseId: string; specId: string; specName: string; caseCode: string; caseName: string; environmentName: string; status: AttemptStatus
+  stepName: string; stepStatus: StepStatus; message: string | null; businessDate: string | null; plannedAt: Date | null; requestedBy: string
+}
+/** 終わっていないシナリオと、いまの工程。予定の早い順に並べる */
+export async function listOpenScenarios({ db, actor }: Ctx, projectId: string, limit: number): Promise<{ items: OpenScenario[]; total: number }> {
+  await requireRole(db, actor, projectId, 'viewer')
+  const { rows } = await db.execute<Omit<OpenScenario, 'plannedAt'> & { plannedAt: string | null; total: number; specRevisionId: string; stepPath: string }>(sql`
+    select q.*, ${stepName} from (
+      select a.spec_revision_id as "specRevisionId", a.id as "attemptId", s.id as "stepId", s.step_path as "stepPath", c.id as "caseId", t.id as "specId", t.name as "specName", c.code as "caseCode", c.name as "caseName", n.name as "environmentName", a.status,
+        s.status as "stepStatus", s.reason as message, s.expected_business_date::text as "businessDate", s.planned_at as "plannedAt", u.display_name as "requestedBy", count(*) over ()::int as total
+      from execution_attempt a join execution e on e.id = a.execution_id join test_case c on c.id = e.case_id join test_spec t on t.id = c.spec_id and t.kind = 'scenario' join environment n on n.id = e.environment_id join app_user u on u.id = a.requested_by
+      cross join lateral (
+        select * from step_execution x where x.attempt_id = a.id and x.status not in ('COMPLETED', 'SKIPPED', 'CANCELLED')
+        order by array_position(array['RECONCILE', 'WAITING', 'SUBMITTING', 'RUNNING', 'READY']::text[], x.status::text) nulls last, x.planned_at nulls last limit 1) s
+      where a.project_id = ${projectId} and a.finished_at is null
+      order by s.planned_at nulls first, a.queue_no limit ${limit}) q`)
+  return { items: rows.map(({ total: _, specRevisionId: _r, stepPath: _p, ...r }) => ({ ...r, plannedAt: r.plannedAt ? new Date(r.plannedAt) : null })), total: rows[0]?.total ?? 0 }
 }

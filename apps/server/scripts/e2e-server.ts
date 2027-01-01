@@ -18,7 +18,7 @@ import { SecretBox } from '../src/service/secret-box.js'
 import * as environments from '../src/service/environments.js'
 import { hashPassword } from '../src/service/password.js'
 import { addOrderOperations, startFakeEngine } from '../test/fake-engine.js'
-import { seedOrders, seedRunnable } from './demo-data.js'
+import { seedOrders, seedRunnable, seedScenario } from './demo-data.js'
 
 /** 画面試験用のサーバー。起動のたびに専用DB(pws_e2e)を作り直し、画面とAPIを同じオリジンで提供する */
 const adminUrl = process.env.DATABASE_URL ?? 'postgres://pws:pws@localhost:5432/pws_dev'
@@ -69,6 +69,17 @@ await environments.syncEndpoint(ctx, project!.id, environmentId, systemId, false
 
 await seedOrders(db, project!.id, tester, 10_000)
 await seedRunnable(ctx, project!.id)
+
+// 業務シナリオは環境の業務日付を動かすため、プロジェクトと利用者を分ける
+const scenarioUser = await user('scenario', '業務 五郎')
+const [scenarioProject] = await db.insert(s.project).values({ code: 'SCEN', name: '業務シナリオの試験' }).returning()
+await db.insert(s.projectMember).values({ projectId: scenarioProject!.id, userId: scenarioUser, role: 'admin' })
+const scenarioCtx = { ...ctx, actor: { ...ctx.actor, userId: scenarioUser } }
+const sales = (await environments.createSystem(scenarioCtx, scenarioProject!.id, { code: 'sales', name: '販売管理' })).id
+const st = (await environments.createEnvironment(scenarioCtx, scenarioProject!.id, { name: 'ST' })).id
+await environments.putEndpoint(scenarioCtx, scenarioProject!.id, st, sales, 0, { apiBaseUrl: orders.url, maxConcurrency: 4, allowSensitive: false, enabled: true })
+await environments.syncEndpoint(scenarioCtx, scenarioProject!.id, st, sales, false)
+await seedScenario(scenarioCtx, scenarioProject!.id, st)
 
 const logger = createLogger('warn', 'e2e')
 await startWorker(boss, new Engine({ db, settings }), logger, { concurrency: 4 })

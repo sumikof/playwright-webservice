@@ -10,9 +10,9 @@ export default defineConfig({
   reporter: process.env.CI ? [['github'], ['html', { open: 'never' }]] : 'list',
   use: {
     baseURL: 'http://localhost:4173',
-    viewport: { width: 1920, height: 960 },
+    viewport: { width: 1920, height: 960 }, timezoneId: 'Asia/Tokyo',
     permissions: ['clipboard-read', 'clipboard-write'],
-    trace: 'retain-on-failure',
+    trace: 'retain-on-failure', screenshot: 'only-on-failure',
     ...(executablePath ? { launchOptions: { executablePath } } : {}),
   },
   projects: [

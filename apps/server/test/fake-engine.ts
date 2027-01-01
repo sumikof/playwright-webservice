@@ -99,3 +99,18 @@ export function addOrderOperations(engine: FakeEngine): void {
   }
   engine.behaviour.query = (_id, p: { orderId: string }) => [orders.get(p.orderId)].filter((o) => o !== undefined)
 }
+
+/** 業務日付とバッチの状態を、照会で答える。日付の書式は、よくある YYYYMMDD とする */
+export function addStateQueries(engine: FakeEngine): { businessDate: string; batches: Map<string, string> } {
+  const target = { businessDate: '20261001', batches: new Map<string, string>() }
+  const rowsOf = (properties: object) => ({ type: 'array', items: { type: 'object', properties } })
+  engine.queries.set('business-date', { summary: '業務日付', input: { type: 'object', properties: {} }, data: rowsOf({ business_date: { type: 'string' } }) })
+  engine.queries.set('batch-status', { summary: 'バッチの状態', input: { type: 'object', properties: { batch: { type: 'string' }, date: { type: 'string' } }, required: ['batch', 'date'] }, data: rowsOf({ status: { type: 'string' } }) })
+  const others = engine.behaviour.query
+  engine.behaviour.query = (id, p) => {
+    if (id === 'business-date') return [{ business_date: target.businessDate }]
+    if (id === 'batch-status') { const status = target.batches.get(`${p.batch}:${p.date}`); return status ? [{ status }] : [] }
+    return others(id, p)
+  }
+  return target
+}

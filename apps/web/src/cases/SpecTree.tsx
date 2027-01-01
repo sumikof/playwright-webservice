@@ -3,16 +3,20 @@ import { api } from '../api'
 import { ErrorNote, Field, Form } from '../form'
 import { useLoad } from '../useLoad'
 import type { Folder, SpecSummary } from './api'
+import type { SpecKind } from './Steps'
+
+const NOUN: Record<SpecKind, [name: string, short: string]> = { integration: ['テスト仕様', '仕様'], scenario: ['シナリオ', 'シナリオ'], procedure: ['共通手順', '共通手順'] }
 
 type Dialog = { type: 'folder' | 'spec'; folderId: string | null } | { type: 'editFolder'; folder: Folder } | { type: 'editSpec'; spec: SpecSummary }
 
 /** フォルダとテスト仕様のツリー */
 export function SpecTree({ projectId, kind, selected, onSelect, canEdit, refresh }: {
-  projectId: string; kind: 'integration' | 'scenario'; selected: string | undefined; onSelect: (id: string | undefined, replace?: boolean) => void; canEdit: boolean
+  projectId: string; kind: SpecKind; selected: string | undefined; onSelect: (id: string | undefined, replace?: boolean) => void; canEdit: boolean
   /** 値が変わったら読み直す */
   refresh: unknown
 }): ReactNode {
   const base = `/projects/${projectId}`
+  const [noun, short] = NOUN[kind]
   const { data, error, reload } = useLoad(useCallback(async (signal: AbortSignal) => {
     const [folders, specs] = await Promise.all([api<{ items: Folder[] }>('GET', `${base}/folders?kind=${kind}`, { signal }), api<{ items: SpecSummary[] }>('GET', `${base}/specs?kind=${kind}`, { signal })])
     return { folders: folders.items, specs: specs.items }
@@ -53,7 +57,7 @@ export function SpecTree({ projectId, kind, selected, onSelect, canEdit, refresh
           <button
             role="treeitem" aria-selected={s.id === selected} className={`tree-item ${s.id === selected ? 'on' : ''}`} style={{ paddingLeft: 8 + depth * 14 }} title={`${s.code} ${s.name}`}
             onClick={() => { setFolderId(s.folderId); onSelect(s.id) }}
-          ><span>{s.name}</span><small>{s.caseCount.toLocaleString()}</small></button>
+          ><span>{s.name}</span>{kind !== 'procedure' && <small>{s.caseCount.toLocaleString()}</small>}</button>
           {canEdit && <button className="more" aria-label={`${s.name}の設定`} onClick={() => setDialog({ type: 'editSpec', spec: s })}>…</button>}
         </div>
       ))}
@@ -62,12 +66,12 @@ export function SpecTree({ projectId, kind, selected, onSelect, canEdit, refresh
   return (
     <>
       <div className="tree-tools">
-        <input type="search" aria-label="テスト仕様を検索" placeholder="仕様を検索" value={q} onChange={(e) => setQ(e.target.value)} />
-        {canEdit && <><button onClick={() => setDialog({ type: 'spec', folderId })}>＋仕様</button><button onClick={() => setDialog({ type: 'folder', folderId })}>＋フォルダ</button></>}
+        <input type="search" aria-label={`${noun}を検索`} placeholder={`${short}を検索`} value={q} onChange={(e) => setQ(e.target.value)} />
+        {canEdit && <><button onClick={() => setDialog({ type: 'spec', folderId })}>＋{short}</button><button onClick={() => setDialog({ type: 'folder', folderId })}>＋フォルダ</button></>}
       </div>
       <ErrorNote error={error} />
-      <div role="tree" aria-label="テスト仕様">{level(null, 0)}</div>
-      {specs.length === 0 && <p className="empty">{canEdit ? '「＋仕様」からテスト仕様を作成してください' : 'テスト仕様がまだありません'}</p>}
+      <div role="tree" aria-label={noun}>{level(null, 0)}</div>
+      {specs.length === 0 && <p className="empty">{canEdit ? `「＋${short}」から${noun}を作成してください` : `${noun}がまだありません`}</p>}
       {dialog && (
         <TreeDialog
           dialog={dialog} {...{ base, kind, folders, selected }} onClose={() => setDialog(undefined)}
@@ -78,7 +82,7 @@ export function SpecTree({ projectId, kind, selected, onSelect, canEdit, refresh
   )
 }
 
-function TreeDialog({ dialog: d, base, kind, folders, selected, onClose, onDone }: { dialog: Dialog; base: string; kind: string; folders: Folder[]; selected: string | undefined; onClose: () => void; /** null は、開いている仕様を閉じる */
+function TreeDialog({ dialog: d, base, kind, folders, selected, onClose, onDone }: { dialog: Dialog; base: string; kind: SpecKind; folders: Folder[]; selected: string | undefined; onClose: () => void; /** null は、開いている仕様を閉じる */
   onDone: (selectId?: string | null) => void }): ReactNode {
   const ref = useRef<HTMLDialogElement>(null)
   const [error, setError] = useState<unknown>()
@@ -87,7 +91,8 @@ function TreeDialog({ dialog: d, base, kind, folders, selected, onClose, onDone 
   const parent = d.type === 'editFolder' ? d.folder.parentId : d.type === 'editSpec' ? d.spec.folderId : d.folderId
   const isSpec = d.type === 'spec' || d.type === 'editSpec'
   const spec = d.type === 'editSpec' ? d.spec : undefined
-  const title = { folder: 'フォルダの作成', spec: 'テスト仕様の作成', editFolder: 'フォルダの設定', editSpec: 'テスト仕様の設定' }[d.type]
+  const [noun] = NOUN[kind]
+  const title = { folder: 'フォルダの作成', spec: `${noun}の作成`, editFolder: 'フォルダの設定', editSpec: `${noun}の設定` }[d.type]
   const remove = async (): Promise<void> => {
     try {
       if (d.type === 'editFolder') await api('DELETE', `${base}/folders/${d.folder.id}`)

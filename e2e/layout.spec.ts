@@ -6,6 +6,8 @@ const cell = (page: Page, rowNo: number, col: string): Locator =>
 
 // 個人設定はサーバーに保存されるため、他の試験と利用者を分ける
 test.use({ storageState: 'test-results/.auth/layout.json' })
+// 3つとも同じ利用者の表示設定を書き換えるため、同時に走らせない
+test.describe.configure({ mode: 'default' })
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/#integration')

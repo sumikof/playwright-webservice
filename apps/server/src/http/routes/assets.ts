@@ -40,8 +40,10 @@ const nested = (depth: number): z.ZodType<Rule> => {
   const child = nested(depth - 1)
   return z.union([check, z.object({ all: z.array(child).min(1).max(50) }), z.object({ any: z.array(child).min(1).max(50) }), z.object({ not: child })])
 }
+/** 枝の名前。式からは参照しないため、利用者の言葉で付けられる */
+const branchName = z.string().trim().min(1, '枝の名前を入力してください').max(50)
 const stepBase = {
-  key, name, after: z.array(z.object({ key, branch: key.optional() })).max(50).optional().openapi({ description: '先に終わる工程。省略時は直前の工程' }), day: z.number().int().min(0).max(366).optional().openapi({ description: '営業日。D0 からの営業日数' }),
+  key, name, after: z.array(z.object({ key, branch: branchName.optional() })).max(50).optional().openapi({ description: '先に終わる工程。省略時は直前の工程' }), day: z.number().int().min(0).max(366).optional().openapi({ description: '営業日。D0 からの営業日数' }),
    assertions: z.array(z.object({ name, rule: nested(3), enabled: z.boolean() })).max(200),
 }
 const inputs = z.record(z.string().max(300), binding)
@@ -63,7 +65,7 @@ const step = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('operation'), ...stepBase, operationId: uuid, inputs: z.record(z.string().max(300), binding) }),
   z.object({ kind: z.literal('verify'), ...stepBase }),
   z.object({ kind: z.literal('set_variable'), ...stepBase, set: z.array(z.object({ name: key, value: binding })).min(1).max(50) }),
-  z.object({ kind: z.literal('branch'), ...stepBase, cases: z.array(z.object({ branch: key, when: nested(3) })).min(1).max(20), otherwise: key }),
+  z.object({ kind: z.literal('branch'), ...stepBase, cases: z.array(z.object({ branch: branchName, when: nested(3) })).min(1).max(20), otherwise: branchName }),
   z.object({ kind: z.literal('procedure'), ...stepBase, procedureId: uuid, inputs: z.record(z.string().max(300), binding) }),
 ]).openapi('Step')
 const definition = z.object({ columns: z.array(column).max(300), steps: z.array(step).max(100) })

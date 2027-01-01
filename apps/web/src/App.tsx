@@ -3,6 +3,7 @@ import { type ReactNode, useCallback, useEffect, useState } from 'react'
 import { ChangePassword, Login } from './account/Login'
 import { Environments } from './admin/Environments'
 import { Members } from './admin/Members'
+import { ScenarioSettings, Tokens } from './admin/ScenarioSettings'
 import { SystemAdmin } from './admin/SystemAdmin'
 import { api, ApiError, type Me, onSessionLost, setCsrf, messageOf } from './api'
 import { CaseWorkspace } from './cases/CaseWorkspace'
@@ -10,20 +11,18 @@ import { ErrorNote } from './form'
 import { canLeave } from './leave'
 import { initPreferences, usePersisted } from './persist'
 import { Results } from './results/Results'
-import { SharedData } from './shared-data/SharedData'
-import { ScenarioWorkspace } from './scenario/ScenarioWorkspace'
+import { Assets } from './shared-data/Assets'
+import { Home } from './home/Home'
+import { Plans } from './plans/Plans'
 
 const DENSITY = { 高密度: 24, 標準: 28, ゆったり: 34 } as const
 const MENU = [['home', 'ホーム'], ['integration', '結合テスト'], ['scenario', 'シナリオテスト'], ['plan', 'テスト計画'], ['result', '実行結果'], ['asset', '共通資産'], ['settings', '環境・設定'], ['system', 'システム管理']] as const
 type Page = (typeof MENU)[number][0]
-/** 模擬データで動く試作。サーバーに接続した画面へ順次置き換える */
-const MOCK = new Set<Page>(['scenario'])
-const READY = new Set<Page>([...MOCK, 'integration', 'result', 'asset', 'settings', 'system'])
-/** #画面/対象のID。URLを渡せば同じ対象を開ける */
-interface Route { page: Page; id: string | undefined }
+/** #画面/対象のID/その中の対象。URLを渡せば同じ対象を開ける */
+interface Route { page: Page; id: string | undefined; sub?: string | undefined }
 const route = (): Route => {
-  const [page, id] = location.hash.slice(1).split('/')
-  return READY.has(page as Page) ? { page: page as Page, id } : { page: 'integration', id: undefined }
+  const [page, id, sub] = location.hash.slice(1).split('/')
+  return MENU.some(([p]) => p === page) ? { page: page as Page, id: id || undefined, sub } : { page: 'home', id: undefined }
 }
 
 type Session = { state: 'loading' } | { state: 'signedOut'; expired: boolean } | { state: 'failed'; error: unknown } | { state: 'ready'; me: Me }
@@ -41,7 +40,7 @@ async function loadSession(): Promise<Session> {
 
 export function App(): ReactNode {
   const [session, setSession] = useState<Session>({ state: 'loading' })
-  const [{ page, id }, setRoute] = useState(route)
+  const [{ page, id, sub }, setRoute] = useState(route)
   const [changing, setChanging] = useState(false)
   const [density, setDensity] = usePersisted<keyof typeof DENSITY>('density', '高密度')
   const [theme, setTheme] = usePersisted<'light' | 'dark'>('theme', 'light')
@@ -95,16 +94,19 @@ export function App(): ReactNode {
   const menu = MENU.filter(([id]) => id !== 'system' || me.isSystemAdmin)
   const content = (): ReactNode => {
     if (page === 'system' && me.isSystemAdmin) return <SystemAdmin onChanged={() => void refresh()} />
-    if (page === 'scenario') return <ScenarioWorkspace />
     if (!project) return <main className="page"><p className="empty">所属するプロジェクトがありません。管理者に追加を依頼してください</p></main>
     const common = { key: project.id, projectId: project.id, role: project.role, rowHeight: DENSITY[density] }
-    if (page === 'integration') return <CaseWorkspace {...common} specId={id} onSelect={open} />
+    if (page === 'home') return <Home key={project.id} projectId={project.id} role={project.role} />
+    if (page === 'integration' || page === 'scenario') return <CaseWorkspace {...common} key={`${project.id}/${page}`} kind={page} specId={id} caseId={sub} onSelect={open} />
+    if (page === 'plan') return <Plans {...common} planId={id} onSelect={open} />
     if (page === 'result') return <Results {...common} batchId={id} onSelect={open} />
-    if (page === 'asset') return <SharedData {...common} />
+    if (page === 'asset') return <Assets {...common} id={id} onSelect={open} />
     return (
       <main className="page">
         <h1>環境・設定</h1>
         <Environments key={`e${project.id}`} projectId={project.id} role={project.role} />
+        <ScenarioSettings key={`s${project.id}`} projectId={project.id} role={project.role} />
+        {hasRole(project.role, 'admin') && <Tokens key={`t${project.id}`} projectId={project.id} />}
         {hasRole(project.role, 'admin') && <Members key={project.id} projectId={project.id} onChanged={() => void refresh()} />}
       </main>
     )
@@ -120,12 +122,9 @@ export function App(): ReactNode {
         )}
         <nav aria-label="メインメニュー">
           {menu.map(([id, name]) =>
-            READY.has(id)
-              ? <a key={id} href={`#${id}`} aria-current={page === id ? 'page' : undefined}>{name}</a>
-              : <span key={id} aria-disabled title="まだ使えません">{name}</span>,
+            <a key={id} href={`#${id}`} aria-current={page === id ? 'page' : undefined}>{name}</a>,
           )}
         </nav>
-        {MOCK.has(page) && <span className="mock" title="この画面のデータ、実行、保存はすべて模擬です">試作（模擬データ）</span>}
         <label>密度<select value={density} onChange={(e) => setDensity(e.target.value as keyof typeof DENSITY)}>{Object.keys(DENSITY).map((d) => <option key={d}>{d}</option>)}</select></label>
         <button onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}>{theme === 'light' ? '暗い配色' : '明るい配色'}</button>
         <details className="account">

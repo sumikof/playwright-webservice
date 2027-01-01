@@ -1,4 +1,4 @@
-import type { ColumnDef, ColumnType, StepDef } from '@pws/shared'
+import { type ColumnDef, type ColumnType, type StepDef, waitChecks } from '@pws/shared'
 import { useCallback, useMemo } from 'react'
 import { api } from '../api'
 import { useLoad } from '../useLoad'
@@ -53,7 +53,7 @@ export const getContracts = async (projectId: string, operationId: string, signa
 export type Contracts = ReadonlyMap<string, Contract[]>
 /** 手順が使う操作の契約。環境によって違うときは、項目を合わせて示す */
 export function useContracts(projectId: string, steps: readonly StepDef[]): { data: Contracts | undefined; error: unknown } {
-  const ids = useMemo(() => [...new Set(steps.flatMap((s) => (s.kind === 'operation' ? [s.operationId] : [])))].sort().join(','), [steps])
+  const ids = useMemo(() => [...new Set(steps.flatMap((s) => (s.kind === 'operation' ? [s.operationId] : s.kind === 'wait' ? waitChecks(s.condition).flatMap((c) => (c.kind === 'query' && c.operationId ? [c.operationId] : [])) : [])))].sort().join(','), [steps])
   return useLoad(useCallback(async (signal: AbortSignal) => {
     const list = ids === '' ? [] : ids.split(',')
     return new Map(await Promise.all(list.map(async (id) => [id, await getContracts(projectId, id, signal)] as const)))
