@@ -71,7 +71,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
-      - run: docker build -t pws:test .
+      - run: docker build --provenance=false -t pws:test .
       - run: deploy/smoke.sh pws:test
       - run: kubectl kustomize deploy/overlays/example && kubectl kustomize deploy/migrate
       - run: deploy/test/run.sh

@@ -11,4 +11,4 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 mkdir "$work/src" "$work/npm"
 tar xzf "$bundle/source/source.tar.gz" -C "$work/src" --strip-components 1
 tar xzf "$bundle/source/npm-cache.tar.gz" -C "$work/npm"
-docker build --network none --build-context npmcache="$work/npm" --build-arg NODE_IMAGE="$NODE_IMAGE" --build-arg NPM_FLAGS=--offline --build-arg VERSION="$version" -t "$image" "$work/src"
+docker build --provenance=false --network none --build-context npmcache="$work/npm" --build-arg NODE_IMAGE="$NODE_IMAGE" --build-arg NPM_FLAGS=--offline --build-arg VERSION="$version" -t "$image" "$work/src"

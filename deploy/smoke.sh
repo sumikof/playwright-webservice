@@ -66,4 +66,18 @@ docker run --rm "${run[@]}" "${env[@]}" "$image" node apps/server/dist/recover.j
 docker stop -t 30 "$id-web" "$id-worker" >/dev/null
 for c in web worker; do [ "$(docker inspect -f '{{.State.ExitCode}}' "$id-$c")" = 0 ] || { echo "$c が正常に終わらない"; exit 1; }; done
 echo '停止: OK'
+
+# 手順書のとおりに、バックアップから別のDBへ戻して起動する
+docker exec "$id-db" sh -c 'pg_dump -U pws_owner -d pws -Fc -f /tmp/pws.dump && createdb -U postgres pws_restored'
+restored() { docker exec -i "$id-db" psql -qAt -v ON_ERROR_STOP=1 -U "$1" -d pws_restored; }
+sed '/^create role/d' "$here/sql/roles.sql" | restored postgres >/dev/null
+docker exec "$id-db" pg_restore -U pws_owner -d pws_restored --exit-on-error --single-transaction /tmp/pws.dump
+restored pws_owner < "$here/sql/after-migrate.sql"
+env+=(-e DATABASE_URL=postgres://pws_app@db/pws_restored)
+docker run --rm "${run[@]}" "${env[@]}" "$image" node apps/server/dist/recover.js restored
+docker rm "$id-web" >/dev/null
+docker run -d --name "$id-web" "${run[@]}" "${env[@]}" "$image" >/dev/null
+for _ in $(seq 30); do docker exec "$id-web" node -e "fetch('http://localhost:8080/readyz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))" && up=1 && break; sleep 1; done
+[ "${up:-}" ] && [ "$(echo "select code from project" | restored pws_app)" = SMOKE ] && [ "$(echo 'select count(*) from user_session' | restored pws_app)" = 0 ]
+echo '復元: OK'
 ok=1

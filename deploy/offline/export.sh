@@ -23,7 +23,7 @@ tar xzf "$out/source/source.tar.gz" -C "$work" --strip-components 1
 (cd "$work" && npm sbom --sbom-format cyclonedx --omit dev > "$out/sbom/runtime.cdx.json" && npm sbom --sbom-format cyclonedx > "$out/sbom/all.cdx.json")
 tar czf "$out/source/npm-cache.tar.gz" -C "$cache" _cacache
 # 実行用のイメージ
-docker build "${args[@]}" --build-arg VERSION="$version" --label org.opencontainers.image.revision="$commit" -t "$image" "$work"
+docker build --provenance=false "${args[@]}" --build-arg VERSION="$version" --label org.opencontainers.image.revision="$commit" -t "$image" "$work"
 docker save "$image" | gzip > "$out/images/playwright-webservice.tar.gz"
 # 作り直しに使うベースイメージ。ダイジェストは持ち運べないため、名前を付けて保存する
 docker pull -q "$node_image" >/dev/null

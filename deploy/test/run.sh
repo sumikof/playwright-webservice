@@ -12,8 +12,7 @@ finish() {
   exit $code
 }
 trap finish EXIT
-docker pull -q postgres:16-alpine
-kind load docker-image pws:test postgres:16-alpine --name pws-test
+kind load docker-image pws:test --name pws-test
 k apply -f "$here/databases.yaml"
 k -n pws-db wait --for condition=Ready pod/db --timeout 90s
 k -n target wait --for condition=Ready pod/db --timeout 90s
