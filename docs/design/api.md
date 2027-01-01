@@ -125,6 +125,11 @@
 | GET | `…/attention` `…/open-scenarios` | V | 人の対応を待つ工程、終わっていないシナリオ |
 | GET POST PATCH | `…/plans` `…/plans/{id}` | V / D | 計画。環境は開始の前だけ変えられる |
 | GET POST | `…/plans/{id}/items` `/items/batchUpdate` | V / D | 対象の一覧と、追加・除外 |
+| GET POST | `…/requirements` `…/conditions` `/batchUpdate` | V / D | 要求と観点。ケースの一括保存と同じ形式（版番号・再送キー） |
+| GET POST | `…/conditions/links` | V / D | 観点とケースの結び付け |
+| GET POST | `…/specs/{id}/generations` | D | 条件・乱数の種・版を記録し、作ったケースを返す。**ケースは保存しない**。保存は `cases/batchUpdate` に `generationId` を付けて行う |
+| POST | `…/attempts/reviews` | E | 手動判定。`attemptIds` でまとめて記録する。`verdict: null` は取り消し。終わった最新の試行だけが対象で、1件でも外れれば何も記録しない |
+| POST | `…/attempts/failure-notes` | E | 失敗の原因と外部障害票。障害票のURLは http(s) だけ |
 | POST | `…/plans/{id}/freeze` | D | 現在の内容を固定する。最初の1回で計画を開始 |
 | POST | `…/plans/{id}/check` | E | 実行する前に、固定した版の更新系の操作、実行済みの件数、日付の予定、設定の不足を返す |
 | POST | `…/plans/{id}/run` | E | 固定した版で実行する |
@@ -137,10 +142,8 @@
 
 | Phase | パス | 内容 |
 |---|---|---|
-| 3 | `…/requirements` `…/conditions` `…/coverage` | 要求・観点・網羅性 |
-| 3 | `…/specs/{id}/generations` | ケース生成（`dryRun` で件数） |
+| 3 | `…/coverage` | 網羅性 |
 | 3 | `…/suites` `…/plans/{id}/progress` | スイート、進捗 |
-| 3 | `…/attempts/{id}/reviews` `/failure-notes` | 手動判定、原因と障害票 |
 | 3 | `…/imports` `…/exports` | Excel・JSON・ZIP。取込は作成→確認→適用 |
 | 4 | `…/group-mappings` `…/audit` | トークン、グループ連携、監査 |
 | 4 | `/api/v1/auth/ldap` `/auth/oidc/*` `/users/{id}/identities` | 企業認証、IDの紐付け |

@@ -16,6 +16,7 @@ import { AppError, invalid, notFound } from './errors.js'
 import { once } from './idempotency.js'
 import { type Assets, checkCase, checkSetup, type Finding, loadAssets, loadTargets, pickEnv } from './preflight.js'
 import { freeze, lockRevisions } from './revisions.js'
+import { type FailureView, loadRecords, recordReview, type ReviewView } from './reviews.js'
 import { definitionHash, loadExpanded, lockProcedures } from './specs.js'
 import { planDates, refreshBusinessDate } from './dates.js'
 import { operationsIn, rulesIn, rulesOf } from './steps.js'
@@ -166,18 +167,19 @@ const chunks = <T>(list: readonly T[], size = 2000): T[][] => Array.from({ lengt
 
 export type BatchView = {
   id: string; /** 1回の実行操作の対象は、1つのテスト仕様のケース */ specId: string; specKind: string; specName: string; environmentName: string; requestedBy: string; createdAt: Date
-  total: number; finished: number; needsAttention: number; /** 中断中で、終わっていない件数 */ paused: number; verdicts: Partial<Record<Verdict, number>>
+  total: number; finished: number; needsAttention: number; /** 中断中で、終わっていない件数 */ paused: number
+  /** 手動判定があれば、それを使う */ verdicts: Partial<Record<Verdict, number>>; /** 手動で判定した件数 */ manual: number
 }
 export async function listBatches({ db, actor }: Ctx, projectId: string, q: { specId?: string | undefined; id?: string | undefined; open?: boolean | undefined; limit: number }): Promise<BatchView[]> {
   await requireRole(db, actor, projectId, 'viewer')
   const { rows } = await db.execute<Omit<BatchView, 'createdAt'> & { createdAt: string }>(sql`
-    select b.id, s.id as "specId", s.kind as "specKind", s.name as "specName", e.name as "environmentName", u.display_name as "requestedBy", b.created_at as "createdAt", t.total, t.finished, t.attention as "needsAttention", t.paused, t.verdicts
+    select b.id, s.id as "specId", s.kind as "specKind", s.name as "specName", e.name as "environmentName", u.display_name as "requestedBy", b.created_at as "createdAt", t.total, t.finished, t.attention as "needsAttention", t.paused, t.verdicts, t.manual
     from run_batch b join environment e on e.id = b.environment_id join app_user u on u.id = b.requested_by
     join lateral (select c.spec_id from execution_attempt a join execution x on x.id = a.execution_id join test_case c on c.id = x.case_id where a.batch_id = b.id limit 1) k on true
     join test_spec s on s.id = k.spec_id
     cross join lateral (
       select coalesce(sum(n), 0)::int as total, coalesce(sum(n) filter (where done), 0)::int as finished, coalesce(sum(n) filter (where attention), 0)::int as attention, coalesce(sum(n) filter (where paused and not done), 0)::int as paused,
-        coalesce((select jsonb_object_agg(v.verdict, v.n) from (select f.verdict, count(*)::int as n from execution_attempt f where f.batch_id = b.id and f.finished_at is not null group by 1) v), '{}') as verdicts
+        coalesce((select jsonb_object_agg(v.verdict, v.n) from (select coalesce(f.manual_verdict, f.verdict) as verdict, count(*)::int as n from execution_attempt f where f.batch_id = b.id and f.finished_at is not null group by 1) v), '{}') as verdicts, (select count(*)::int from execution_attempt m where m.batch_id = b.id and m.manual_verdict is not null) as manual
       from (select a.finished_at is not null as done, a.status = 'RECONCILE' as attention, a.intent = 'PAUSE' as paused, count(*)::int as n from execution_attempt a where a.batch_id = b.id group by 1, 2, 3) g) t
     where b.project_id = ${projectId}
       ${q.id ? sql`and b.id = ${q.id}` : sql``}
@@ -187,14 +189,14 @@ export async function listBatches({ db, actor }: Ctx, projectId: string, q: { sp
   return rows.map((r) => ({ ...r, createdAt: new Date(r.createdAt) }))
 }
 
-export type BatchAttempt = { id: string; caseId: string; caseCode: string; caseName: string; attemptNo: number; status: AttemptStatus; verdict: Verdict; startedAt: Date | null; finishedAt: Date | null }
+export type BatchAttempt = { id: string; caseId: string; caseCode: string; caseName: string; attemptNo: number; status: AttemptStatus; verdict: Verdict; manualVerdict: Verdict | null; startedAt: Date | null; finishedAt: Date | null }
 /** 1回の実行操作で動かした試行 */
 export async function listBatchAttempts({ db, actor }: Ctx, projectId: string, batchId: string): Promise<BatchAttempt[]> {
   await requireRole(db, actor, projectId, 'viewer')
   const [batch] = await db.select({ id: runBatch.id }).from(runBatch).where(and(eq(runBatch.projectId, projectId), eq(runBatch.id, batchId)))
   if (!batch) throw notFound()
   return db
-    .select({ id: executionAttempt.id, caseId: execution.caseId, caseCode: testCase.code, caseName: testCase.name, attemptNo: executionAttempt.attemptNo, status: executionAttempt.status, verdict: executionAttempt.verdict, startedAt: executionAttempt.startedAt, finishedAt: executionAttempt.finishedAt })
+    .select({ id: executionAttempt.id, caseId: execution.caseId, caseCode: testCase.code, caseName: testCase.name, attemptNo: executionAttempt.attemptNo, status: executionAttempt.status, verdict: executionAttempt.verdict, manualVerdict: executionAttempt.manualVerdict, startedAt: executionAttempt.startedAt, finishedAt: executionAttempt.finishedAt })
     .from(executionAttempt)
     .innerJoin(execution, eq(execution.id, executionAttempt.executionId))
     .innerJoin(testCase, eq(testCase.id, execution.caseId))
@@ -202,13 +204,13 @@ export async function listBatchAttempts({ db, actor }: Ctx, projectId: string, b
     .orderBy(asc(executionAttempt.queueNo))
 }
 
-export type AttemptSummary = { id: string; attemptNo: number; status: AttemptStatus; verdict: Verdict; startedAt: Date | null; finishedAt: Date | null; requestedBy: string; environmentName: string }
+export type AttemptSummary = { id: string; attemptNo: number; status: AttemptStatus; verdict: Verdict; manualVerdict: Verdict | null; startedAt: Date | null; finishedAt: Date | null; requestedBy: string; environmentName: string }
 /** ケースの試行の履歴。新しい順 */
 export async function listAttempts({ db, actor }: Ctx, projectId: string, caseId: string): Promise<AttemptSummary[]> {
   await requireRole(db, actor, projectId, 'viewer')
   return db
     .select({
-      id: executionAttempt.id, attemptNo: executionAttempt.attemptNo, status: executionAttempt.status, verdict: executionAttempt.verdict, startedAt: executionAttempt.startedAt,
+      id: executionAttempt.id, attemptNo: executionAttempt.attemptNo, status: executionAttempt.status, verdict: executionAttempt.verdict, manualVerdict: executionAttempt.manualVerdict, startedAt: executionAttempt.startedAt,
       finishedAt: executionAttempt.finishedAt, requestedBy: appUser.displayName, environmentName: environment.name,
     })
     .from(executionAttempt)
@@ -235,7 +237,7 @@ export interface StepView {
   artifacts: { id: string; kind: string; name: string; status: string; statusReason: string | null; contentType: string | null; sizeBytes: number | null; restricted: boolean }[]
 }
 export interface AttemptView {
-  id: string; caseId: string; attemptNo: number; status: AttemptStatus; verdict: Verdict; startedAt: Date | null; finishedAt: Date | null; environmentName: string; requestedBy: string
+  id: string; caseId: string; attemptNo: number; status: AttemptStatus; verdict: Verdict; manualVerdict: Verdict | null; reviews: ReviewView[]; failures: FailureView[]; startedAt: Date | null; finishedAt: Date | null; environmentName: string; requestedBy: string
   isLatest: boolean; caseRevision: number; specRevision: number; intent: ControlIntent; businessDays: string[] | null; plannedDays: string[] | null; values: Values; columns: Definition['columns']; steps: StepView[]; variables: { name: string; value: unknown }[]
 }
 
@@ -256,6 +258,7 @@ export async function getAttempt({ db, actor }: Ctx, projectId: string, id: stri
   const steps = await db.select().from(stepExecution).where(eq(stepExecution.attemptId, id))
   const stepIds = steps.map((s) => s.id)
   const edges = edgesOf(def.steps)
+  const records = await loadRecords(db, id)
   const [submissions, assertions, artifacts, variables, waits] = await Promise.all([
     db.select({ s: stepSubmission, by: appUser.displayName }).from(stepSubmission).leftJoin(appUser, eq(appUser.id, stepSubmission.reconciledBy)).where(inArray(stepSubmission.stepExecutionId, stepIds)).orderBy(asc(stepSubmission.submissionNo)),
     db.select().from(assertionResult).where(inArray(assertionResult.stepExecutionId, stepIds)),
@@ -264,7 +267,7 @@ export async function getAttempt({ db, actor }: Ctx, projectId: string, id: stri
     db.select({ w: waitCondition, by: appUser.displayName }).from(waitCondition).leftJoin(appUser, eq(appUser.id, waitCondition.satisfiedBy)).where(inArray(waitCondition.stepExecutionId, stepIds)).orderBy(asc(waitCondition.position)),
   ])
   return {
-    id, caseId: row.e.caseId, attemptNo: row.a.attemptNo, status: row.a.status, verdict: row.a.verdict, startedAt: row.a.startedAt, finishedAt: row.a.finishedAt, environmentName: row.env, requestedBy: row.by,
+    id, caseId: row.e.caseId, attemptNo: row.a.attemptNo, status: row.a.status, verdict: row.a.verdict, manualVerdict: row.a.manualVerdict, ...records, startedAt: row.a.startedAt, finishedAt: row.a.finishedAt, environmentName: row.env, requestedBy: row.by,
     isLatest: row.a.attemptNo === row.e.attemptCount, caseRevision: row.case.no, specRevision: row.spec.no, intent: row.a.intent, businessDays: row.a.businessDays, plannedDays: row.a.plannedDays, columns: def.columns, values: Object.fromEntries(Object.entries((row.case.content as { values: Values }).values).map(([k, v]) => [k, def.columns.find((c) => c.key === k)?.sensitive ? { k: 'text', v: MASK } : v])),
     variables: variables.map((v) => ({ name: v.name, value: v.value })),
     steps: def.steps.map((d) => {
@@ -385,6 +388,8 @@ export async function retryStep(ctx: Ctx, projectId: string, stepId: string, inp
       select 1 from execution mine join execution e on e.case_id = mine.case_id and e.environment_id = mine.environment_id and e.id <> mine.id
       where mine.id = ${a.row.executionId} and ((e.created_at > mine.created_at and e.plan_item_id is not distinct from mine.plan_item_id) or exists (select 1 from execution_attempt t where t.execution_id = e.id and t.finished_at is null)) limit 1`)
     if (newer.length > 0) throw new AppError('INVALID_STATE', 'このケースには、同じ環境でのより新しい実行があります。最新の実行で操作してください')
+    // 前の結果に対する手動判定を、やり直した結果に残さない
+    if (a.row.manualVerdict) { await recordReview(tx, ctx.actor.userId, projectId, [a.row.id], null, '工程をやり直したため、取り消しました'); a.row.manualVerdict = null }
     await a.change(step, { type: 'retry', confirmedNotExecuted: input.confirmedNotExecuted }, { error: null, verdict: 'PENDING' })
     await a.commit()
     await audit(tx, ctx.actor, { action: 'run.retry_step', projectId, targetType: 'step_execution', targetId: stepId, detail: input })

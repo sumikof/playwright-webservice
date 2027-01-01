@@ -789,6 +789,7 @@ erDiagram
 | intent | control_intent（RUN / PAUSE / CANCEL） | ○ |  |
 | status | attempt_status（READY / RUNNING / WAITING / RECONCILE / PAUSING / PAUSED / CANCELLING / CANCELLED / COMPLETED / ERROR） | ○ |  |
 | verdict | verdict（PASS / FAIL / ERROR / SKIP / PENDING / REVIEW） | ○ |  |
+| manual_verdict | verdict（PASS / FAIL / ERROR / SKIP / PENDING / REVIEW） |  |  |
 | started_at | timestamp with time zone |  |  |
 | finished_at | timestamp with time zone |  |  |
 | created_at | timestamp with time zone | ○ |  |
@@ -834,7 +835,7 @@ erDiagram
 | project_id | uuid | ○ |  |
 | attempt_id | uuid | ○ | → execution_attempt → step_execution |
 | step_execution_id | uuid |  | → step_execution |
-| verdict | verdict（PASS / FAIL / ERROR / SKIP / PENDING / REVIEW） | ○ |  |
+| verdict | verdict（PASS / FAIL / ERROR / SKIP / PENDING / REVIEW） |  |  |
 | comment | text | ○ |  |
 | reviewer_id | uuid | ○ | → app_user |
 | reviewed_at | timestamp with time zone | ○ |  |

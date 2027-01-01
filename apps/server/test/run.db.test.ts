@@ -746,3 +746,71 @@ describe('拡張した検証', () => {
     expect(submits()).toHaveLength(0)
   })
 })
+
+describe('手動判定と失敗の原因', () => {
+  const failing = async (n = 1) => {
+    const s = await setup()
+    const ids = await s.addCases(...Array.from({ length: n }, (_, i) => ok(`A${i}`, '3', '違う文言')))
+    await s.run(ids); await drain()
+    const attemptIds = await Promise.all(ids.map(async (id) => (await s.attempt(id)).id as string))
+    const record = (kind: 'reviews' | 'failure-notes', body: object, who = s.p.executor) => who.post(`${s.p.base}/attempts/${kind}`, { attemptIds, ...body })
+    return { ...s, ids, attemptIds, record, one: async () => (await s.attempt(ids[0]!)) }
+  }
+
+  it('自動の判定を残したまま手動で判定し、集計に反映し、取り消せる(AT-08)', async () => {
+    const { p, ids, record, states, one, attemptIds } = await failing(2)
+    expect((await record('reviews', { verdict: 'PASS', comment: ' ' })).status).toBe(400)
+    expect((await record('reviews', { verdict: null, comment: 'なし' })).status).toBe(409)
+    expect((await record('reviews', { verdict: 'PASS', comment: '画面で確認した' })).body).toEqual({ recorded: 2 })
+    expect((await states()).get(ids[0]!)).toMatchObject({ latest: 'PASS', first: 'FAIL', manual: true })
+    expect(await one()).toMatchObject({ verdict: 'FAIL', manualVerdict: 'PASS', reviews: [{ verdict: 'PASS', comment: '画面で確認した' }] })
+    expect((await p.viewer.get(`${p.base}/batches`)).body.items[0]).toMatchObject({ verdicts: { PASS: 2 }, manual: 2 })
+    expect((await p.viewer.post(`${p.base}/specs/${(await p.viewer.get(`${p.base}/batches`)).body.items[0].specId}/cases/query`, { verdicts: ['PASS'] })).body.items).toHaveLength(2)
+
+    expect((await record('reviews', { verdict: null, comment: '見間違えた' })).body).toEqual({ recorded: 2 })
+    expect((await states()).get(ids[0]!)).toMatchObject({ latest: 'FAIL', manual: false })
+    expect((await one()).reviews.map((r: { verdict: string | null }) => r.verdict)).toEqual([null, 'PASS'])
+    await expect(sql('update manual_review set comment = $1', ['x'])).rejects.toThrow(/append-only/)
+    expect(await sql(`select count(*)::int as n from audit_log where action = 'attempt.review' and project_id = (select project_id from execution_attempt where id = $1)`, [attemptIds[0]])).toEqual([{ n: 2 }])
+  })
+
+  it('失敗の原因と障害票を記録し、最新の記録を表に示す', async () => {
+    const { ids, record, states, one } = await failing()
+    for (const ticketUrl of ['javascript:alert(1)', 'ftp://x/1', 'https://a b']) expect((await record('failure-notes', { cause: 'product_defect', ticketUrl })).status).toBe(400)
+    expect((await record('failure-notes', { cause: 'investigating' })).status).toBe(200)
+    expect((await record('failure-notes', { cause: 'product_defect', ticketId: 'BUG-1', ticketUrl: 'https://tickets.example/BUG-1', comment: '文言の誤り' })).status).toBe(200)
+    expect((await states()).get(ids[0]!)).toMatchObject({ latest: 'FAIL', cause: 'product_defect', ticketId: 'BUG-1' })
+    expect((await one()).failures).toMatchObject([{ cause: 'product_defect', ticketUrl: 'https://tickets.example/BUG-1' }, { cause: 'investigating' }])
+  })
+
+  it('記録できるのは、実行者以上が、終わった最新の試行にだけ。1件でも当てはまらなければ何も記録しない', async () => {
+    const { p, ids, record, run, attempt, addCases, attemptIds } = await failing()
+    const body = { verdict: 'PASS', comment: 'x' }
+    expect((await record('reviews', body, p.viewer)).status).toBe(403)
+    const other = await h.project()
+    expect((await other.executor.post(`${other.base}/attempts/reviews`, { attemptIds, ...body })).status).toBe(404)
+    const [b] = await addCases(ok('B')) as [string]
+    await run([b])
+    const mixed = await record('reviews', { ...body, attemptIds: [...attemptIds, (await attempt(b)).id] })
+    expect(mixed).toMatchObject({ status: 409, body: { error: { message: expect.stringContaining('1件は、まだ終わっていません') } } })
+    expect((await attempt(ids[0]!)).reviews).toEqual([])
+    await drain()
+    await run([ids[0]!]); await drain()
+    expect((await record('reviews', body)).body.error.message).toContain('最新の試行ではありません')
+    expect((await attempt(ids[0]!)).manualVerdict).toBeNull()
+  })
+
+  it('工程をやり直すと、前の結果への手動判定は取り消され、記録は残る', async () => {
+    const s = await setup()
+    const [id] = await s.addCases(ok('CRASH')) as [string]
+    await s.run([id]); await drain()
+    const a = await s.attempt(id)
+    await s.p.executor.post(`${s.p.base}/attempts/reviews`, { attemptIds: [a.id], verdict: 'PASS', comment: '手で登録した' })
+    expect((await s.act(a.steps[0].id, 'retry', { confirmedNotExecuted: true })).status).toBe(204)
+    await drain()
+    const after = await s.attempt(id)
+    expect(after).toMatchObject({ manualVerdict: null })
+    expect(after.reviews.map((r: { verdict: string | null }) => r.verdict)).toEqual([null, 'PASS'])
+    expect((await s.states()).get(id)).toMatchObject({ latest: after.verdict, manual: false })
+  })
+})

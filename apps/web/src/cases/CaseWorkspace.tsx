@@ -11,6 +11,7 @@ import { type Cells, type TableRow, TableStore } from '../table/store'
 import { ISSUE_TEXT, type TableColumn, TableEditor } from '../table/TableEditor'
 import { useLoad } from '../useLoad'
 import { VERDICT_TEXT, VerdictBadge } from '../Verdict'
+import { causeText, RecordSelected } from './Records'
 import { Panes, Workspace } from '../workspace/Workspace'
 import { type Case, caseColumns, type CaseState, getCases, NO_RESULT, queryStates, saveCases, type Spec, toCells } from './api'
 import { CsvTools } from './CsvTools'
@@ -124,8 +125,10 @@ function DefinitionEditor({ projectId, spec, canEdit, tab, kind, onSaved }: { ki
   )
 }
 
+/** 入力する列を画面の外へ押し出さないよう、末尾に置く */
+const CAUSE_COLUMN: TableColumn<State> = { key: 'cause', title: '失敗の原因', width: 150, rule: { type: 'text' }, text: (r) => causeText(r.state), render: (r) => causeText(r.state) }
 const RESULT_COLUMNS: TableColumn<State>[] = [
-  { key: 'latest', title: '最新結果', width: 106, frozen: true, rule: { type: 'text' }, text: (r) => VERDICT_TEXT(r.state.latest), render: (r) => <VerdictBadge verdict={r.state.latest} status={r.state.status} stale={isStale(r)} environment={r.state.environment} /> },
+  { key: 'latest', title: '最新結果', width: 106, frozen: true, rule: { type: 'text' }, text: (r) => VERDICT_TEXT(r.state.latest), render: (r) => <VerdictBadge verdict={r.state.latest} manual={r.state.manual} status={r.state.status} stale={isStale(r)} environment={r.state.environment} /> },
   { key: 'first', title: '初回', width: 74, rule: { type: 'text' }, text: (r) => VERDICT_TEXT(r.state.first), render: (r) => <VerdictBadge verdict={r.state.first} /> },
 ]
 const FILTERS = [
@@ -150,7 +153,7 @@ function SpecCases({ projectId, spec, rowHeight, canEdit, role, tabs, onChanged,
   const [activeId, setActiveId] = useState<string>()
   /** 生成した行と、その生成の条件。保存のときに一緒に記録する */
   const [origins] = useState(() => new Map<string, string>())
-  const columns = useMemo(() => caseColumns(spec.columns, RESULT_COLUMNS), [spec.columns])
+  const columns = useMemo(() => [...caseColumns(spec.columns, RESULT_COLUMNS), CAUSE_COLUMN], [spec.columns])
 
   // 先頭から順に表示し、残りを裏で読み込む
   useEffect(() => {
@@ -202,7 +205,7 @@ function SpecCases({ projectId, spec, rowHeight, canEdit, role, tabs, onChanged,
           loading={progress ? `読み込み中 ${progress.done.toLocaleString()} / ${progress.total.toLocaleString()}件` : undefined}
           empty={canEdit ? '「行追加」か、Excelからの貼り付けでケースを追加できます' : 'ケースがまだありません'}
           onSave={(pending, key) => saveCases(base, pending, key, origins)} onSaved={() => { onChanged(); void refreshStates().catch(() => {}) }} onActive={setActiveId}
-          actions={(a) => hasRole(role, 'executor') && <RunControls {...{ projectId, rows, tick }} specId={spec.id} scenario={spec.kind === 'scenario'} actions={a} busy={progress !== null} />}
+          actions={(a) => hasRole(role, 'executor') && <><RunControls {...{ projectId, rows, tick }} specId={spec.id} scenario={spec.kind === 'scenario'} actions={a} busy={progress !== null} /><RecordSelected projectId={projectId} actions={a} attemptOf={(id) => rows.find((r) => r.id === id)?.state.attemptId} onDone={() => undefined} /></>}
           tools={(a) => <>{canEdit && <><AddToPlan projectId={projectId} actions={a} /><LinkConditions {...{ projectId, links }} specId={spec.id} actions={a} /><Generate {...{ projectId, store, origins }} spec={spec} active={active} actions={a} busy={progress !== null} /></>}<CsvTools {...{ projectId, store, columns, dirty, canEdit }} specId={spec.id} actions={a} busy={progress !== null} /></>}
         />
       </>}
@@ -257,7 +260,7 @@ function CaseDetail({ projectId, columns, row, canEdit, onEdit, conditions }: { 
       <header>
         <b>{formatCell(row.cells.code ?? UNSET, { type: 'text', plain: true }) || '（ID未設定）'}</b>
         <label className="check"><input type="checkbox" checked={!showEmpty} onChange={(e) => setShowEmpty(!e.target.checked)} />未設定を隠す</label>
-        <VerdictBadge verdict={row.state.latest} status={row.state.status} stale={isStale(row)} />
+        <VerdictBadge verdict={row.state.latest} manual={row.state.manual} status={row.state.status} stale={isStale(row)} />
       </header>
       {group('ケース', undefined)}
       {group('入力値', 'input')}

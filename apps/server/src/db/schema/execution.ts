@@ -85,7 +85,10 @@ export const executionAttempt = pgTable(
     intent: controlIntent('intent').notNull().default('RUN'),
     /** deriveAttemptStatus の結果。一覧の検索用に保存し、工程更新と同じトランザクションで更新する */
     status: attemptStatus('status').notNull().default('READY'),
+    /** 自動の判定。手動判定で書き換えない */
     verdict: verdict('verdict').notNull().default('PENDING'),
+    /** manual_review の最新の判定。なければ NULL。集計は、あれば手動、なければ自動の判定を使う */
+    manualVerdict: verdict('manual_verdict'),
     startedAt: at('started_at'),
     finishedAt: at('finished_at'),
     createdAt: createdAt(),
@@ -308,7 +311,8 @@ export const manualReview = pgTable(
     projectId: uuid('project_id').notNull(),
     attemptId: uuid('attempt_id').notNull(),
     stepExecutionId: uuid('step_execution_id'),
-    verdict: verdict('verdict').notNull(),
+    /** NULL は、それまでの手動判定の取り消し */
+    verdict: verdict('verdict'),
     comment: text('comment').notNull(),
     reviewerId: uuid('reviewer_id').notNull().references(() => appUser.id),
     reviewedAt: at('reviewed_at').notNull().defaultNow(),

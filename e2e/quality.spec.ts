@@ -16,7 +16,8 @@ test('要求と観点をExcelから貼り付け、ケースと結び付ける', 
   await paste(page, 'R-1\t受注を登録できる\t\nR-1-1\t数量の上限を確かめる\tR-1')
   await page.getByRole('button', { name: /^保存/ }).click()
   await expect(cell(page, 2, 'parent')).toHaveText('R-1')
-  await expect(page.getByRole('button', { name: /^保存/ })).toBeDisabled()
+  // 保存中もボタンは押せないため、終わったことを文言で確かめる
+  await expect(page.getByText('2件を保存しました')).toBeVisible()
 
   await page.getByRole('option', { name: '観点', exact: true }).click()
   await page.getByRole('button', { name: '行追加', exact: true }).click()
@@ -25,7 +26,8 @@ test('要求と観点をExcelから貼り付け、ケースと結び付ける', 
   await cell(page, 1, 'requirement').click()
   await paste(page, 'R-1-1')
   await page.getByRole('button', { name: /^保存/ }).click()
-  await expect(page.getByRole('button', { name: /^保存/ })).toBeDisabled()
+  // 保存中もボタンは押せないため、終わったことを文言で確かめる
+  await expect(page.getByText('2件を保存しました')).toBeVisible()
   await expect(cell(page, 1, 'cases')).toHaveText('なし')
 
   await page.goto('/#integration')

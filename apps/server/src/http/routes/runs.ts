@@ -3,6 +3,8 @@ import { streamSSE } from 'hono/streaming'
 import type { Events } from '../../run/events.js'
 import { requireRole } from '../../service/context.js'
 import { AppError } from '../../service/errors.js'
+import { failureCause } from '../../db/schema/index.js'
+import * as reviews from '../../service/reviews.js'
 import * as runs from '../../service/runs.js'
 import { type App, body, ctxOf, idempotencyKey, listOf, noContent, ok, projectParam, timestamp, uuid } from '../kit.js'
 
@@ -21,10 +23,10 @@ const start = z.object({
   fresh: z.boolean().default(false).openapi({ description: 'true は新しい実行。false は再実行とし、初回の結果を残す' }),
 }).refine((v) => (v.caseIds === undefined) !== (v.filter === undefined), { message: 'caseIds か filter のどちらか一方を指定してください', path: ['caseIds'] }).openapi('RunStart')
 const batch = z.object({
-  id: uuid, specId: uuid, specKind: z.string(), specName: z.string(), environmentName: z.string(), requestedBy: z.string(), createdAt: timestamp, total: z.number(), finished: z.number(), needsAttention: z.number(), paused: z.number(), verdicts: z.partialRecord(verdict, z.number()),
+  id: uuid, specId: uuid, specKind: z.string(), specName: z.string(), environmentName: z.string(), requestedBy: z.string(), createdAt: timestamp, total: z.number(), finished: z.number(), needsAttention: z.number(), paused: z.number(), verdicts: z.partialRecord(verdict, z.number()), manual: z.number(),
 }).openapi('RunBatch')
-const summary = z.object({ id: uuid, attemptNo: z.number(), status: attemptStatus, verdict, startedAt: time, finishedAt: time, requestedBy: z.string(), environmentName: z.string() }).openapi('AttemptSummary')
-const batchAttempt = z.object({ id: uuid, caseId: uuid, caseCode: z.string(), caseName: z.string(), attemptNo: z.number(), status: attemptStatus, verdict, startedAt: time, finishedAt: time }).openapi('BatchAttempt')
+const summary = z.object({ id: uuid, attemptNo: z.number(), status: attemptStatus, verdict, manualVerdict: verdict.nullable(), startedAt: time, finishedAt: time, requestedBy: z.string(), environmentName: z.string() }).openapi('AttemptSummary')
+const batchAttempt = z.object({ id: uuid, caseId: uuid, caseCode: z.string(), caseName: z.string(), attemptNo: z.number(), status: attemptStatus, verdict, manualVerdict: verdict.nullable(), startedAt: time, finishedAt: time }).openapi('BatchAttempt')
 const json = z.unknown().openapi({ type: 'object' })
 const step = z.object({
   id: uuid, key: z.string(), name: z.string(), kind: z.string(), status: stepStatus, verdict, reason: z.string().nullable(), outcomeUncertain: z.boolean(), sideEffect: z.string(),
@@ -35,8 +37,12 @@ const step = z.object({
   waits: z.array(z.object({ id: uuid, kind: z.string(), config: json, satisfiedAt: time, satisfiedBy: z.string().nullable(), lastEvaluatedAt: time, evidence: z.object({ message: z.string(), output: z.unknown().optional(), result: z.enum(['ok', 'ng']).optional(), comment: z.string().optional() }).nullable() })),
   artifacts: z.array(z.object({ id: uuid, kind: z.string(), name: z.string(), status: z.string(), statusReason: z.string().nullable(), contentType: z.string().nullable(), sizeBytes: z.number().nullable(), restricted: z.boolean() })),
 }).openapi('StepResult')
+const cause = z.enum(failureCause.enumValues)
+const ticketId = z.string().trim().min(1).max(100).nullable()
+const url = z.string().trim().max(2000).regex(/^https?:\/\/[^\s]+$/, 'http:// か https:// で始まるURLを入力してください').nullable()
 const attempt = z.object({
-  id: uuid, caseId: uuid, attemptNo: z.number(), status: attemptStatus, verdict, startedAt: time, finishedAt: time, environmentName: z.string(), requestedBy: z.string(), isLatest: z.boolean(),
+  reviews: z.array(z.object({ verdict: verdict.nullable(), comment: z.string(), by: z.string(), at: timestamp })), failures: z.array(z.object({ cause, ticketId, ticketUrl: z.string().nullable(), comment: z.string(), by: z.string(), at: timestamp })),
+  id: uuid, caseId: uuid, attemptNo: z.number(), status: attemptStatus, verdict, manualVerdict: verdict.nullable(), startedAt: time, finishedAt: time, environmentName: z.string(), requestedBy: z.string(), isLatest: z.boolean(),
   caseRevision: z.number(), specRevision: z.number(), intent: z.enum(['RUN', 'PAUSE', 'CANCEL']), businessDays: z.array(z.string()).nullable(), plannedDays: z.array(z.string()).nullable(), values: json, columns: z.array(z.any()), steps: z.array(step), variables: z.array(z.object({ name: z.string(), value: json })),
 }).openapi('Attempt')
 
@@ -54,6 +60,16 @@ const MAX_STREAMS = 30
 const streams = new Map<string, number>()
 
 export function runRoutes(app: App, events: Events): void {
+  const attemptIds = z.array(uuid).min(1).max(10_000)
+  const recorded = ok(z.object({ recorded: z.number() }))
+  app.openapi(createRoute({
+    method: 'post', path: `${P}/attempts/reviews`, summary: '手動判定を記録する。自動の判定は残り、集計には手動判定を使う。verdict=null で取り消す',
+    request: { params: projectParam, body: body(z.object({ attemptIds, verdict: z.enum(['PASS', 'FAIL', 'SKIP']).nullable(), comment })) }, responses: recorded,
+  }), async (c) => c.json(await reviews.reviewAttempts(ctxOf(c), c.req.valid('param').pid, c.req.valid('json')), 200))
+  app.openapi(createRoute({
+    method: 'post', path: `${P}/attempts/failure-notes`, summary: '失敗の原因と外部の障害票を記録する。最新の記録が現在の値',
+    request: { params: projectParam, body: body(z.object({ attemptIds, cause, ticketId: ticketId.default(null), ticketUrl: url.default(null), comment: z.string().trim().max(2000).default('') })) }, responses: recorded,
+  }), async (c) => c.json(await reviews.noteFailure(ctxOf(c), c.req.valid('param').pid, c.req.valid('json')), 200))
   app.openapi(createRoute({ method: 'post', path: `${P}/batches`, summary: 'ケースを実行する。入力に問題があるケースは除き、理由を返す', request: { params: projectParam, headers: idempotencyKey, body: body(start) }, responses: ok(started) }), async (c) =>
     c.json(await runs.startRun(ctxOf(c), c.req.valid('param').pid, c.req.valid('header')['idempotency-key'], c.req.valid('json')), 200))
   app.openapi(createRoute({

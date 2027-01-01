@@ -1,5 +1,6 @@
 import { createRoute, z } from '@hono/zod-openapi'
 import { type Binding, CALC_FNS, COMPARE_OPS, KEY_PATTERN, ROUND_MODES, type Rule, type WaitRule } from '@pws/shared'
+import { failureCause } from '../../db/schema/index.js'
 import { checkSpec } from '../../service/preflight.js'
 import { exportCases, planImport } from '../../service/case-csv.js'
 import * as cases from '../../service/cases.js'
@@ -89,7 +90,7 @@ const spec = specSummary.extend({ kind: z.enum(['integration', 'scenario', 'proc
 const values = z.record(z.string(), cellValue)
 const caseText = { code: z.string().max(200), name: z.string().max(2000), note: z.string().max(20_000), tags: z.array(z.string().max(100)).max(50) }
 const caseState = z
-  .object({ id: uuid, latest: verdict, first: verdict, attempts: z.number(), running: z.boolean(), status: z.string().nullable(), stale: z.boolean(), executedAt: z.string().nullable(), executionId: uuid.nullable(), attemptId: uuid.nullable(), environment: z.string().nullable().openapi({ description: '最新結果の環境' }) })
+  .object({ id: uuid, latest: verdict, first: verdict, attempts: z.number(), running: z.boolean(), status: z.string().nullable(), stale: z.boolean(), executedAt: z.string().nullable(), executionId: uuid.nullable(), attemptId: uuid.nullable(), environment: z.string().nullable().openapi({ description: '最新結果の環境' }), manual: z.boolean().openapi({ description: 'latest が手動判定によるもの' }), cause: z.enum(failureCause.enumValues).nullable(), ticketId: z.string().nullable() })
   .openapi('CaseState')
 const caseView = z.object({ id: uuid, version: z.number(), ...caseText, values }).openapi('Case')
 const versioned = z.object({ id: uuid, version: z.number().int() })

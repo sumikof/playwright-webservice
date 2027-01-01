@@ -21,7 +21,7 @@ export type PlanView = {
 }
 export type PlanItemView = {
   caseId: string; specId: string; specName: string; specKind: string; caseCode: string; caseName: string; frozen: boolean; outdated: boolean; deleted: boolean
-  latest: Verdict; attemptId: string | null; status: string | null; finishedAt: Date | null
+  latest: Verdict; /** latest が手動判定によるもの */ manual: boolean; attemptId: string | null; status: string | null; finishedAt: Date | null
 }
 export interface PlanInput { code: string; name: string; environmentId: string; targetBuild: string | null; startsOn: string | null; endsOn: string | null }
 
@@ -48,9 +48,9 @@ export async function listPlanItems(ctx: Ctx, projectId: string, id: string): Pr
   await getPlan(ctx, projectId, id)
   const { rows } = await ctx.db.execute<Omit<PlanItemView, 'finishedAt'> & { finishedAt: string | null }>(sql`
     select c.id as "caseId", s.id as "specId", s.name as "specName", s.kind as "specKind", c.code as "caseCode", c.name as "caseName", i.case_revision_id is not null as frozen, coalesce(${OUTDATED}, false) as outdated, c.deleted_at is not null as deleted,
-      coalesce(x.latest_verdict, 'PENDING') as latest, x.attempt_id as "attemptId", x.status, x.finished_at as "finishedAt"
+      coalesce(x.latest_verdict, 'PENDING') as latest, x.manual_verdict is not null as manual, x.attempt_id as "attemptId", x.status, x.finished_at as "finishedAt"
     from ${ITEMS} left join lateral (
-      select e.latest_verdict, a.id as attempt_id, a.status, a.finished_at from execution e join execution_attempt a on a.execution_id = e.id and a.attempt_no = e.attempt_count where e.plan_item_id = i.id order by e.created_at desc limit 1) x on true
+      select e.latest_verdict, a.id as attempt_id, a.status, a.finished_at, a.manual_verdict from execution e join execution_attempt a on a.execution_id = e.id and a.attempt_no = e.attempt_count where e.plan_item_id = i.id order by e.created_at desc limit 1) x on true
     where i.plan_id = ${id} and i.removed_at is null order by s.code, c.position, c.id`)
   return rows.map((r) => ({ ...r, finishedAt: r.finishedAt ? new Date(r.finishedAt) : null }))
 }

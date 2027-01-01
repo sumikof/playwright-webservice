@@ -5,6 +5,7 @@ import { contentHash } from '../engine/contract.js'
 import { audit, type Ctx, hideUnless, type Queryable, requireRole, type Tx } from './context.js'
 import { AppError, type Issue, notFound, uniqueOr } from './errors.js'
 import { once } from './idempotency.js'
+import type { FailureCause } from './reviews.js'
 import { loadAssets, pickEnv } from './preflight.js'
 import { caseHash, recordChange, writeCases } from './specs.js'
 
@@ -15,6 +16,8 @@ export type CaseState = {
   executionId: string | null; attemptId: string | null
   /** 最新結果の環境。環境を替えて実行しても、最後に始めた試行を最新とする */
   environment: string | null
+  /** latest が手動判定によるもの */ manual: boolean
+  /** 最新の試行に記録した原因と障害票 */ cause: FailureCause | null; ticketId: string | null
 }
 export interface CaseFilter { q?: string | undefined; verdicts?: Verdict[] | undefined; caseIds?: string[] | undefined }
 
@@ -34,7 +37,7 @@ export async function selectCaseStates(db: Queryable, specId: string, { q, verdi
   const like = q ? `%${q.replace(/[\\%_]/g, '\\$&')}%` : undefined
   const { rows } = await db.execute<CaseState>(sql`
     select c.id, coalesce(a.latest_verdict, 'PENDING') as latest, coalesce(a.first_verdict, 'PENDING') as first, coalesce(a.attempt_count, 0) as attempts,
-      a.id is not null and a.finished_at is null as running, a.status, a.finished_at as "executedAt", a.execution_id as "executionId", a.id as "attemptId", n.name as environment,
+      a.id is not null and a.finished_at is null as running, a.status, a.finished_at as "executedAt", a.execution_id as "executionId", a.id as "attemptId", n.name as environment, a.manual_verdict is not null as manual, f.cause, f.ticket_id as "ticketId",
       coalesce(cr.content_hash <> c.content_hash or sr.content_hash <> s.content_hash, false) as stale
     from test_case c
     join test_spec s on s.id = c.spec_id
@@ -43,6 +46,7 @@ export async function selectCaseStates(db: Queryable, specId: string, { q, verdi
       -- 実行ごとに索引で1件へ絞る。まとめて結合すると、大量に開始した直後は統計が古く、数秒かかる計画になる
       cross join lateral (select * from execution_attempt where execution_id = e.id order by attempt_no desc limit 1) t
       where e.case_id = c.id order by t.queue_no desc limit 1) a on true
+    left join lateral (select cause, ticket_id from failure_note where attempt_id = a.id order by at desc limit 1) f on true
     left join environment n on n.id = a.environment_id
     left join asset_revision cr on cr.id = a.case_revision_id
     left join asset_revision sr on sr.id = a.spec_revision_id

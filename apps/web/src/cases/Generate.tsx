@@ -151,7 +151,8 @@ function Dialog({ projectId, spec, initial, onClose, onApply }: { projectId: str
 
 function Preview({ result, undecided, columns }: { result: Generated; undecided: number; columns: ColumnDef[] }): ReactNode {
   const ref = useRef<HTMLElement>(null)
-  useEffect(() => ref.current?.scrollIntoView({ block: 'start' }), [result])
+  // scrollIntoView は Promise を返すことがあり、そのまま返すと後始末の関数とみなされて画面が落ちる
+  useEffect(() => { void ref.current?.scrollIntoView({ block: 'start' }) }, [result])
   const used = columns.filter((c) => result.cases.some((r) => r.values[c.key]))
   return (
     <section ref={ref} aria-label="作るケース">

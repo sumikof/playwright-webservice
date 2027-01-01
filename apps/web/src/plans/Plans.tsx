@@ -2,6 +2,7 @@ import { type AttemptStatus, type CellValue, hasRole, type ProjectRole, UNSET, t
 import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { api, ApiError, messageOf } from '../api'
 import type { SpecSummary } from '../cases/api'
+import { RecordSelected } from '../cases/Records'
 import { AttemptResult } from '../cases/ResultPanel'
 import { useRunEvents } from '../cases/runEvents'
 import { type Dates, StartDate, useStartCheck } from '../cases/startCheck'
@@ -13,15 +14,15 @@ import { VERDICT_TEXT, VerdictBadge } from '../Verdict'
 import { Panes, Workspace } from '../workspace/Workspace'
 import type { Plan } from './AddToPlan'
 
-interface Item { caseId: string; specId: string; specName: string; specKind: string; caseCode: string; caseName: string; frozen: boolean; outdated: boolean; deleted: boolean; latest: Verdict; attemptId: string | null; status: AttemptStatus | null; finishedAt: string | null }
-type State = Pick<Item, 'latest' | 'attemptId' | 'status' | 'finishedAt' | 'frozen' | 'outdated' | 'deleted'>
-const EMPTY: State = { latest: 'PENDING', attemptId: null, status: null, finishedAt: null, frozen: false, outdated: false, deleted: false }
+interface Item { caseId: string; specId: string; specName: string; specKind: string; caseCode: string; caseName: string; frozen: boolean; outdated: boolean; deleted: boolean; latest: Verdict; manual: boolean; attemptId: string | null; status: AttemptStatus | null; finishedAt: string | null }
+type State = Pick<Item, 'latest' | 'manual' | 'attemptId' | 'status' | 'finishedAt' | 'frozen' | 'outdated' | 'deleted'>
+const EMPTY: State = { latest: 'PENDING', manual: false, attemptId: null, status: null, finishedAt: null, frozen: false, outdated: false, deleted: false }
 const STATUS: Record<Plan['status'], string> = { draft: '準備中', active: '実行中', closed: '終了' }
 const plain = { type: 'text', plain: true } as const
 const revision = (s: State): string => (!s.frozen ? '未固定' : s.deleted ? '削除済み' : s.outdated ? '改訂あり' : '固定済み')
 const COLUMNS: TableColumn<State>[] = [
   { key: 'code', title: 'ケースID', width: 130, rule: plain, frozen: true },
-  { key: 'latest', title: '計画での結果', width: 110, frozen: true, rule: plain, text: (r) => VERDICT_TEXT(r.state.latest), render: (r) => <VerdictBadge verdict={r.state.latest} status={r.state.status} /> },
+  { key: 'latest', title: '計画での結果', width: 110, frozen: true, rule: plain, text: (r) => VERDICT_TEXT(r.state.latest), render: (r) => <VerdictBadge verdict={r.state.latest} manual={r.state.manual} status={r.state.status} /> },
   { key: 'name', title: '名称', width: 300, rule: plain }, { key: 'spec', title: '仕様', width: 220, rule: plain },
   { key: 'revision', title: '版', width: 90, rule: plain, text: (r) => revision(r.state), render: (r) => <span className={r.state.frozen && !r.state.outdated ? 'muted' : 'bad'} title={r.state.outdated ? '固定した後に、ケースか手順が変わりました。計画の実行では、固定した版を使います' : undefined}>{revision(r.state)}</span> },
   { key: 'finished', title: '終了', width: 150, rule: plain, text: (r) => r.state.finishedAt ?? '', render: (r) => (r.state.finishedAt ? new Date(r.state.finishedAt).toLocaleString('ja-JP') : '') },
@@ -113,7 +114,7 @@ function PlanItems({ projectId, role, rowHeight, tick, plan, canEdit, onChanged,
         <TableEditor
           {...{ store, rowHeight }} columns={COLUMNS} name={plan.name} settingsKey="columns.plan" filters={FILTERS} canEdit={false} loading={data ? undefined : '読み込み中'} empty={canEdit ? '「仕様を追加」か、ケースの表の「計画に追加」で、対象を加えてください' : '対象がまだありません'}
           onSave={() => Promise.resolve({})} readConflicts={() => []} onActive={setActiveId}
-          actions={(a) => <PlanActions {...{ base, plan, role, canEdit, rows, onEdit }} actions={a} onAdd={() => setAdding(true)} onChanged={changed} />}
+          actions={(a) => <><PlanActions {...{ base, plan, role, canEdit, rows, onEdit }} actions={a} onAdd={() => setAdding(true)} onChanged={changed} />{hasRole(role, 'executor') && <RecordSelected projectId={projectId} actions={a} attemptOf={(id) => rows.find((r) => r.id === id)?.state.attemptId} onDone={changed} />}</>}
         />
         {adding && <SpecPicker projectId={projectId} onClose={() => setAdding(false)} onPick={async (addSpecIds) => { await api('POST', `${base}/items/batchUpdate`, { body: { addSpecIds } }); setAdding(false); changed() }} />}
       </>}

@@ -71,6 +71,13 @@
       "when": 1798793139980,
       "tag": "0009_quality_history",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798793997627,
+      "tag": "0010_manual_verdict",
+      "breakpoints": true
     }
   ]
 }

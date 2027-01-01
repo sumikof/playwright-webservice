@@ -1,7 +1,8 @@
-import { type AttemptStatus, type CellValue, type ProjectRole, UNSET, type Verdict } from '@pws/shared'
+import { type AttemptStatus, type CellValue, hasRole, type ProjectRole, UNSET, type Verdict } from '@pws/shared'
 import { type ReactNode, useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { api } from '../api'
 import { AttemptResult } from '../cases/ResultPanel'
+import { RecordSelected } from '../cases/Records'
 import { useRunEvents } from '../cases/runEvents'
 import { ErrorNote } from '../form'
 import { type TableRow, TableStore } from '../table/store'
@@ -10,24 +11,26 @@ import { useLoad } from '../useLoad'
 import { VERDICT_TEXT, VerdictBadge } from '../Verdict'
 import { Panes, Workspace } from '../workspace/Workspace'
 
-interface Batch { id: string; specId: string; specKind: string; specName: string; environmentName: string; requestedBy: string; createdAt: string; total: number; finished: number; needsAttention: number; verdicts: Partial<Record<Verdict, number>> }
-interface Item { id: string; caseId: string; caseCode: string; caseName: string; attemptNo: number; status: AttemptStatus; verdict: Verdict; startedAt: string | null; finishedAt: string | null }
-type State = Pick<Item, 'status' | 'verdict' | 'startedAt' | 'finishedAt'>
-const EMPTY: State = { status: 'READY', verdict: 'PENDING', startedAt: null, finishedAt: null }
+interface Batch { id: string; specId: string; specKind: string; specName: string; environmentName: string; requestedBy: string; createdAt: string; total: number; finished: number; needsAttention: number; verdicts: Partial<Record<Verdict, number>>; manual: number }
+interface Item { id: string; caseId: string; caseCode: string; caseName: string; attemptNo: number; status: AttemptStatus; verdict: Verdict; manualVerdict: Verdict | null; startedAt: string | null; finishedAt: string | null }
+type State = Pick<Item, 'status' | 'verdict' | 'manualVerdict' | 'startedAt' | 'finishedAt'>
+const EMPTY: State = { status: 'READY', verdict: 'PENDING', manualVerdict: null, startedAt: null, finishedAt: null }
 const PAGE = 50
 
 const plain = { type: 'text', plain: true } as const
 const seconds = (s: State): string => (s.startedAt && s.finishedAt ? ((Date.parse(s.finishedAt) - Date.parse(s.startedAt)) / 1000).toFixed(1) : '')
+/** 手動判定があれば、それを結果とする */
+const result = ({ state }: TableRow<State>): Verdict => state.manualVerdict ?? state.verdict
 const COLUMNS: TableColumn<State>[] = [
   { key: 'code', title: 'ケースID', width: 130, rule: plain, frozen: true },
-  { key: 'verdict', title: '結果', width: 106, frozen: true, rule: plain, text: (r) => VERDICT_TEXT(r.state.verdict), render: (r) => <VerdictBadge verdict={r.state.verdict} status={r.state.status} /> },
+  { key: 'verdict', title: '結果', width: 106, frozen: true, rule: plain, text: (r) => VERDICT_TEXT(result(r)), render: (r) => <VerdictBadge verdict={result(r)} manual={r.state.manualVerdict !== null} status={r.state.status} /> },
   { key: 'name', title: '名称', width: 320, rule: plain }, { key: 'attemptNo', title: '試行', width: 60, rule: plain },
   { key: 'finished', title: '終了', width: 150, rule: plain, text: (r) => (r.state.finishedAt ? new Date(r.state.finishedAt).toLocaleString('ja-JP') : ''), render: (r) => (r.state.finishedAt ? new Date(r.state.finishedAt).toLocaleString('ja-JP') : '') },
   { key: 'seconds', title: '時間(秒)', width: 80, rule: plain, text: (r) => seconds(r.state), render: (r) => seconds(r.state) },
 ]
 const FILTERS = [
-  ...(['FAIL', 'ERROR', 'PASS'] as const).map((v) => ({ key: v, label: v, match: (r: TableRow<State>) => r.state.verdict === v })),
-  { key: 'REVIEW', label: '要確認', match: (r: TableRow<State>) => r.state.verdict === 'REVIEW' || r.state.status === 'RECONCILE' },
+  ...(['FAIL', 'ERROR', 'PASS'] as const).map((v) => ({ key: v, label: v, match: (r: TableRow<State>) => result(r) === v })),
+  { key: 'REVIEW', label: '要確認', match: (r: TableRow<State>) => result(r) === 'REVIEW' || r.state.status === 'RECONCILE' },
   { key: 'RUNNING', label: '終わっていない', match: (r: TableRow<State>) => r.state.finishedAt === null },
 ]
 
@@ -48,6 +51,7 @@ export function Results({ projectId, role, rowHeight, batchId, onSelect }: { pro
           <span>
             {b.finished < b.total ? `${b.finished.toLocaleString()} / ${b.total.toLocaleString()}件` : `${b.total.toLocaleString()}件`}
             {(['PASS', 'FAIL', 'ERROR', 'REVIEW'] as const).map((v) => b.verdicts[v] ? <span key={v} className="count"><VerdictBadge verdict={v} /> {b.verdicts[v].toLocaleString()}</span> : null)}
+            {b.manual > 0 && <span className="muted">うち手動判定 {b.manual.toLocaleString()}</span>}
             {b.needsAttention > 0 && <span className="bad">結果確認 {b.needsAttention}</span>}
           </span>
         </button>
@@ -80,7 +84,7 @@ function BatchResult({ projectId, role, rowHeight, tick, batchId, batch }: { pro
       center={<TableEditor
         {...{ store, rowHeight }} columns={COLUMNS} name={batch?.specName ?? '実行結果'} settingsKey="columns.results" filters={FILTERS} canEdit={false} loading={data ? undefined : '読み込み中'} empty="実行したケースがありません"
         onSave={() => Promise.resolve({})} readConflicts={() => []} onActive={setActiveId}
-        actions={() => batch && <a href={`#${batch.specKind}/${batch.specId}`}>{batch.specKind === 'scenario' ? 'シナリオ' : 'テスト仕様'}を開く</a>}
+        actions={(a) => batch && <>{hasRole(role, 'executor') && <RecordSelected projectId={projectId} actions={a} attemptOf={(id) => id} onDone={reload} />}<a href={`#${batch.specKind}/${batch.specId}`}>{batch.specKind === 'scenario' ? 'シナリオ' : 'テスト仕様'}を開く</a></>}
       />}
       bottom={active ? <AttemptResult key={active} projectId={projectId} attemptId={active} {...{ role, tick }} onChanged={reload} /> : <p className="empty">ケースを選ぶと、期待値と実測値、証跡を表示します</p>}
     />
