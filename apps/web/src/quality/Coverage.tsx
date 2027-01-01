@@ -1,4 +1,4 @@
-import { type ConditionState, type CoverageSummary, type Outcome, outcomeOf, percent, type Ratio, type Verdict } from '@pws/shared'
+import { CONDITION_STATE_TEXT, type ConditionState, type CoverageSummary, OUTCOME_TEXT, outcomeOf, percent, type Ratio, type Verdict } from '@pws/shared'
 import { type ReactNode, useCallback, useState } from 'react'
 import { api } from '../api'
 import { METHOD_TEXT } from '../cases/methods'
@@ -17,10 +17,7 @@ export interface CoverageData {
   flows: { specId: string; code: string; name: string; steps: Ratio; missing: string[] }[]
 }
 
-const STATE: Record<ConditionState, [mark: string, text: string, tone: string]> = {
-  undesigned: ['○', '未設計', 'PENDING'], failed: ['✕', '失敗', 'FAIL'], review: ['?', '要確認', 'REVIEW'], open: ['○', '未実行あり', 'PENDING'], verified: ['✓', '検証済み', 'PASS'], excluded: ['–', '対象外', 'SKIP'],
-}
-const OUTCOME: Record<Outcome, string> = { pass: '合格', fail: '不合格・エラー', review: '要確認', stale: '編集後に未実行', none: '未実行', skip: '確かめない' }
+const TONE: Record<ConditionState, [mark: string, tone: string]> = { undesigned: ['○', 'PENDING'], failed: ['✕', 'FAIL'], review: ['?', 'REVIEW'], open: ['○', 'PENDING'], verified: ['✓', 'PASS'], excluded: ['–', 'SKIP'] }
 const ORDER = ['pass', 'fail', 'review', 'stale', 'none', 'skip'] as const
 const PAGE = 50
 
@@ -59,14 +56,14 @@ export function Coverage({ projectId, specId, planId, tabs }: { projectId: strin
         <Meter label="成功" ratio={s.passed} title="合格したケース / 合否の出たケース" />
         <Meter label="検証済み" ratio={s.verified} title="結び付けたケースがすべて合格した観点 / 対象の観点" />
         <div className="stat-note">
-          <div>ケース: {ORDER.filter((k) => s.cases[k] > 0).map((k) => `${OUTCOME[k]} ${s.cases[k].toLocaleString()}`).join('　') || 'なし'}{s.manual > 0 && <>　<span className="muted">うち手動判定 {s.manual.toLocaleString()}</span></>}</div>
+          <div>ケース: {ORDER.filter((k) => s.cases[k] > 0).map((k) => `${OUTCOME_TEXT[k]} ${s.cases[k].toLocaleString()}`).join('　') || 'なし'}{s.manual > 0 && <>　<span className="muted">うち手動判定 {s.manual.toLocaleString()}</span></>}</div>
           <div className="muted">1ケースは、何度実行しても1件と数えます。{at.toLocaleTimeString('ja-JP')} 時点 <button onClick={reload}>更新</button></div>
         </div>
       </div>
       {conditions.length === 0 ? <p className="empty">対象の観点がありません。<a href="#asset/quality">共通資産の「要求・観点」</a>で観点を加え、ケースと結び付けると、ここに示します</p> : <>
         <div className="line" role="group" aria-label="状態で絞り込む">
           <button aria-pressed={!filter} onClick={() => setFilter(undefined)}>すべて {conditions.length.toLocaleString()}</button>
-          {(Object.keys(STATE) as ConditionState[]).filter((k) => s.conditions[k] > 0).map((k) => <button key={k} aria-pressed={filter === k} onClick={() => setFilter(k)}>{STATE[k][1]} {s.conditions[k].toLocaleString()}</button>)}
+          {(Object.keys(CONDITION_STATE_TEXT) as ConditionState[]).filter((k) => s.conditions[k] > 0).map((k) => <button key={k} aria-pressed={filter === k} onClick={() => setFilter(k)}>{CONDITION_STATE_TEXT[k]} {s.conditions[k].toLocaleString()}</button>)}
           <label className="check"><input type="checkbox" checked={matrix} onChange={(e) => setMatrix(e.target.checked)} />ケースごとの表で見る</label>
         </div>
         {matrix ? <Matrix key={filter} {...{ cases, activeId }} conditions={shown} onPick={setActiveId} /> : <div className="flow"><table aria-label="観点ごとの状態">
@@ -87,10 +84,10 @@ export function Coverage({ projectId, specId, planId, tabs }: { projectId: strin
   />
 }
 
-const StateBadge = ({ state }: { state: ConditionState }): ReactNode => <span className={`v v-${STATE[state][2]}`}><i aria-hidden>{STATE[state][0]}</i>{STATE[state][1]}</span>
+const StateBadge = ({ state }: { state: ConditionState }): ReactNode => <span className={`v v-${TONE[state][1]}`}><i aria-hidden>{TONE[state][0]}</i>{CONDITION_STATE_TEXT[state]}</span>
 const breakdown = (cases: readonly Case[]): string => {
   const by = Map.groupBy(cases, outcomeOf)
-  return ORDER.filter((k) => by.has(k)).map((k) => `${OUTCOME[k]} ${by.get(k)!.length.toLocaleString()}`).join('　')
+  return ORDER.filter((k) => by.has(k)).map((k) => `${OUTCOME_TEXT[k]} ${by.get(k)!.length.toLocaleString()}`).join('　')
 }
 const Fold = ({ title, open = false, children }: { title: string; open?: boolean; children: ReactNode }): ReactNode => <details open={open} className="pad"><summary>{title}</summary><ul className="plain">{children}</ul></details>
 

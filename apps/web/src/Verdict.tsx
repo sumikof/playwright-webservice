@@ -1,9 +1,7 @@
-import type { AttemptStatus, Verdict } from '@pws/shared'
+import { type AttemptStatus, type Verdict, VERDICT_TEXT } from '@pws/shared'
 import type { ReactNode } from 'react'
 
 const MARK: Record<Verdict, string> = { PASS: '✓', FAIL: '✕', ERROR: '!', SKIP: '–', PENDING: '○', REVIEW: '?' }
-
-export const VERDICT_TEXT = (v: Verdict): string => (v === 'PENDING' ? '未実行' : v)
 
 /** 判定は色だけでなく記号と文字でも区別する */
 /** 終わっていない試行と、取り消した試行の表示。それ以外は判定を出す */

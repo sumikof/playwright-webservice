@@ -1,11 +1,10 @@
-import { type AttemptStatus, formatCell, hasRole, type ProjectRole, UNSET } from '@pws/shared'
+import { type AttemptStatus, formatCell, hasRole, type ProjectRole, STEP_KIND_TEXT, UNSET } from '@pws/shared'
 import { type ReactNode, useCallback, useMemo, useState } from 'react'
 import { api } from '../api'
 import { type Case, type CaseState, getCases, queryStates, type Spec } from '../cases/api'
 import { branches, FlowChart } from '../cases/FlowChart'
 import { type Attempt, AttemptTabs, type Step, STATUS, useAttempt } from '../cases/ResultPanel'
 import { useRunEvents } from '../cases/runEvents'
-import { KIND_TEXT } from '../cases/Steps'
 import { ErrorNote } from '../form'
 import { dayText, planText, shortTime } from '../format'
 import { useLoad } from '../useLoad'
@@ -130,7 +129,7 @@ export function Flow({ attempt, selected, onSelect }: { attempt: Attempt; select
               <tr key={s.key} className={s.key === selected ? 'on' : ''} onClick={() => onSelect(s.key)}>
                 <td className="num">{i + 1}</td>
                 <td><button className="link" onClick={() => onSelect(s.key)}>{s.name}</button></td>
-                <td>{s.kind === 'procedure' ? <span className="muted" title="共通手順の中の工程が、すべて終わったことを表します">まとめ</span> : KIND_TEXT[s.kind as keyof typeof KIND_TEXT]}</td>
+                <td>{s.kind === 'procedure' ? <span className="muted" title="共通手順の中の工程が、すべて終わったことを表します">まとめ</span> : STEP_KIND_TEXT[s.kind as keyof typeof STEP_KIND_TEXT]}</td>
                 <td><span className={`st st-${s.status}`}>{STATUS[s.status]}</span></td>
                 <td>{s.verdict !== 'PENDING' && (s.verdict !== 'SKIP' || s.assertions.length > 0) && <VerdictBadge verdict={s.verdict} />}</td>
                 <td>{planText(s.plannedAt)}</td><td>{shortTime(s.finishedAt)}</td>

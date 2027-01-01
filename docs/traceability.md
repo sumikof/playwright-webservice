@@ -23,7 +23,7 @@
 | F07 環境・日付 | カレンダー、業務日付・バッチの取得（照会・手動・通知）、日付の照合を実装。実際の業務システムでは未確認 | [execution](design/execution.md) 6・10章 | `wait.db.test.ts` `business-day.test.ts` `settings.spec.ts` | 1、2 |
 | F08 結果・証跡 | 結果・画像・Trace・試行履歴を実装。手動判定・失敗の原因・障害票を実装 | [screens](design/screens.md) 5章、[security](design/security.md) 4章 | 証跡の理由必須、手動判定の追記を試験 | 1、3 |
 | F09 計画・進捗 | 対象の選択・スイート・版の固定・実行・担当・日別の予定と実績・進捗を実装 | [api](design/api.md) 3章 | `progress.test.ts` `plan.db.test.ts` `scenario.spec.ts` | 2、3 |
-| F10 入出力 | ケースのCSVを実装。Excel・JSON・ZIPは Phase 3 | [api](design/api.md)、[security](design/security.md) 5章 | `import_job` | 1、3 |
+| F10 入出力 | CSV・Excel・JSONの往復、差分の確認、結果報告書、証跡ZIPを実装 | [api](design/api.md)、[security](design/security.md) 5章 | `import_job` | 1、3 |
 | F11 権限・認証 | ローカル認証・役割・監査の記録を実装。LDAP・OIDC・監査の画面は Phase 4 | [security](design/security.md) | `spikes/auth`、プロジェクト分離の試験 | 1、4 |
 | F12 REST・MCP | Phase 2 までのRESTとOpenAPI、通知用のAPIトークンを実装。MCPは Phase 4 | [api](design/api.md)、[mcp](design/mcp.md) | `spikes/mcp`、共通エラー形式 | 1〜4 |
 
@@ -55,7 +55,7 @@
 | AT-07 | 製品コードと画面で、再送せず確認を求め、値を補って続けること | 自動照合（既存API改修）、複数日のシナリオ | 1、2 |
 | AT-08 | 手動判定の追記、集計、取り消し（`run.db.test.ts` `run.spec.ts`） | – | 3 |
 | AT-09 | 除外の理由と分母、再試行で増えないこと（`coverage.test.ts` `coverage.db.test.ts` `generate.db.test.ts`） | – | 3 |
-| AT-10 | – | すべて | 3 |
+| AT-10 | 出力してそのまま取り込むと変化なし、別プロジェクトへの移行で参照が保たれる、差分、競合で何も変えない、機密を出さない（`transfer.db.test.ts` `report.db.test.ts` `transfer.spec.ts`）。LibreOffice での開き直し | 実物の Excel（V-01） | 3 |
 | AT-11 | 実証コードで、内部UUIDの維持。DB制約 | 製品コード、実AD・実IdP | 4 |
 | AT-12 | 実証コードで、MCP の他プロジェクト拒否 | REST との一致 | 4 |
 | AT-13 | 画面が外部へ通信しないこと | 配備、復元 | 4 |

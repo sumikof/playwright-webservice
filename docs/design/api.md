@@ -92,6 +92,9 @@
 | POST | `…/specs/{id}/cases/batchUpdate` | D | 2章 |
 | GET | `…/specs/{id}/cases/export` | V | 全ケースのCSV。機密の列は伏せる。監査に残す |
 | POST | `…/specs/{id}/cases/import` | D | CSVを取り込むと変わる内容（追加・変更・注意・誤り）を返す。**保存はしない**。反映は `batchUpdate` で行う |
+| GET | `…/export` | V | 資産の出力。`format=xlsx\|json`、`sections`、`specIds` で絞る。機密の値は伏せる。監査に残す |
+| POST | `…/imports` | D | Excel か JSON を本文にして送ると、取り込むと変わる内容と取込のIDを返す。**反映はしない**。誤りは場所を付けてまとめて返す |
+| POST | `…/imports/{id}/apply` | D | 確かめた取込を反映する。本人だけ、24時間以内。確かめた内容と変わっていれば 409 で、何も反映しない。再送しても二重に反映しない |
 | GET POST PATCH | `…/shared-data` `…/shared-data/{id}` | V / D | 共通データの集合 |
 | GET POST | `…/shared-data/{id}/rows` `…/rows/batchUpdate` | V / D | 共通データの行。ケースと同じ形式（環境別の上書きを含む） |
 | GET | `…/references` | V | 参照できる値の一覧（共通データ、環境別の値） |
@@ -126,6 +129,8 @@
 | GET POST PATCH | `…/plans` `…/plans/{id}` | V / D | 計画。環境は開始の前だけ変えられる |
 | GET POST | `…/plans/{id}/items` `/items/batchUpdate` | V / D | 対象の一覧と、追加・除外。`addSuiteIds` は、その時点のスイートの中身を写す |
 | POST | `…/plans/{id}/items/schedule` | D | 担当と予定日。省いた項目は変えず、null は消す。`spread` は期間の営業日に、表の順で均等に割り振る |
+| GET | `…/plans/{id}/report` | V | 結果報告書（Excel）。概要・ケース結果・日別・担当別・仕様別・網羅性・失敗の原因・再テスト・証跡一覧。監査に残す |
+| GET | `…/plans/{id}/evidence` `/evidence/summary` | V（`restricted` は D） | 証跡のZIPと、その件数・大きさ。`all` `failed` `specId` で絞る。監査に残す |
 | GET | `…/plans/{id}/progress` | V | 進捗。全体・担当別・仕様別・日別、シナリオの営業日ごと |
 | GET | `…/assignees` | V | 担当にできる人（実行者以上の有効な利用者） |
 | GET POST PATCH | `…/suites` `…/suites/{id}` `/items` `/items/batchUpdate` | V / D | スイート |

@@ -31,10 +31,10 @@ function Picker({ title, note, load, empty, submit, onPick, onClose }: { title: 
 }
 const cases = (n: number): string => `${n.toLocaleString()}件`
 
-export function SpecPicker({ projectId, note, onPick, onClose }: { projectId: string; note: string; onPick: (ids: string[]) => Promise<void>; onClose: () => void }): ReactNode {
-  const load = useCallback(async (signal: AbortSignal): Promise<Choice[]> => (await Promise.all((['integration', 'scenario'] as const).map(async (kind) =>
-    (await api<{ items: SpecSummary[] }>('GET', `/projects/${projectId}/specs?kind=${kind}`, { signal })).items.map((s) => ({ id: s.id, label: `${s.code} ${s.name}`, note: `${kind === 'scenario' ? 'シナリオ' : '結合'}・${cases(s.caseCount)}`, cases: s.caseCount }))))).flat(), [projectId])
-  return <Picker title="仕様を追加" empty="仕様がまだありません" submit={(n) => `${cases(n)}を加える`} {...{ note, load, onPick, onClose }} />
+export function SpecPicker({ projectId, note, title = '仕様を追加', submit = (n) => `${cases(n)}を加える`, procedures = false, onPick, onClose }: { projectId: string; note: string; title?: string; submit?: (cases: number, count: number) => string; /** 共通手順も選べるようにする */ procedures?: boolean; onPick: (ids: string[]) => Promise<void>; onClose: () => void }): ReactNode {
+  const load = useCallback(async (signal: AbortSignal): Promise<Choice[]> => (await Promise.all((['integration', 'scenario', ...(procedures ? ['procedure' as const] : [])] as const).map(async (kind) =>
+    (await api<{ items: SpecSummary[] }>('GET', `/projects/${projectId}/specs?kind=${kind}`, { signal })).items.map((s) => ({ id: s.id, label: `${s.code} ${s.name}`, note: kind === 'procedure' ? '共通手順' : `${kind === 'scenario' ? 'シナリオ' : '結合'}・${cases(s.caseCount)}`, cases: s.caseCount }))))).flat(), [projectId, procedures])
+  return <Picker empty="仕様がまだありません" {...{ title, submit, note, load, onPick, onClose }} />
 }
 export function SuitePicker({ projectId, onPick, onClose }: { projectId: string; onPick: (ids: string[]) => Promise<void>; onClose: () => void }): ReactNode {
   const load = useCallback(async (signal: AbortSignal): Promise<Choice[]> => (await api<{ items: Suite[] }>('GET', `/projects/${projectId}/suites`, { signal })).items.map((s) => ({ id: s.id, label: `${s.code} ${s.name}`, note: cases(s.cases), cases: s.cases })), [projectId])

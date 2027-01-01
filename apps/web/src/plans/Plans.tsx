@@ -1,4 +1,4 @@
-import { type AttemptStatus, type CellValue, hasRole, type ProjectRole, todayInTokyo, UNSET, type Verdict } from '@pws/shared'
+import { type AttemptStatus, type CellValue, hasRole, type ProjectRole, todayInTokyo, UNSET, type Verdict, VERDICT_TEXT } from '@pws/shared'
 import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { api, ApiError, messageOf } from '../api'
 import { RecordSelected } from '../cases/Records'
@@ -9,7 +9,8 @@ import { ErrorNote, Field, Form, type Values } from '../form'
 import { type TableRow, TableStore } from '../table/store'
 import { type TableActions, type TableColumn, TableEditor } from '../table/TableEditor'
 import { useLoad } from '../useLoad'
-import { VERDICT_TEXT, VerdictBadge } from '../Verdict'
+import { PlanFiles } from './PlanFiles'
+import { VerdictBadge } from '../Verdict'
 import { Panes, Workspace } from '../workspace/Workspace'
 import { Coverage } from '../quality/Coverage'
 import type { Plan } from './AddToPlan'
@@ -18,8 +19,8 @@ import { PlanProgress } from './Progress'
 import { ScheduleDialog } from './Schedule'
 
 interface Item { caseId: string; specId: string; specName: string; specKind: string; caseCode: string; caseName: string; frozen: boolean; outdated: boolean; deleted: boolean; latest: Verdict; manual: boolean; attemptId: string | null; status: AttemptStatus | null; finishedAt: string | null; first: Verdict; judgedOn: string | null; attempts: number; assigneeId: string | null; assignee: string | null; assigneeActive: boolean; plannedOn: string | null }
-type State = Pick<Item, 'latest' | 'manual' | 'attemptId' | 'status' | 'finishedAt' | 'frozen' | 'outdated' | 'deleted' | 'first' | 'judgedOn' | 'attempts' | 'assignee' | 'assigneeActive' | 'plannedOn'>
-const EMPTY: State = { latest: 'PENDING', manual: false, attemptId: null, status: null, finishedAt: null, frozen: false, outdated: false, deleted: false, first: 'PENDING', judgedOn: null, attempts: 0, assignee: null, assigneeActive: false, plannedOn: null }
+type State = Pick<Item, 'specId' | 'specName' | 'latest' | 'manual' | 'attemptId' | 'status' | 'finishedAt' | 'frozen' | 'outdated' | 'deleted' | 'first' | 'judgedOn' | 'attempts' | 'assignee' | 'assigneeActive' | 'plannedOn'>
+const EMPTY: State = { specId: '', specName: '', latest: 'PENDING', manual: false, attemptId: null, status: null, finishedAt: null, frozen: false, outdated: false, deleted: false, first: 'PENDING', judgedOn: null, attempts: 0, assignee: null, assigneeActive: false, plannedOn: null }
 const STATUS: Record<Plan['status'], string> = { draft: '準備中', active: '実行中', closed: '終了' }
 const plain = { type: 'text', plain: true } as const
 const revision = (s: State): string => (!s.frozen ? '未固定' : s.deleted ? '削除済み' : s.outdated ? '改訂あり' : '固定済み')
@@ -214,6 +215,7 @@ function PlanActions({ projectId, base, plan, role, canEdit, rows, actions: { ta
     </>}
     {starting && <PlanStart {...{ plan }} first={starting.check} count={starting.ids.length} inspect={(date) => inspect(starting.ids, date)} onClose={() => setStarting(undefined)} onStart={(fresh, date) => run(starting.ids, fresh, date)} />}
     {scheduling && <ScheduleDialog {...{ projectId, base }} caseIds={scheduling} period={{ from: plan.startsOn, to: plan.endsOn }} onClose={() => setScheduling(undefined)} onDone={(text) => { setScheduling(undefined); notify({ text, tone: 'info' }); onChanged() }} />}
+    {rows.length > 0 && <PlanFiles {...{ base, role, notify }} specs={[...new Map(rows.map((r) => [r.state.specId, { id: r.state.specId, name: r.state.specName }])).values()]} />}
     {canEdit && <button onClick={onEdit}>設定…</button>}
     {canEdit && plan.status !== 'draft' && <button disabled={busy} onClick={() => (plan.status === 'closed' || confirm('計画を終了しますか？ 終了した計画は実行できません。あとで再開できます')) && void act(async () => { await api('PATCH', base, { version: plan.version, body: { closed: plan.status === 'active' } }); return plan.status === 'active' ? '計画を終了しました' : '計画を再開しました' })}>{plan.status === 'closed' ? '計画を再開' : '終了'}</button>}
   </>

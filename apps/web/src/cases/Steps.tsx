@@ -1,4 +1,4 @@
-import { ancestorsOf, type AssertionDef, type Definition, lastDay, RUN_BUILTINS, type StepDef, waitChecks } from '@pws/shared'
+import { ancestorsOf, type AssertionDef, type Definition, lastDay, RUN_BUILTINS, STEP_KIND_TEXT, type StepDef, waitChecks } from '@pws/shared'
 import { type ReactNode, useMemo, useState } from 'react'
 import type { Issue } from '../api'
 import { ErrorNote } from '../form'
@@ -10,7 +10,6 @@ import { addOperation, OperationPicker, SIDE_EFFECT, uniqueKey } from './Operati
 import { BranchEditor, DeadlineField, lacksBranch, ManualEditor, moveStep, newStep, Order, ProcedureEditor, procedureOutputs, type Procedures, removeStep, renameBranch, useProcedures, WaitEditor } from './StepKinds'
 
 export type SpecKind = 'integration' | 'scenario' | 'procedure'
-export const KIND_TEXT: Record<StepDef['kind'], string> = { operation: '操作', verify: '検証', set_variable: '値の設定', branch: '分岐', wait: '待機', manual: '人の確認', procedure: '共通手順' }
 
 export function Steps({ projectId, specId, kind, def, onChange, canEdit, issues }: { projectId: string; specId: string; kind: SpecKind; def: Definition; onChange: (next: Definition) => void; canEdit: boolean; issues: readonly Issue[] }): ReactNode {
   const { data: catalog, error } = useCatalog(projectId)
@@ -32,7 +31,7 @@ export function Steps({ projectId, specId, kind, def, onChange, canEdit, issues 
   const describe = (s: StepDef): string => {
     const op = s.kind === 'operation' ? catalog.operations.find((o) => o.id === s.operationId) : undefined
     if (s.kind === 'operation') return op ? `${op.kind === 'query' ? 'DB照会' : '画面操作'}・${SIDE_EFFECT[op.sideEffect]}` : '操作が見つかりません'
-    return KIND_TEXT[s.kind]
+    return STEP_KIND_TEXT[s.kind]
   }
   return (
     <div className="steps">

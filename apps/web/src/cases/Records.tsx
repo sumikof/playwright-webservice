@@ -1,15 +1,13 @@
-import type { Verdict } from '@pws/shared'
+import { CAUSE_TEXT, type FailureCause, type Verdict } from '@pws/shared'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import { Form } from '../form'
 import type { TableActions } from '../table/TableEditor'
 import { VerdictBadge } from '../Verdict'
 
-export const CAUSE = { product_defect: '製品の不具合', case_defect: 'テストケースの誤り', automation_defect: '自動化の誤り', data_defect: 'テストデータの誤り', environment: '環境の問題', external_system: '外部システムの問題', investigating: '調査中' } as const
-export type Cause = keyof typeof CAUSE
 export interface Review { verdict: Verdict | null; comment: string; by: string; at: string }
-export interface Failure { cause: Cause; ticketId: string | null; ticketUrl: string | null; comment: string; by: string; at: string }
-export const causeText = ({ cause, ticketId }: { cause: Cause | null; ticketId: string | null }): string => (cause ? `${CAUSE[cause]}${ticketId ? `（${ticketId}）` : ''}` : '')
+export interface Failure { cause: FailureCause; ticketId: string | null; ticketUrl: string | null; comment: string; by: string; at: string }
+export const causeText = ({ cause, ticketId }: { cause: FailureCause | null; ticketId: string | null }): string => (cause ? `${CAUSE_TEXT[cause]}${ticketId ? `（${ticketId}）` : ''}` : '')
 const when = (s: string): string => new Date(s).toLocaleString('ja-JP')
 
 interface Target { projectId: string; attemptIds: string[]; onDone: (text: string) => void }
@@ -41,7 +39,7 @@ function FailureForm({ projectId, attemptIds, now, onDone }: Target & { now?: Fa
       onDone(`${count(recorded)}失敗の原因を記録しました`)
     }}>
       {(issue) => <>
-        <label>原因 <select name="cause" aria-label="原因" required defaultValue={now?.cause ?? ''}><option value="" disabled>選んでください</option>{Object.entries(CAUSE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+        <label>原因 <select name="cause" aria-label="原因" required defaultValue={now?.cause ?? ''}><option value="" disabled>選んでください</option>{Object.entries(CAUSE_TEXT).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
         <label>障害票の番号 <input name="ticketId" maxLength={100} defaultValue={now?.ticketId ?? ''} placeholder="BUG-123" /></label>
         <label>障害票のURL <input name="ticketUrl" maxLength={2000} defaultValue={now?.ticketUrl ?? ''} aria-invalid={issue('ticketUrl') !== undefined} placeholder="https://" />{issue('ticketUrl') && <small className="bad">{issue('ticketUrl')}</small>}</label>
         <label>メモ <input name="comment" maxLength={2000} /></label>
@@ -70,7 +68,7 @@ export function Records({ projectId, attempt: a, canRecord, onChanged }: {
         <h3>失敗の原因と障害票</h3>
         {open && <FailureForm key={a.failures.length} {...target} now={a.failures[0]} />}
         {a.failures.length > 0 ? <table><thead><tr><th>原因</th><th>障害票</th><th>メモ</th><th>記録した人</th><th>日時</th></tr></thead>
-          <tbody>{a.failures.map((f, i) => <tr key={f.at} className={i > 0 ? 'muted' : ''}><td>{CAUSE[f.cause]}</td><td>{f.ticketUrl ? <a href={f.ticketUrl} target="_blank" rel="noopener noreferrer">{f.ticketId ?? f.ticketUrl}</a> : f.ticketId}</td><td>{f.comment}</td><td>{f.by}</td><td>{when(f.at)}</td></tr>)}</tbody></table>
+          <tbody>{a.failures.map((f, i) => <tr key={f.at} className={i > 0 ? 'muted' : ''}><td>{CAUSE_TEXT[f.cause]}</td><td>{f.ticketUrl ? <a href={f.ticketUrl} target="_blank" rel="noopener noreferrer">{f.ticketId ?? f.ticketUrl}</a> : f.ticketId}</td><td>{f.comment}</td><td>{f.by}</td><td>{when(f.at)}</td></tr>)}</tbody></table>
           : <p className="muted">記録はありません</p>}
       </section>
       {!open && canRecord && <p className="muted">{a.finishedAt === null ? '実行が終わると記録できます' : a.status === 'CANCELLED' ? '取り消した実行には記録できません' : '記録できるのは、最新の試行だけです'}</p>}

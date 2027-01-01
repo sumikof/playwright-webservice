@@ -1,9 +1,8 @@
-import type { ColumnDef, Definition } from '@pws/shared'
+import { type ColumnDef, type Definition, STEP_KIND_TEXT } from '@pws/shared'
 import { type ReactNode, useCallback, useState } from 'react'
 import { api } from '../api'
 import { ErrorNote } from '../form'
 import { useLoad } from '../useLoad'
-import { KIND_TEXT } from './Steps'
 
 export interface Usage { id: string; kind: string; code: string; name: string; indirect?: boolean; inSteps?: boolean; cases?: number }
 const PAGE: Record<string, [page: string, name: string]> = { integration: ['integration', '結合テスト'], scenario: ['scenario', 'シナリオテスト'], procedure: ['asset', '共通手順'] }
@@ -98,7 +97,7 @@ function Content({ path }: { path: string }): ReactNode {
   const { columns, steps, rows } = data.content
   return (
     <div className="columns">
-      {steps && <div><h3>工程</h3><ol>{steps.map((s) => <li key={s.key}>{s.day ? `D${s.day} ` : ''}{s.name}<small className="muted">　{KIND_TEXT[s.kind]}{s.assertions.length > 0 && `・検証${s.assertions.length}件`}</small></li>)}</ol>{steps.length === 0 && <p className="muted">なし</p>}</div>}
+      {steps && <div><h3>工程</h3><ol>{steps.map((s) => <li key={s.key}>{s.day ? `D${s.day} ` : ''}{s.name}<small className="muted">　{STEP_KIND_TEXT[s.kind]}{s.assertions.length > 0 && `・検証${s.assertions.length}件`}</small></li>)}</ol>{steps.length === 0 && <p className="muted">なし</p>}</div>}
       <div><h3>列</h3><ul>{columns.map((c) => <li key={c.key}>{c.title || c.key} <code>{c.key}</code></li>)}</ul>{columns.length === 0 && <p className="muted">なし</p>}</div>
       {rows && <div><h3>行（{rows.length.toLocaleString()}件）</h3><p>{rows.slice(0, 50).map((r) => r.key).join('、')}{rows.length > 50 && ' ほか'}</p></div>}
     </div>

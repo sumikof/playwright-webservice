@@ -1,13 +1,9 @@
-import { type Binding, type Check, type CompareOp, type CompareOptions, REGISTERED, type RoundMode, type RowColumn, type RowsRule, type Rule, UNARY_OPS } from '@pws/shared'
+import { type Binding, type Check, type CompareOp, type CompareOptions, OP_TEXT, REGISTERED, type RoundMode, type RowColumn, type RowsRule, type Rule, UNARY_OPS } from '@pws/shared'
 import { type ReactNode, useCallback } from 'react'
 import { api } from '../api'
 import { useLoad } from '../useLoad'
 import { BindingField, EMPTY, type Source } from './BindingField'
 
-const OPS: Record<CompareOp, string> = {
-  eq: '等しい', ne: '等しくない', lt: 'より小さい', lte: '以下', gt: 'より大きい', gte: '以上', between: '範囲内', contains: 'を含む', notContains: 'を含まない', startsWith: 'で始まる', matches: '正規表現に合う',
-  isNull: 'NULLである', isNotNull: 'NULLでない', isEmpty: '空文字である', isNotEmpty: '空文字でない', isBlank: 'NULLか空文字', isNotBlank: '値がある', in: '候補のどれか',
-}
 const ROUND: Record<RoundMode, string> = { halfUp: '四捨五入', down: '切捨て', up: '切上げ', halfEven: '偶数丸め' }
 
 export const shortName = (s: Source): string => s.label.split(' › ').at(-1)!
@@ -42,7 +38,7 @@ function RuleSelect({ label, rule, sources, onChange }: Omit<Common, 'projectId'
   }
   return (
     <select aria-label={`${label}条件`} value={kindOf(rule)} onChange={(e) => change(e.target.value)}>
-      <optgroup label="1つの値を比べる">{Object.entries(OPS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</optgroup>
+      <optgroup label="1つの値を比べる">{Object.entries(OP_TEXT).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</optgroup>
       <optgroup label="ほかの調べ方">{Object.entries(KINDS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</optgroup>
     </select>
   )

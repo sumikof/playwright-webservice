@@ -1,21 +1,7 @@
 import { createRoute, z } from '@hono/zod-openapi'
-import type { CellValue } from '@pws/shared'
+import { cellValue } from '../schemas.js'
 import * as service from '../../service/environments.js'
 import { type App, body, ctxOf, idParam, ifMatch, listOf, name, noContent, ok, projectParam, timestamp, uuid, versionOf } from '../kit.js'
-
-/** 値の種類を保った1セル。表記規則は docs/design/value-rules.md */
-export const cellValue = z
-  .discriminatedUnion('k', [
-    z.strictObject({ k: z.literal('unset') }),
-    z.strictObject({ k: z.literal('null') }),
-    z.strictObject({ k: z.literal('text'), v: z.string().max(100_000) }),
-    z.strictObject({ k: z.literal('number'), v: z.string().max(400).regex(/^-?(0|[1-9]\d*)(\.\d+)?$/) }),
-    z.strictObject({ k: z.literal('boolean'), v: z.boolean() }),
-    z.strictObject({ k: z.literal('date'), v: z.iso.date() }),
-    z.strictObject({ k: z.literal('ref'), path: z.string().max(400).regex(/^[A-Za-z][\w-]*(\.[\w-]+)+$/) }),
-    z.strictObject({ k: z.literal('invalid'), raw: z.string().max(100_000), reason: z.enum(['number', 'boolean', 'date', 'select', 'ref', 'undecided']) }),
-  ])
-  .openapi('CellValue') satisfies z.ZodType<CellValue>
 
 const code = z.string().regex(/^[A-Za-z0-9_-]{1,40}$/, '英数字と _ - を使い、40文字以内で入力してください')
 const system = z.object({ id: uuid, code: z.string(), name: z.string(), version: z.number() }).openapi('System')

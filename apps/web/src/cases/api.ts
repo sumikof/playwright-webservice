@@ -1,5 +1,4 @@
-import type { Cause } from './Records'
-import { type AttemptStatus, type CellValue, type ColumnDef, type Definition, ruleOf, UNSET, type Values, type Verdict } from '@pws/shared'
+import { type AttemptStatus, type CellValue, type ColumnDef, type Definition, type FailureCause, ruleOf, UNSET, type Values, type Verdict } from '@pws/shared'
 import { api } from '../api'
 import type { Pending } from '../table/store'
 import type { TableColumn } from '../table/TableEditor'
@@ -7,7 +6,7 @@ import type { TableColumn } from '../table/TableEditor'
 export interface Folder { id: string; parentId: string | null; name: string; version: number }
 export interface SpecSummary { id: string; folderId: string | null; code: string; name: string; caseCount: number; version: number }
 export interface Spec extends Definition { id: string; kind: string; folderId: string | null; code: string; name: string; version: number }
-export interface CaseState { id: string; latest: Verdict; first: Verdict; attempts: number; running: boolean; status: AttemptStatus | null; stale: boolean; executedAt: string | null; executionId: string | null; attemptId: string | null; environment: string | null; /** latest が手動判定によるもの */ manual: boolean; cause: Cause | null; ticketId: string | null }
+export interface CaseState { id: string; latest: Verdict; first: Verdict; attempts: number; running: boolean; status: AttemptStatus | null; stale: boolean; executedAt: string | null; executionId: string | null; attemptId: string | null; environment: string | null; /** latest が手動判定によるもの */ manual: boolean; cause: FailureCause | null; ticketId: string | null }
 export interface Case { id: string; version: number; code: string; name: string; note: string; tags: string[]; values: Values }
 
 export const NO_RESULT: Omit<CaseState, 'id'> = { latest: 'PENDING', first: 'PENDING', attempts: 0, running: false, status: null, stale: false, executedAt: null, executionId: null, attemptId: null, environment: null, manual: false, cause: null, ticketId: null }

@@ -4,7 +4,7 @@ import * as generations from '../../service/generations.js'
 import { getCoverage } from '../../service/coverage.js'
 import * as quality from '../../service/quality.js'
 import { type App, body, ctxOf, idempotencyKey, listOf, name, ok, projectParam, timestamp, uuid } from '../kit.js'
-import { cellValue } from './environments.js'
+import { cellValue } from '../schemas.js'
 
 const P = '/api/v1/projects/{pid}'
 const code = z.string().trim().regex(/^[\p{L}\p{N}_.-]{1,60}$/u, 'コードは、文字、数字と _ . - を使い、60文字以内で入力してください')

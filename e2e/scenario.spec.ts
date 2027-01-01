@@ -274,6 +274,12 @@ test('スイートから計画を作り、担当と予定を割り振って、�
   if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/plan-progress.png` })
   await page.getByRole('tab', { name: '網羅性' }).click()
   await expect(page.getByRole('group', { name: '網羅性の集計' })).toBeVisible()
+  await page.getByRole('tab', { name: '対象' }).click()
+  const report = page.waitForEvent('download')
+  await page.getByRole('button', { name: '結果を出力' }).click()
+  expect((await report).suggestedFilename()).toMatch(/_結果_[\d-]+\.xlsx$/)
+  await page.getByRole('button', { name: '証跡を出力…' }).click()
+  await expect(page.getByRole('dialog', { name: '証跡の出力' })).toContainText('条件に合う、保存済みの証跡がありません')
 })
 
 test('保存していない編集は、進行状況を開く前に確かめる', async ({ page }) => {

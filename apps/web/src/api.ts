@@ -28,6 +28,8 @@ export const onSessionLost = (handler: () => void): void => { onSignedOut = hand
 
 interface Options {
   body?: unknown
+  /** JSON でない本文 */
+  file?: Blob
   version?: number
   headers?: Record<string, string>
   signal?: AbortSignal
@@ -35,7 +37,8 @@ interface Options {
   keepalive?: boolean
 }
 
-export async function api<T = void>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, o: Options = {}): Promise<T> {
+type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+async function send(method: Method, path: string, o: Options): Promise<Response> {
   let res: Response
   try {
     res = await fetch(`/api/v1${path}`, {
@@ -43,10 +46,12 @@ export async function api<T = void>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | '
       headers: {
         ...(method !== 'GET' && { 'x-csrf-token': csrf }),
         ...(o.body !== undefined && { 'content-type': 'application/json' }),
+        ...(o.file && { 'content-type': o.file.type }),
         ...(o.version !== undefined && { 'if-match': `"${o.version}"` }),
         ...o.headers,
       },
       ...(o.body !== undefined && { body: JSON.stringify(o.body) }),
+      ...(o.file && { body: o.file }),
       ...(o.signal && { signal: o.signal }),
       ...(o.keepalive && { keepalive: true }),
     })
@@ -54,10 +59,25 @@ export async function api<T = void>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | '
     if (err instanceof DOMException && err.name === 'AbortError') throw err
     throw new ApiError(0, 'NETWORK', 'サーバーに接続できません。入力した内容は画面に残っています')
   }
-  if (res.ok) return (res.status === 204 ? undefined : await res.json()) as T
+  if (res.ok) return res
   const e = ((await res.json().catch(() => ({}))) as { error?: { code: string; message: string; requestId: string; issues?: Issue[]; current?: unknown } }).error
   if (res.status === 401 && path !== '/auth/login') onSignedOut()
   throw new ApiError(res.status, e?.code ?? 'UNKNOWN', e?.message ?? '処理に失敗しました', e?.requestId, e?.issues, e?.current)
+}
+
+export async function api<T = void>(method: Method, path: string, o: Options = {}): Promise<T> {
+  const res = await send(method, path, o)
+  return (res.status === 204 ? undefined : await res.json()) as T
+}
+
+/** ファイルを受け取って保存する。できなかった理由を画面に出せるよう、リンクにしない */
+export async function download(path: string): Promise<string> {
+  const res = await send('GET', path, {})
+  const name = decodeURIComponent(/filename\*=UTF-8''([^;]+)/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? 'download')
+  const url = URL.createObjectURL(await res.blob())
+  Object.assign(document.createElement('a'), { href: url, download: name }).click()
+  setTimeout(() => URL.revokeObjectURL(url), 60_000)
+  return name
 }
 
 export const messageOf = (err: unknown): string => (err instanceof ApiError ? err.message : '画面の処理に失敗しました。読み込み直してください')

@@ -1,4 +1,4 @@
-import { type AttemptStatus, type CellValue, hasRole, type ProjectRole, UNSET, type Verdict } from '@pws/shared'
+import { type AttemptStatus, type CellValue, hasRole, type ProjectRole, UNSET, type Verdict, VERDICT_TEXT } from '@pws/shared'
 import { type ReactNode, useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { api } from '../api'
 import { AttemptResult } from '../cases/ResultPanel'
@@ -8,7 +8,7 @@ import { ErrorNote } from '../form'
 import { type TableRow, TableStore } from '../table/store'
 import { type TableColumn, TableEditor } from '../table/TableEditor'
 import { useLoad } from '../useLoad'
-import { VERDICT_TEXT, VerdictBadge } from '../Verdict'
+import { VerdictBadge } from '../Verdict'
 import { Panes, Workspace } from '../workspace/Workspace'
 
 interface Batch { id: string; specId: string; specKind: string; specName: string; environmentName: string; requestedBy: string; createdAt: string; total: number; finished: number; needsAttention: number; verdicts: Partial<Record<Verdict, number>>; manual: number }

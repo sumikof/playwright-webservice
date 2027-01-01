@@ -8,7 +8,7 @@ import * as state from '../../service/state.js'
 import * as suites from '../../service/suites.js'
 import * as tokens from '../../service/tokens.js'
 import { type App, body, ctxOf, idempotencyKey, ifMatch, listOf, name, noContent, ok, projectParam, timestamp, uuid, versionOf } from '../kit.js'
-import { binding } from './assets.js'
+import { binding } from '../schemas.js'
 
 const P = '/api/v1/projects/{pid}'
 const param = projectParam.extend({ id: uuid })

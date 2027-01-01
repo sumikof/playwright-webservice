@@ -13,7 +13,8 @@ export default defineConfig({
     viewport: { width: 1920, height: 960 }, timezoneId: 'Asia/Tokyo',
     permissions: ['clipboard-read', 'clipboard-write'],
     trace: 'retain-on-failure', screenshot: 'only-on-failure',
-    ...(executablePath ? { launchOptions: { executablePath } } : {}),
+    // 言語の設定がない端末では、ブラウザーが日本語のファイル名を download に替える
+    launchOptions: { env: { ...process.env as Record<string, string>, LC_ALL: 'C.UTF-8' }, ...(executablePath && { executablePath }) },
   },
   projects: [
     { name: 'setup', testMatch: 'login.setup.ts' },
