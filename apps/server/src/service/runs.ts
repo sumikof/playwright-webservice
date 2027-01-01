@@ -12,7 +12,7 @@ import { type CaseFilter, selectCaseStates } from './cases.js'
 import { audit, type Ctx, requireRole, type Tx } from './context.js'
 import { AppError, invalid, notFound } from './errors.js'
 import { once } from './idempotency.js'
-import { checkCase, checkSetup, type Finding, loadAssets, loadTargets, pickEnv } from './preflight.js'
+import { type Assets, checkCase, checkSetup, type Finding, loadAssets, loadTargets, pickEnv } from './preflight.js'
 import { freeze, lockRevisions } from './revisions.js'
 import { definitionHash, loadExpanded, lockProcedures } from './specs.js'
 import { planDates, refreshBusinessDate } from './dates.js'
@@ -40,13 +40,19 @@ export async function startRun(ctx: Ctx, projectId: string, key: string, input: 
   return ctx.db.transaction((tx) => once(tx, ctx.actor, key, { run: projectId, ...input }, () => start(tx, ctx, role, projectId, key, input)))
 }
 
-async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole, projectId: string, key: string, input: StartInput): Promise<StartResult> {
+/** 計画で固定した内容。現在の内容の代わりに使う */
+export interface Planned {
+  planId: string; def: Definition; specRevisionId: string; assets: Assets; assetRevisions: { id: string; type: string; code?: string }[]
+  cases: { id: string; itemId: string; revisionId: string; values: Values }[]
+}
+
+export async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole, projectId: string, key: string, input: StartInput, planned?: Planned): Promise<StartResult> {
   const { specId, environmentId } = input
   const [env] = await tx.select({ id: environment.id }).from(environment).where(and(eq(environment.projectId, projectId), eq(environment.id, environmentId), isNull(environment.archivedAt)))
   // 固定する途中で定義やケースが変わらないようにする
   const [spec] = await tx.select().from(testSpec).where(and(eq(testSpec.projectId, projectId), eq(testSpec.id, specId))).for('share')
   if (!env || !spec) throw notFound()
-  if (spec.archivedAt) throw new AppError('INVALID_STATE', '保管済みのテスト仕様は実行できません')
+  if (spec.archivedAt && !planned) throw new AppError('INVALID_STATE', '保管済みのテスト仕様は実行できません')
   await lockRevisions(tx, projectId)
   await lockProcedures(tx, projectId)
 
@@ -56,7 +62,8 @@ async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole, projec
     if (ids.length !== input.filter.expectedCount) throw new AppError('CONFLICT', `条件に合うケースが${input.filter.expectedCount.toLocaleString()}件から${ids.length.toLocaleString()}件に変わりました。対象を確かめてください`)
   }
   if (!ids || ids.length === 0) throw invalid('caseIds', '実行するケースがありません')
-  const cases = await tx
+  const wanted = new Set(ids)
+  const cases = planned ? planned.cases.filter((c) => wanted.has(c.id)).map((c) => ({ id: c.id, values: c.values, hash: '' })) : await tx
     .select({ id: testCase.id, values: testCase.values, hash: testCase.contentHash })
     .from(testCase)
     .where(and(eq(testCase.projectId, projectId), eq(testCase.specId, specId), isNull(testCase.deletedAt), sql`${testCase.id} = any(${sql.param(ids)}::uuid[])`))
@@ -64,8 +71,8 @@ async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole, projec
     .for('share')
   if (cases.length !== new Set(ids).size) throw notFound()
 
-  const { definition: def, issues } = await loadExpanded(tx, projectId, specId)
-  const [targets, assets] = [await loadTargets(tx, projectId, environmentId, operationsIn(def)), await loadAssets(tx, projectId, environmentId)]
+  const { definition: def, issues } = planned ? { definition: planned.def, issues: [] } : await loadExpanded(tx, projectId, specId)
+  const [targets, assets] = [await loadTargets(tx, projectId, environmentId, operationsIn(def)), planned?.assets ?? (await loadAssets(tx, projectId, environmentId))]
   const errors = (list: Finding[]): string[] => list.filter((f) => f.level === 'error').map((f) => f.message)
   const { plan, findings } = await planDates(tx, environmentId, def, cases.map((c) => c.values), input.businessDate)
   const setup = errors([...checkSetup(def, targets, issues), ...findings])
@@ -73,35 +80,36 @@ async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole, projec
 
   // 工程のやり直しと同時に始めて、同じケースを二重に動かさないようにする
   await tx.execute(sql`select id from execution where environment_id = ${environmentId} and case_id = any(${sql.param(ids)}::uuid[]) order by id for update`)
-  // 環境が違う結果は、別の実行として扱う
-  const previous = new Map((await tx.execute<{ case_id: string; id: string; attempt_count: number; active: boolean }>(sql`
-    select distinct on (e.case_id) e.case_id, e.id, e.attempt_count, exists (select 1 from execution_attempt a where a.execution_id = e.id and a.finished_at is null) as active
-    from execution e where e.environment_id = ${environmentId} and e.case_id = any(${sql.param(ids)}::uuid[]) order by e.case_id, e.created_at desc`)).rows.map((r) => [r.case_id, r]))
+  // 環境や計画が違う結果は、別の実行として扱う。計画の結果に、計画で固定していない内容の結果を混ぜない
+  const items = new Map(planned?.cases.map((c) => [c.id, c]))
+  const active = new Set((await tx.execute<{ case_id: string }>(sql`
+    select e.case_id from execution e join execution_attempt a on a.execution_id = e.id where a.finished_at is null and e.environment_id = ${environmentId} and e.case_id = any(${sql.param(ids)}::uuid[])`)).rows.map((r) => r.case_id))
+  const previous = new Map((await tx.execute<{ case_id: string; id: string; attempt_count: number }>(sql`
+    select distinct on (e.case_id) e.case_id, e.id, e.attempt_count
+    from execution e where e.environment_id = ${environmentId} and e.case_id = any(${sql.param(ids)}::uuid[])
+      and ${planned ? sql`e.plan_item_id = any(${sql.param(planned.cases.map((c) => c.itemId))}::uuid[])` : sql`e.plan_item_id is null`} order by e.case_id, e.created_at desc`)).rows.map((r) => [r.case_id, r]))
   const skipped: StartResult['skipped'] = []
   const runnable = cases.filter((c) => {
-    const reason = previous.get(c.id)?.active ? '実行中です' : errors(checkCase(def, targets, assets, c.values)).join('。')
+    const reason = active.has(c.id) ? '実行中です' : errors(checkCase(def, targets, assets, c.values)).join('。')
     if (reason) skipped.push({ id: c.id, reason })
     return !reason
   })
   if (runnable.length === 0) throw new AppError('VALIDATION_FAILED', `実行できるケースがありません。${skipped[0]!.reason}`, { issues: skipped.slice(0, 100).map((s) => ({ path: s.id, message: s.reason })) })
 
   const { userId } = actor
-  const specRevisionId = (await freeze(tx, projectId, userId, 'spec', [{ assetId: specId, hash: definitionHash(def), content: def }])).get(specId)!
-  const caseRevisions = await freeze(tx, projectId, userId, 'case', runnable.map((c) => ({ assetId: c.id, hash: c.hash, content: { values: c.values } })))
+  const specRevisionId = planned?.specRevisionId ?? (await freeze(tx, projectId, userId, 'spec', [{ assetId: specId, hash: definitionHash(def), content: def }])).get(specId)!
+  const caseRevisions = planned ? new Map(planned.cases.map((c) => [c.id, c.revisionId])) : await freeze(tx, projectId, userId, 'case', runnable.map((c) => ({ assetId: c.id, hash: c.hash, content: { values: c.values } })))
   const used = referencedAssets([def, ...runnable.map((c) => c.values)], assets)
-  const usedEnv = pickEnv(assets.env, used.env)
-  const setIds = await tx.execute<{ id: string; code: string }>(sql`select id, code from shared_data_set where project_id = ${projectId} and archived_at is null and code = any(${sql.param([...used.shared])}::text[])`)
-  const frozenAssets = [
-    ...(await freeze(tx, projectId, userId, 'shared_data', setIds.rows.map((s) => ({ assetId: s.id, content: { code: s.code, ...assets.shared[s.code]! }, hash: contentHash({ code: s.code, ...assets.shared[s.code]! }) })))).values(),
-    ...(used.env.size > 0 ? (await freeze(tx, projectId, userId, 'environment', [{ assetId: environmentId, content: usedEnv, hash: contentHash(usedEnv) }])).values() : []),
-  ]
+  const frozenAssets = planned
+    ? planned.assetRevisions.filter((r) => (r.type === 'environment' ? used.env.size > 0 : used.shared.has(r.code!))).map((r) => r.id)
+    : await freezeAssets(tx, projectId, userId, environmentId, assets, used)
 
-  const [batch] = await tx.insert(runBatch).values({ projectId, environmentId, requestedBy: userId, idempotencyKey: `${userId}:${key}` }).returning({ id: runBatch.id })
+  const [batch] = await tx.insert(runBatch).values({ projectId, planId: planned?.planId, environmentId, requestedBy: userId, idempotencyKey: `${userId}:${key}` }).returning({ id: runBatch.id })
   const batchId = batch!.id
   const rerun = input.fresh ? [] : runnable.filter((c) => previous.has(c.id))
   const executions = new Map(rerun.map((c) => { const p = previous.get(c.id)!; return [c.id, { id: p.id, no: p.attempt_count + 1 }] }))
   for (const chunk of chunks(runnable.filter((c) => !executions.has(c.id)))) {
-    const rows = await tx.insert(execution).values(chunk.map((c) => ({ projectId, caseId: c.id, environmentId, attemptCount: 1 }))).returning({ id: execution.id, caseId: execution.caseId })
+    const rows = await tx.insert(execution).values(chunk.map((c) => ({ projectId, caseId: c.id, planItemId: items.get(c.id)?.itemId, environmentId, attemptCount: 1 }))).returning({ id: execution.id, caseId: execution.caseId })
     for (const r of rows) executions.set(r.caseId, { id: r.id, no: 1 })
   }
   if (rerun.length > 0) await tx.update(execution).set({ attemptCount: sql`${execution.attemptCount} + 1`, version: sql`${execution.version} + 1` }).where(sql`${execution.id} = any(${sql.param(rerun.map((c) => executions.get(c.id)!.id))}::uuid[])`)
@@ -136,6 +144,16 @@ async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole, projec
   await audit(tx, actor, { action: 'run.start', projectId, targetType: 'batch', targetId: batchId, detail: { specId, environmentId, cases: runnable.length, skipped: skipped.length } })
   await notify(tx, projectId)
   return { batchId, started: runnable.length, skipped }
+}
+
+/** 使う共通データと環境別の値を、変更不可の版にする */
+export async function freezeAssets(tx: Tx, projectId: string, userId: string, environmentId: string, assets: Assets, used: { shared: ReadonlySet<string>; env: ReadonlySet<string> }): Promise<string[]> {
+  const usedEnv = pickEnv(assets.env, used.env)
+  const setIds = await tx.execute<{ id: string; code: string }>(sql`select id, code from shared_data_set where project_id = ${projectId} and archived_at is null and code = any(${sql.param([...used.shared])}::text[])`)
+  return [
+    ...(await freeze(tx, projectId, userId, 'shared_data', setIds.rows.map((s) => ({ assetId: s.id, content: { code: s.code, ...assets.shared[s.code]! }, hash: contentHash({ code: s.code, ...assets.shared[s.code]! }) })))).values(),
+    ...(used.env.size > 0 ? (await freeze(tx, projectId, userId, 'environment', [{ assetId: environmentId, content: usedEnv, hash: contentHash(usedEnv) }])).values() : []),
+  ]
 }
 
 const chunks = <T>(list: readonly T[], size = 2000): T[][] => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size))
@@ -355,7 +373,7 @@ export async function retryStep(ctx: Ctx, projectId: string, stepId: string, inp
     // lockStep が実行をロックした後に調べる。同時に始まった新しい実行も見つかる
     const { rows: newer } = await tx.execute(sql`
       select 1 from execution mine join execution e on e.case_id = mine.case_id and e.environment_id = mine.environment_id and e.id <> mine.id
-      where mine.id = ${a.row.executionId} and (e.created_at > mine.created_at or exists (select 1 from execution_attempt t where t.execution_id = e.id and t.finished_at is null)) limit 1`)
+      where mine.id = ${a.row.executionId} and ((e.created_at > mine.created_at and e.plan_item_id is not distinct from mine.plan_item_id) or exists (select 1 from execution_attempt t where t.execution_id = e.id and t.finished_at is null)) limit 1`)
     if (newer.length > 0) throw new AppError('INVALID_STATE', 'このケースには、同じ環境でのより新しい実行があります。最新の実行で操作してください')
     await a.change(step, { type: 'retry', confirmedNotExecuted: input.confirmedNotExecuted }, { error: null, verdict: 'PENDING' })
     await a.commit()

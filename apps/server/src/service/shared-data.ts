@@ -4,7 +4,7 @@ import { environment, environmentValue, sharedDataRow, sharedDataSet } from '../
 import { audit, type Ctx, hideUnless, requireRole } from './context.js'
 import { AppError, conflict, notFound, uniqueOr } from './errors.js'
 import { once } from './idempotency.js'
-import { recordChange, reinterpret } from './specs.js'
+import { recordChange, reinterpret, type SpecKind } from './specs.js'
 
 /** 期待値の列はない。role は使わない */
 export type SharedColumn = Omit<ColumnDef, 'role'>
@@ -32,6 +32,9 @@ export async function createSharedSet({ db, actor }: Ctx, projectId: string, inp
   )
 }
 
+export type RowSnapshot = { id: string; key: string; environmentId: string | null; values: Values }
+export const snapshot = ({ id, key, environmentId, values }: RowSnapshot): RowSnapshot => ({ id, key, environmentId, values })
+
 export interface SharedSetPatch { name?: string | undefined; columns?: SharedColumn[] | undefined; archived?: boolean | undefined }
 export async function updateSharedSet({ db, actor }: Ctx, projectId: string, id: string, version: number, { archived, ...patch }: SharedSetPatch): Promise<{ version: number }> {
   await requireRole(db, actor, projectId, 'designer')
@@ -43,9 +46,12 @@ export async function updateSharedSet({ db, actor }: Ctx, projectId: string, id:
     if (!before) throw notFound()
     if (before.version !== version) throw conflict({ name: before.name, columns: before.columns, version: before.version })
     await tx.update(sharedDataSet).set({ ...patch, ...(archived !== undefined && { archivedAt: archived ? new Date() : null }), version: version + 1 }).where(eq(sharedDataSet.id, id))
+    // 列の型を変えると値も変わる。前の版へ戻せるよう、変える前の行を履歴に残す
+    let beforeRows: RowSnapshot[] | undefined
     if (patch.columns) {
       const old = before.columns as SharedColumn[]
       const rows = await tx.select().from(sharedDataRow).where(eq(sharedDataRow.setId, id)).orderBy(sharedDataRow.id).for('update')
+      beforeRows = rows.map(snapshot)
       for (const r of rows) {
         const values = { ...r.values }
         for (const c of patch.columns) {
@@ -55,7 +61,7 @@ export async function updateSharedSet({ db, actor }: Ctx, projectId: string, id:
         if (JSON.stringify(values) !== JSON.stringify(r.values)) await tx.update(sharedDataRow).set({ values, version: r.version + 1 }).where(eq(sharedDataRow.id, r.id))
       }
     }
-    await recordChange(tx, actor.userId, projectId, 'shared_data', [{ id, version: version + 1, diff: { before: { name: before.name, columns: before.columns }, after: { ...patch, archived } } }])
+    await recordChange(tx, actor.userId, projectId, 'shared_data', [{ id, version: version + 1, diff: { before: { name: before.name, columns: before.columns }, after: { ...patch, archived }, beforeRows } }])
     return { version: version + 1 }
   })
 }
@@ -123,6 +129,22 @@ export async function updateSharedRows({ db, actor }: Ctx, projectId: string, se
     })),
     'key', '同じ名前の行が、同じ環境にあります',
   )
+}
+
+/** この共通データを参照している仕様。手順の中の参照と、ケースの値の参照を数える */
+export async function listSharedUsages({ db, actor }: Ctx, projectId: string, id: string): Promise<{ id: string; kind: SpecKind; code: string; name: string; inSteps: boolean; cases: number }[]> {
+  await requireRole(db, actor, projectId, 'viewer')
+  const [set] = await db.select({ code: sharedDataSet.code }).from(sharedDataSet).where(and(eq(sharedDataSet.projectId, projectId), eq(sharedDataSet.id, id)))
+  if (!set) throw notFound()
+  const like = `%"shared.${set.code.replace(/[\\%_]/g, '\\$&')}.%`
+  const { rows } = await db.execute<{ id: string; kind: SpecKind; code: string; name: string; inSteps: boolean; cases: number }>(sql`
+    select * from (
+      select s.id, s.kind, s.code, s.name,
+        exists (select 1 from test_step t left join assertion d on d.step_id = t.id where t.spec_id = s.id and (t.config::text like ${like} or to_jsonb(d)::text like ${like})) as "inSteps",
+        (select count(*)::int from test_case c where c.spec_id = s.id and c.deleted_at is null and c."values"::text like ${like}) as cases
+      from test_spec s where s.project_id = ${projectId} and s.archived_at is null) x
+    where x."inSteps" or x.cases > 0 order by x.code`)
+  return rows
 }
 
 /** 参照の候補。shared.<集合>.<行>.<列> と env.<名前> */

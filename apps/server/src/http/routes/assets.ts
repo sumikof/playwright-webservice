@@ -3,6 +3,7 @@ import { COMPARE_OPS, KEY_PATTERN, ROUND_MODES, type Rule, type WaitRule } from 
 import { checkSpec } from '../../service/preflight.js'
 import { exportCases, planImport } from '../../service/case-csv.js'
 import * as cases from '../../service/cases.js'
+import * as restore from '../../service/restore.js'
 import * as shared from '../../service/shared-data.js'
 import * as specs from '../../service/specs.js'
 import { type App, body, ctxOf, idempotencyKey, ifMatch, listOf, name, noContent, ok, projectParam, timestamp, uuid, versionOf } from '../kit.js'
@@ -217,7 +218,24 @@ export function assetRoutes(app: App): void {
     })
   }
 
+  for (const [path, type] of [['specs', 'spec'], ['cases', 'case'], ['shared-data', 'shared_data']] as const) {
+    const at = param.extend({ rev: z.coerce.number().int().min(1) })
+    app.openapi(createRoute({ method: 'get', path: `${P}/${path}/{id}/revisions/{rev}`, summary: '過去の版の内容。ケースと共通データは設計者以上', request: { params: at }, responses: ok(z.object({ content: z.unknown().openapi({ type: 'object' }) })) }), async (c) => {
+      const { pid, id, rev } = c.req.valid('param')
+      return c.json({ content: await restore.getRevision(ctxOf(c), pid, type, id, rev) }, 200)
+    })
+    app.openapi(createRoute({ method: 'post', path: `${P}/${path}/{id}/revisions/{rev}/restore`, summary: '過去の版を現在の内容にする。間の履歴は残る', request: { params: at, headers: ifMatch }, responses: ok(z.object({ version: z.number() })) }), async (c) => {
+      const { pid, id, rev } = c.req.valid('param')
+      const { version } = await restore.restoreRevision(ctxOf(c), pid, type, id, rev, versionOf(c.req.valid('header')))
+      return c.json({ version }, 200)
+    })
+  }
+
   // ---- 共通データ ----
+  app.openapi(
+    createRoute({ method: 'get', path: `${P}/shared-data/{id}/usages`, summary: '共通データを参照している仕様', request: { params: param }, responses: ok(listOf(z.object({ id: uuid, kind, code: z.string(), name: z.string(), inSteps: z.boolean(), cases: z.number() }))) }),
+    async (c) => { const { pid, id } = c.req.valid('param'); return c.json({ items: await shared.listSharedUsages(ctxOf(c), pid, id) }, 200) },
+  )
   const set = z.object({ id: uuid, code: z.string(), name: z.string(), columns: z.array(sharedColumn), version: z.number(), rowCount: z.number() }).openapi('SharedDataSet')
   const rowKey = z.string().regex(/^[\w-]{1,100}$/, '英数字と _ - で入力してください')
   const rowFields = { key: rowKey, environmentId: uuid.nullable() }

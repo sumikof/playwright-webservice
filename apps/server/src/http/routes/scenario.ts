@@ -1,11 +1,12 @@
 import { createRoute, z } from '@hono/zod-openapi'
 import { PROJECT_ROLES } from '@pws/shared'
 import * as calendars from '../../service/calendars.js'
+import * as plans from '../../service/plans.js'
 import * as runs from '../../service/runs.js'
 import * as signals from '../../service/signals.js'
 import * as state from '../../service/state.js'
 import * as tokens from '../../service/tokens.js'
-import { type App, body, ctxOf, ifMatch, listOf, name, noContent, ok, projectParam, timestamp, uuid, versionOf } from '../kit.js'
+import { type App, body, ctxOf, idempotencyKey, ifMatch, listOf, name, noContent, ok, projectParam, timestamp, uuid, versionOf } from '../kit.js'
 import { binding } from './assets.js'
 
 const P = '/api/v1/projects/{pid}'
@@ -29,6 +30,12 @@ const attention = z.object({
   kind: z.enum(['reconcile', 'manual', 'overdue', 'date_passed']), attemptId: uuid, stepId: uuid, caseId: uuid, specId: uuid, specKind: z.string(), specName: z.string(), caseCode: z.string(), caseName: z.string(),
   environmentName: z.string(), stepPath: z.string(), message: z.string().nullable(), since: timestamp, requestedBy: z.string(),
 }).openapi('Attention')
+const planInput = z.object({ code: z.string().trim().regex(/^[\p{L}\p{N}_.-]{1,60}$/u, '文字、数字と _ . - を使い、60文字以内で入力してください'), name, environmentId: uuid, targetBuild: z.string().trim().max(200).nullable(), startsOn: day.nullable(), endsOn: day.nullable() })
+const plan = planInput.extend({ id: uuid, environmentName: z.string(), status: z.enum(['draft', 'active', 'closed']), version: z.number(), items: z.number(), unfrozen: z.number(), outdated: z.number() }).openapi('Plan')
+const planItem = z.object({
+  caseId: uuid, specId: uuid, specName: z.string(), specKind: z.string(), caseCode: z.string(), caseName: z.string(), frozen: z.boolean(), outdated: z.boolean(), deleted: z.boolean(),
+  latest: z.enum(['PASS', 'FAIL', 'ERROR', 'SKIP', 'PENDING', 'REVIEW']), attemptId: uuid.nullable(), status: z.string().nullable(), finishedAt: timestamp.nullable(),
+}).openapi('PlanItem')
 const token = z.object({ id: uuid, name: z.string(), tokenPrefix: z.string(), role: z.enum(PROJECT_ROLES), owner: z.string(), expiresAt: timestamp, revokedAt: timestamp.nullable(), lastUsedAt: timestamp.nullable(), createdAt: timestamp }).openapi('ApiToken')
 
 export function scenarioRoutes(app: App): void {
@@ -101,6 +108,40 @@ export function scenarioRoutes(app: App): void {
     const { pid, id } = c.req.valid('param')
     await tokens.revokeToken(ctxOf(c), pid, id)
     return c.body(null, 204)
+  })
+
+  // ---- テスト計画 ----
+  app.openapi(createRoute({ method: 'get', path: `${P}/plans`, summary: 'テスト計画の一覧', request: { params: projectParam }, responses: ok(listOf(plan)) }), async (c) =>
+    c.json({ items: await plans.listPlans(ctxOf(c), c.req.valid('param').pid) }, 200))
+  app.openapi(createRoute({ method: 'post', path: `${P}/plans`, summary: 'テスト計画の作成', request: { params: projectParam, body: body(planInput) }, responses: ok(z.object({ id: uuid })) }), async (c) =>
+    c.json(await plans.createPlan(ctxOf(c), c.req.valid('param').pid, c.req.valid('json')), 200))
+  app.openapi(createRoute({ method: 'get', path: `${P}/plans/{id}`, summary: 'テスト計画', request: { params: param }, responses: ok(plan) }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    return c.json(await plans.getPlan(ctxOf(c), pid, id), 200)
+  })
+  app.openapi(createRoute({ method: 'patch', path: `${P}/plans/{id}`, summary: 'テスト計画の変更・終了。環境は開始の前だけ変えられる', request: { params: param, headers: ifMatch, body: body(planInput.extend({ closed: z.boolean() }).partial()) }, responses: ok(z.object({ version: z.number() })) }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    return c.json(await plans.updatePlan(ctxOf(c), pid, id, versionOf(c.req.valid('header')), c.req.valid('json') as Parameters<typeof plans.updatePlan>[4]), 200)
+  })
+  app.openapi(createRoute({ method: 'get', path: `${P}/plans/{id}/items`, summary: '計画の対象と最新の結果', request: { params: param }, responses: ok(listOf(planItem)) }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    return c.json({ items: await plans.listPlanItems(ctxOf(c), pid, id) }, 200)
+  })
+  const ids = z.array(uuid).max(20_000).default([])
+  app.openapi(createRoute({ method: 'post', path: `${P}/plans/{id}/items/batchUpdate`, summary: '対象の追加と除外。addSpecIds は、その仕様の全ケースを加える', request: { params: param, body: body(z.object({ addSpecIds: ids, addCaseIds: ids, removeCaseIds: ids })) }, responses: ok(z.object({ added: z.number(), removed: z.number() })) }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    return c.json(await plans.changePlanItems(ctxOf(c), pid, id, c.req.valid('json')), 200)
+  })
+  app.openapi(createRoute({ method: 'post', path: `${P}/plans/{id}/freeze`, summary: '現在の内容を計画の版として固定する。最初の1回で計画を開始し、その後は改訂の取り込みになる', request: { params: param, headers: ifMatch }, responses: ok(z.object({ version: z.number(), changed: z.number() })) }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    return c.json(await plans.freezePlan(ctxOf(c), pid, id, versionOf(c.req.valid('header'))), 200)
+  })
+  app.openapi(createRoute({
+    method: 'post', path: `${P}/plans/{id}/run`, summary: '固定した版で実行する', request: { params: param, headers: idempotencyKey, body: body(z.object({ caseIds: z.array(uuid).min(1).max(20_000).optional(), fresh: z.boolean().default(false), businessDate: day.optional() })) },
+    responses: ok(z.object({ batches: z.array(z.object({ specId: uuid, batchId: uuid, started: z.number(), skipped: z.array(z.object({ id: uuid, reason: z.string() })) })), failed: z.array(z.object({ specId: uuid, reason: z.string() })) })),
+  }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    return c.json(await plans.runPlan(ctxOf(c), pid, id, c.req.valid('header')['idempotency-key'], c.req.valid('json')), 200)
   })
 
   // ---- 実行中のシナリオ ----
