@@ -291,7 +291,7 @@ export class Attempt {
     const finished = status === 'COMPLETED' || status === 'ERROR' || status === 'CANCELLED'
     const verdict = finished ? attemptVerdict(this.steps.map((s) => s.verdict), status === 'COMPLETED') : 'PENDING'
     await this.tx.update(executionAttempt).set({
-      status, verdict, intent: this.row.intent, finishedAt: finished ? new Date() : null, version: sql`${executionAttempt.version} + 1`,
+      status, verdict, intent: this.row.intent, restoredAt: this.row.restoredAt, finishedAt: finished ? new Date() : null, version: sql`${executionAttempt.version} + 1`,
       startedAt: this.row.startedAt ?? (this.steps.some((s) => s.startedAt) ? new Date() : null),
     }).where(eq(executionAttempt.id, this.row.id))
     // 工程のやり直しを始めたら、前の結果を「いまの結果」と数えない

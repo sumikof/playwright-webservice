@@ -1,0 +1,1 @@
+ALTER TABLE "execution_attempt" ADD COLUMN "restored_at" timestamp with time zone;

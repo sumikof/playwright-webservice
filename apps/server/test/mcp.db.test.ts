@@ -213,6 +213,52 @@ describe('実行', () => {
     expect((await ai.call('control_run', { action: 'cancel', batchId: randomUUID(), dryRun: false })).body.error.code).toBe('NOT_FOUND')
     expect((await ai.call('control_run', { action: 'pause', dryRun: false })).body.error.code).toBe('VALIDATION_FAILED')
   })
+  it('失敗の再実行は、その実行の結果で選ぶ。ほかの環境の結果に左右されない', async () => {
+    const { as, p, spec, systemId, envId } = await world()
+    const ai = await as('executor')
+    const [a, b] = [await spec.addCase({ customer: text('C1'), qty: num('1'), message: text('違う') }), await spec.addCase({ customer: text('C2'), qty: num('1'), message: text('違う') })]
+    const run = async (ids: string[]) => { const r = (await ai.call('run_cases', { specId: spec.id, environmentId: envId, caseIds: ids, idempotencyKey: randomUUID(), dryRun: false })).body.batches[0].batchId; await finish(); return r as string }
+    const batch = await run([a, b])
+    // 別の環境で a が合格した
+    const env2 = (await p.admin.post(`${p.base}/environments`, { name: '別の環境' })).body.id
+    await w.sql(`insert into execution (id, project_id, case_id, environment_id, attempt_count, latest_verdict, first_verdict) select $1, project_id, case_id, $2, 1, 'PASS', 'PASS' from execution where case_id = $3`, [randomUUID(), env2, a])
+    await w.sql(`insert into execution_attempt (id, project_id, execution_id, batch_id, attempt_no, requested_by, spec_revision_id, case_revision_id, status, verdict, finished_at)
+      select $1, t.project_id, n.id, t.batch_id, 1, t.requested_by, t.spec_revision_id, t.case_revision_id, 'COMPLETED', 'PASS', now() from execution_attempt t join execution e on e.id = t.execution_id join execution n on n.case_id = e.case_id and n.environment_id = $2 where e.case_id = $3 and e.environment_id = $4`, [randomUUID(), env2, a, envId])
+    void systemId
+    const again = () => ai.call('control_run', { action: 'rerun_failed', batchId: batch, idempotencyKey: randomUUID() })
+    expect((await again()).body.started).toBe(2)
+    // 同じ環境で後から実行し直したケースは、もう含めない
+    await run([b])
+    expect((await again()).body.started).toBe(1)
+  })
+  it('確かめるだけの実行が業務日付を取得し直しても、同じ時のほかの人の実行は、新しい日付で始まる', async () => {
+    const x = await w.setup(); await x.withDates()
+    const sp = await x.spec('scenario', [column('customer')], [x.order('a', ref('input.customer')), x.order('b', ref('input.customer'), { day: 1 })])
+    const [c1, c2] = [await sp.addCase({ customer: text('C') }), await sp.addCase({ customer: text('C') })]
+    const ai = await connect(await issue(x.p.executor, x.p.base, 'executor'))
+    const before = w.target.businessDate
+    await w.sql('alter table environment_observation disable trigger user')
+    try {
+      w.target.businessDate = '20261001'
+      await x.p.executor.post(`${sp.base}/check`, { environmentId: x.envId, caseIds: [c1] })
+      await w.sql(`update environment_observation set observed_at = now() - interval '5 minutes' where environment_id = $1`, [x.envId])
+      w.target.businessDate = '20261002'
+      w.api.hooks.handle = async (r: { path: string }) => { if (r.path.includes('business-date')) await new Promise((ok) => setTimeout(ok, 600)); return false }
+      const dry = ai.call('run_cases', { specId: sp.id, environmentId: x.envId, caseIds: [c1], idempotencyKey: randomUUID() })
+      await new Promise((ok) => setTimeout(ok, 250))
+      // 照会を待つ間、DBのトランザクションを開いたままにしない
+      expect((await w.sql(`select count(*)::int as n from pg_stat_activity where datname = current_database() and state = 'idle in transaction'`))[0].n).toBe(0)
+      expect((await sp.run([c2])).status).toBe(200)
+      expect((await dry).body).toMatchObject({ dryRun: true, started: 1 })
+      expect((await sp.attempt(c2)).businessDays[0]).toBe('2026-10-02')
+      expect(await sp.state(c1)).toMatchObject({ running: false })
+    } finally {
+      w.api.hooks.handle = undefined
+      w.target.businessDate = before
+      await w.sql('alter table environment_observation enable trigger user')
+    }
+    await finish()
+  })
   it('実行中の取消は、確かめるだけでは行わない', async () => {
     const { as, spec, envId } = await world()
     const ai = await as('executor')

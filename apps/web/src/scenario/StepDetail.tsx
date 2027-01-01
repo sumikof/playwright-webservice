@@ -30,7 +30,7 @@ export function StepDetail({ projectId, attempt, step, role, onChanged }: { proj
     <div className="detail">
       <header><b>{step.name}</b><span className={`st st-${step.status}`}>{STATUS[step.status]}</span></header>
       {step.status === 'RECONCILE' && <ReconcileBox {...act} enabled={enabled} />}
-      {step.error && <ErrorBox {...act} enabled={hasRole(role, 'executor') && attempt.isLatest && attempt.status === 'ERROR'} />}
+      {step.error && <ErrorBox {...act} restored={attempt.restored} enabled={hasRole(role, 'executor') && attempt.isLatest && attempt.status === 'ERROR'} />}
       {overdue(step) && <p className="alert">期限（{time(step.deadlineAt)}）を過ぎています。条件が成り立てば、続きから進みます</p>}
       {datePassed(step) && <AcceptDate {...act} enabled={enabled} />}
       {step.reason && step.status !== 'RECONCILE' && step.waits.length === 0 && !datePassed(step) && <p className="note">{step.reason}</p>}

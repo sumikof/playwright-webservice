@@ -7,12 +7,13 @@ import { useLoad } from '../useLoad'
 import { VerdictBadge } from '../Verdict'
 import type { CaseRow } from './CaseWorkspace'
 import { type Dates, StartDate, useStartCheck } from './startCheck'
+import { RESTORED } from './ResultPanel'
 
 interface Finding { level: 'error' | 'warning'; at: string; message: string }
 interface Check { total: number; runnable: number; writes: { name: string; unclassified: boolean }[]; setup: Finding[]; cases: { id: string; findings: Finding[] }[]; dates: Dates | null }
 /** 開始日の業務日付が決まらないときは、確認の画面で入力できるようにする */
 const needsDate = (check: Check): boolean => check.dates !== null || check.setup.some((f) => f.message.includes('開始日（D0）'))
-interface Batch { id: string; environmentName: string; requestedBy: string; total: number; finished: number; needsAttention: number; paused: number; verdicts: Partial<Record<Verdict, number>> }
+interface Batch { id: string; environmentName: string; requestedBy: string; total: number; finished: number; needsAttention: number; paused: number; restored: number; verdicts: Partial<Record<Verdict, number>> }
 
 /** これ以上の件数は、押し間違いを防ぐため件数を示して確かめる */
 const CONFIRM_FROM = 100
@@ -80,7 +81,9 @@ export function RunControls({ projectId, specId, rows, tick, scenario = false, a
           {(['FAIL', 'ERROR'] as const).map((v) => b.verdicts[v] ? <span key={v} className="count"><VerdictBadge verdict={v} />{b.verdicts[v]}</span> : null)}
           {b.needsAttention > 0 && <span className="bad">結果確認 {b.needsAttention}</span>}
           {([['pause', '中断'], ['resume', '再開']] as const).filter(([action]) => (action === 'resume' ? b.paused > 0 : scenario && b.finished + b.paused < b.total)).map(([action, label]) => <button key={action} disabled={working} title={action === 'pause' ? '続きから再開できます。送信済みの操作は、結果を受け取ってから止まります' : '中断したところから続けます'} onClick={() => void guard(async () => {
-            const { changed } = await api<{ changed: number }>('POST', `/projects/${projectId}/batches/${b.id}/${action}`)
+            const restored = action === 'resume' && b.restored > 0
+            if (restored && !confirm(`${RESTORED}（${b.restored.toLocaleString()}件）\n\n全てのケースについて確かめましたか？ 1件ずつ確かめて再開するには、各ケースの進行状況を開いてください`)) return
+            const { changed } = await api<{ changed: number }>('POST', `/projects/${projectId}/batches/${b.id}/${action}`, restored ? { body: { confirmedRestored: true } } : {})
             notify({ text: `${changed.toLocaleString()}件を${label}しました`, tone: 'info' })
           })}>{label}</button>)}
           <button disabled={working} title={`${b.requestedBy} の実行。送信済みの操作は、結果を受け取ってから止まります`} onClick={() => {

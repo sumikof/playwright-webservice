@@ -18,9 +18,16 @@ export interface ArtifactStore {
   /** 保存している全てのファイル */
   files(): AsyncIterable<{ key: string; modifiedAt: Date; sizeBytes: number }>
   exists(key: string): Promise<boolean>
+  /** 保存先がつながっていなければ失敗する */
+  check(): Promise<void>
 }
 export class TooLargeError extends Error {}
 
+/** ないことだけを「ない」と扱う。読めない・つながらないことを、ないことにしない */
+const absent = (err: NodeJS.ErrnoException): undefined => {
+  if (err.code === 'ENOENT') return undefined
+  throw err
+}
 const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 /** PVC などのディレクトリ。名前はサーバーが決めたIDだけを使い、外部の文字列を含めない */
 export class FileArtifactStore implements ArtifactStore {
@@ -83,19 +90,23 @@ export class FileArtifactStore implements ArtifactStore {
 
   async *files(): AsyncIterable<{ key: string; modifiedAt: Date; sizeBytes: number }> {
     for await (const [dir, name] of this.entries()) {
-      const info = ID.test(name) ? await stat(join(this.root, dir, name)).catch(() => undefined) : undefined
+      const info = ID.test(name) ? await stat(join(this.root, dir, name)).catch(absent) : undefined
       if (info?.isFile()) yield { key: `${dir}/${name}`, modifiedAt: info.mtime, sizeBytes: info.size }
     }
   }
 
   async exists(key: string): Promise<boolean> {
-    return !!(await stat(this.path(key)).catch(() => undefined))?.isFile()
+    return !!(await stat(this.path(key)).catch(absent))?.isFile()
+  }
+
+  async check(): Promise<void> {
+    await readdir(this.root)
   }
 
   /** このシステムが作ったディレクトリだけを見る。保存先に別のものがあっても触らない */
   private async *entries(): AsyncIterable<[dir: string, name: string]> {
-    for (const dir of await readdir(this.root).catch(() => [])) {
-      if (ID.test(dir)) for (const name of await readdir(join(this.root, dir)).catch(() => [])) yield [dir, name]
+    for (const dir of (await readdir(this.root).catch(absent)) ?? []) {
+      if (ID.test(dir)) for (const name of (await readdir(join(this.root, dir)).catch(absent)) ?? []) yield [dir, name]
     }
   }
 }

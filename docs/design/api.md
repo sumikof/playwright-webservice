@@ -1,7 +1,7 @@
 # REST API 設計
 
 - 対象: A05、F12 / 作成: Phase 0
-- **実装済み: 認証、利用者、プロジェクト、所属、個人設定**、環境、接続先、環境別の値、秘密値、操作の目録と同期、フォルダ、テスト仕様、列の定義、ケース、共通データ、変更履歴、手順と検証、実行前検査、実行・取消・結果の確定・通知・証跡（Phase 1）、Phase 2 の一覧のすべて。Phase 3 以降は設計だけ。
+- **実装済み: 認証、利用者、プロジェクト、所属、個人設定**、環境、接続先、環境別の値、秘密値、操作の目録と同期、フォルダ、テスト仕様、列の定義、ケース、共通データ、変更履歴、手順と検証、実行前検査、実行・取消・結果の確定・通知・証跡（Phase 1）、Phase 2〜4 の一覧のすべて。
 - 契約の正本は、実装後は Zod 定義から生成する OpenAPI（`/api/openapi.json`）とする。
 
 ## 1. 共通規約
@@ -122,8 +122,8 @@
 | POST | `…/environments/{id}/state` `/state/refresh` | E | 手動の登録（トークン可）、今すぐ取得 |
 | POST | `…/environments/{id}/signals/{key}` | E | 外部通知の受信（トークン可）。`dedupeKey` が同じ二度目は無視 |
 | GET | `…/environments/{id}/signals` | V | 最近の通知 |
-| GET POST | `…/tokens` `…/tokens/{id}/revoke` | A | 発行・一覧・失効。本文は発行の応答でだけ返す |
-| POST | `…/batches/{id}/pause` `/resume`、`…/attempts/{id}/pause` `/resume` | E | 中断・再開 |
+| GET POST | `…/tokens` `…/tokens/{id}/revoke` | V | 自分のトークンの発行・一覧・失効。管理者は全員の分を扱う。`scope` は `notify` か `api`。本文は発行の応答でだけ返す |
+| POST | `…/batches/{id}/pause` `/resume`、`…/attempts/{id}/pause` `/resume` | E | 中断・再開。バックアップから復元した実行の再開には `confirmedRestored` が必要で、APIトークンではできない |
 | POST | `…/wait-conditions/{id}/confirm` | E | 人の確認 |
 | POST | `…/step-executions/{id}/accept-date` | E | 予定を過ぎた業務日付のまま続ける。理由が必須 |
 | GET | `…/attention` `…/open-scenarios` | V | 人の対応を待つ工程、終わっていないシナリオ |
@@ -147,15 +147,26 @@
 | GET POST | `…/{specs・cases・shared-data}/{id}/revisions/{rev}` `/restore` | V（ケースと共通データは D）/ D | 過去の版の内容と、現在の内容としての復元（履歴は残る） |
 | GET | `…/specs/{id}/usages` `…/shared-data/{id}/usages` | V | 共通手順・共通データの利用箇所 |
 
-`GET …/batches` は `open=true` で終わっていないものだけを返し、`specKind`（仕様の種類）と `paused`（中断中の件数）を含む。APIトークンは通知と状態の登録だけに使え、ほかのAPIは拒む。
+`GET …/batches` は `open=true` で終わっていないものだけを返し、`specKind`（仕様の種類）と `paused`（中断中の件数）を含む。「通知だけ」のAPIトークンは通知と状態の登録だけに使え、ほかのAPIは拒む。「資産と実行」のトークンでできることは [security.md](security.md) 3章。
 
-### Phase 3以降
+### Phase 4
 
-| Phase | パス | 内容 |
-|---|---|---|
-| 3 | `…/imports` `…/exports` | Excel・JSON・ZIP。取込は作成→確認→適用 |
-| 4 | `…/group-mappings` `…/audit` | トークン、グループ連携、監査 |
-| 4 | `/api/v1/auth/ldap` `/auth/oidc/*` `/users/{id}/identities` | 企業認証、IDの紐付け |
+| メソッド | パス | 権限 | 内容 |
+|---|---|---|---|
+| GET | `/auth/methods` | – | 使えるログインの方法と、画面に出す名前 |
+| POST | `/auth/login` | – | `method` は `local`（既定）か `ldap` |
+| GET | `/auth/oidc/start` `/auth/oidc/callback` | – | OIDC。終わると `/?login=<結果>` へ移る |
+| POST | `/auth/oidc/link` | 本人 | ログイン中の本人が、OIDC のアカウントを加える |
+| GET DELETE POST | `/pending-identities` `/{id}` `/{id}/accept` | システム管理者 | 初めてログインした人。`accept` は `userId` を付けると既存の利用者へ、省くと新しい利用者へ結び付ける |
+| DELETE | `/users/{id}/identities/{identityId}` | システム管理者 | 結び付けを外す |
+| POST | `/identities/import` | システム管理者 | 一括の結び付け。`dryRun` で確かめる。1件でも誤りがあれば何も変えない |
+| GET POST DELETE | `…/group-mappings` `/{id}` | A | グループと役割の対応 |
+| GET | `…/search?q=&types=` | V | 仕様・ケース・共通データ・要求・観点・スイート・計画の横断検索 |
+| GET | `…/audit` `/audit/actors` `/audit/export` | A | プロジェクトの監査。`from` `to` `actorId` `action` `outcome` で絞る |
+| GET | `/audit` `/audit/actors` `/audit/export` | システム管理者 | ログイン・利用者・プロジェクト・所属の監査 |
+| GET PUT | `…/retention` `/retention/preview?days=` | A | 証跡の保持期間と、変えたときに消える量 |
+| PUT | `…/attempts/{id}/keep-evidence` | E | 期限が来ても証跡を残す |
+| POST | `/mcp`（`/api/v1` の外） | トークン | [MCP](mcp.md) |
 
 ## 4. 進捗の通知（SSE）
 
@@ -165,4 +176,4 @@
 - 20秒ごとに空の通知を送る。接続の直後に必ず1回通知し、切断中の取りこぼしを補う。
 - 10分で接続を閉じる。ブラウザが自動でつなぎ直し、そのときにログインと権限を確かめる（接続中の失効は、最長10分は「変化があった」ことだけが届く）。
 - 画面は、隠れたタブの接続を閉じる。取り直しにかかった時間の3倍（0.3〜5秒）は次の取得を待つ。
-- OpenShift Route のタイムアウト設定が必要。実環境での確認は Phase 4。
+- OpenShift Route のタイムアウトは120秒にする（`deploy/openshift/route.yaml`）。実際の Route では未確認（V-05）。

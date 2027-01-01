@@ -15,6 +15,8 @@ export interface External {
 export interface Directory {
   issuer: string
   label: string
+  /** 試した回数を数える単位。書き方が違っても同じ人なら同じ値にする。扱えない名前なら undefined */
+  keyOf(name: string): string | undefined
   /** 名前かパスワードが違えば undefined。接続できないときは例外 */
   authenticate(name: string, password: string): Promise<External | undefined>
 }

@@ -23,9 +23,9 @@ export interface Step {
   artifacts: Artifact[]
 }
 export interface Attempt {
-  id: string; keepEvidence: boolean; evidenceExpiresAt: string | null; attemptNo: number; status: AttemptStatus; verdict: Verdict; manualVerdict: Verdict | null; reviews: Review[]; failures: Failure[]; startedAt: string | null; finishedAt: string | null; environmentName: string; requestedBy: string; isLatest: boolean; steps: Step[]; variables: { name: string; value: CellValue }[]; intent: ControlIntent; businessDays: string[] | null; plannedDays: string[] | null
+  id: string; restored: boolean; keepEvidence: boolean; evidenceExpiresAt: string | null; attemptNo: number; status: AttemptStatus; verdict: Verdict; manualVerdict: Verdict | null; reviews: Review[]; failures: Failure[]; startedAt: string | null; finishedAt: string | null; environmentName: string; requestedBy: string; isLatest: boolean; steps: Step[]; variables: { name: string; value: CellValue }[]; intent: ControlIntent; businessDays: string[] | null; plannedDays: string[] | null
 }
-type Summary = Omit<Attempt, 'keepEvidence' | 'evidenceExpiresAt' | 'reviews' | 'failures' | 'steps' | 'isLatest' | 'variables' | 'intent' | 'businessDays' | 'plannedDays'>
+type Summary = Omit<Attempt, 'restored' | 'keepEvidence' | 'evidenceExpiresAt' | 'reviews' | 'failures' | 'steps' | 'isLatest' | 'variables' | 'intent' | 'businessDays' | 'plannedDays'>
 
 const TABS = ['期待値・実測値', '証跡', '判定・原因', '工程と送受信'] as const
 export const STATUS: Record<StepStatus, string> = {
@@ -91,6 +91,7 @@ export function AttemptTabs({ projectId, attemptId, role, loaded: { data, error,
   }
   return (
     <div className="result">
+      {data?.restored && <p className="restored">{RESTORED}</p>}
       <div className="tabs" role="tablist" aria-label="結果の内容">
         {[...TABS, ...more.map((m) => m.name)].map((t) => <button key={t} role="tab" aria-selected={t === tab} onClick={() => setTab(t)}>{t}{t === '証跡' && files.length > 0 && `（${files.length}）`}{t === '判定・原因' && data && data.reviews.length + data.failures.length > 0 && `（${data.reviews.length + data.failures.length}）`}</button>)}
         {onWatch && data && <button className="link-tab" onClick={onWatch}>進行状況を開く →</button>}
@@ -118,7 +119,7 @@ function Checks({ projectId, attempt, canRun, onChanged }: { projectId: string; 
       {attempt.steps.map((s) => (
         <section key={s.id} aria-label={`${s.name}の結果`}>
           {s.status === 'RECONCILE' && <ReconcileBox {...act} step={s} enabled={usable} />}
-          {s.error && <ErrorBox {...act} step={s} enabled={usable && attempt.status === 'ERROR'} />}
+          {s.error && <ErrorBox {...act} restored={attempt.restored} step={s} enabled={usable && attempt.status === 'ERROR'} />}
           {!s.error && !['RECONCILE', 'SKIPPED', 'BLOCKED'].includes(s.status) && s.reason && <p className="note muted">{s.name}: {s.reason}</p>}
         </section>
       ))}
@@ -150,12 +151,14 @@ function RowsDiff({ diff }: { diff: Diff }): ReactNode {
   </div>
 }
 
-export function ErrorBox({ projectId, step, enabled, onChanged }: { projectId: string; step: Step; enabled: boolean; onChanged: () => void }): ReactNode {
+export const RESTORED = 'バックアップから復元した実行です。復元した時点の後に登録されたデータは、ここに記録されていません。対象のシステムで、すでに登録されていないことを確かめてください。'
+export function ErrorBox({ projectId, step, restored, enabled, onChanged }: { projectId: string; step: Step; restored: boolean; enabled: boolean; onChanged: () => void }): ReactNode {
   const [error, setError] = useState<unknown>()
   const retry = async (): Promise<void> => {
-    if (step.outcomeUncertain && !confirm(`「${step.name}」は失敗しましたが、業務データが更新された可能性があります。対象のシステムで、未登録であることを確かめましたか？`)) return
+    if (restored && !confirm(`${RESTORED}\n\n「${step.name}」と、その後の工程について確かめましたか？`)) return
+    if (!restored && step.outcomeUncertain && !confirm(`「${step.name}」は失敗しましたが、業務データが更新された可能性があります。対象のシステムで、未登録であることを確かめましたか？`)) return
     try {
-      await api('POST', `/projects/${projectId}/step-executions/${step.id}/retry`, { body: { confirmedNotExecuted: step.outcomeUncertain } })
+      await api('POST', `/projects/${projectId}/step-executions/${step.id}/retry`, { body: { confirmedNotExecuted: step.outcomeUncertain || restored } })
       onChanged()
     } catch (err) {
       setError(err)

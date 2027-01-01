@@ -37,10 +37,17 @@ export interface Settings {
   artifacts?: ArtifactStore | undefined
 }
 
+/**
+ * トランザクションの中から呼ばれ、外部への照会ができないことを表す。
+ * 照会が必要になったら need に入れて中断し、呼び出し側が、取り消した後に照会してからやり直す。
+ */
+export interface Refresh { need?: ((db: Db) => Promise<void>) | undefined; done: boolean }
+
 export interface Ctx {
   db: Db
   settings: Settings
   actor: Actor
+  refresh?: Refresh | undefined
 }
 
 /**

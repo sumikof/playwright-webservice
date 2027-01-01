@@ -23,10 +23,10 @@ const start = z.object({
   fresh: z.boolean().default(false).openapi({ description: 'true は新しい実行。false は再実行とし、初回の結果を残す' }),
 }).refine((v) => (v.caseIds === undefined) !== (v.filter === undefined), { message: 'caseIds か filter のどちらか一方を指定してください', path: ['caseIds'] }).openapi('RunStart')
 const batch = z.object({
-  id: uuid, planId: uuid.nullable(), specId: uuid, specKind: z.string(), specName: z.string(), environmentName: z.string(), requestedBy: z.string(), createdAt: timestamp, total: z.number(), finished: z.number(), needsAttention: z.number(), paused: z.number(), verdicts: z.partialRecord(verdict, z.number()), manual: z.number(),
+  id: uuid, planId: uuid.nullable(), specId: uuid, specKind: z.string(), specName: z.string(), environmentName: z.string(), requestedBy: z.string(), createdAt: timestamp, total: z.number(), finished: z.number(), needsAttention: z.number(), paused: z.number(), restored: z.number(), verdicts: z.partialRecord(verdict, z.number()), manual: z.number(),
 }).openapi('RunBatch')
 const summary = z.object({ id: uuid, attemptNo: z.number(), status: attemptStatus, verdict, manualVerdict: verdict.nullable(), startedAt: time, finishedAt: time, requestedBy: z.string(), environmentName: z.string() }).openapi('AttemptSummary')
-const batchAttempt = z.object({ id: uuid, caseId: uuid, caseCode: z.string(), caseName: z.string(), attemptNo: z.number(), status: attemptStatus, verdict, manualVerdict: verdict.nullable(), startedAt: time, finishedAt: time }).openapi('BatchAttempt')
+const batchAttempt = z.object({ id: uuid, caseId: uuid, caseCode: z.string(), caseName: z.string(), attemptNo: z.number(), status: attemptStatus, verdict, manualVerdict: verdict.nullable(), startedAt: time, finishedAt: time, isLatest: z.boolean() }).openapi('BatchAttempt')
 const json = z.unknown().openapi({ type: 'object' })
 const step = z.object({
   id: uuid, key: z.string(), name: z.string(), kind: z.string(), status: stepStatus, verdict, reason: z.string().nullable(), outcomeUncertain: z.boolean(), sideEffect: z.string(),
@@ -42,7 +42,7 @@ const ticketId = z.string().trim().min(1).max(100).nullable()
 const url = z.string().trim().max(2000).regex(/^https?:\/\/[^\s]+$/, 'http:// か https:// で始まるURLを入力してください').nullable()
 const attempt = z.object({
   reviews: z.array(z.object({ verdict: verdict.nullable(), comment: z.string(), by: z.string(), at: timestamp })), failures: z.array(z.object({ cause, ticketId, ticketUrl: z.string().nullable(), comment: z.string(), by: z.string(), at: timestamp })),
-  id: uuid, caseId: uuid, keepEvidence: z.boolean(), evidenceExpiresAt: time, attemptNo: z.number(), status: attemptStatus, verdict, manualVerdict: verdict.nullable(), startedAt: time, finishedAt: time, environmentName: z.string(), requestedBy: z.string(), isLatest: z.boolean(),
+  id: uuid, caseId: uuid, restored: z.boolean(), keepEvidence: z.boolean(), evidenceExpiresAt: time, attemptNo: z.number(), status: attemptStatus, verdict, manualVerdict: verdict.nullable(), startedAt: time, finishedAt: time, environmentName: z.string(), requestedBy: z.string(), isLatest: z.boolean(),
   caseRevision: z.number(), specRevision: z.number(), intent: z.enum(['RUN', 'PAUSE', 'CANCEL']), businessDays: z.array(z.string()).nullable(), plannedDays: z.array(z.string()).nullable(), values: json, columns: z.array(z.any()), steps: z.array(step), variables: z.array(z.object({ name: z.string(), value: json })),
 }).openapi('Attempt')
 

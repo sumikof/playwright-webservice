@@ -3,7 +3,9 @@ import { exportAudit, listAudit, listAuditActors } from '../../service/audit-log
 import { getRetention, keepEvidence, previewRetention, setRetention } from '../../service/retention.js'
 import { type App, body, ctxOf, ifMatch, listOf, noContent, ok, projectParam, uuid, versionOf } from '../kit.js'
 
-const filter = z.object({ from: z.iso.datetime({ offset: true }), to: z.iso.datetime({ offset: true }), actorId: uuid, action: z.string().max(100), outcome: z.enum(['success', 'failure']) }).partial()
+/** DBは西暦0年を扱えない */
+const moment = z.iso.datetime({ offset: true }).refine((v) => !v.startsWith('0000'), '日時が正しくありません')
+const filter = z.object({ from: moment, to: moment, actorId: uuid, action: z.string().max(100), outcome: z.enum(['success', 'failure']) }).partial()
 const pageQuery = filter.extend({ limit: z.coerce.number().int().min(1).max(500).default(100), cursor: z.string().max(100).optional() })
 const entry = z.object({
   id: uuid, at: z.string(), action: z.string(), outcome: z.string(), channel: z.string(), actor: z.string().nullable(), loginName: z.string().nullable(), token: z.string().nullable(),

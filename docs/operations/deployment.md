@@ -7,7 +7,7 @@
 ## 1. 持ち込む一式を作る（外部へ接続できる場所）
 
 ```bash
-deploy/offline/export.sh 1.0.0 ./pws-1.0.0
+deploy/offline/export.sh 1.0.0 ../pws-1.0.0
 ```
 
 | 中身 | 用途 |

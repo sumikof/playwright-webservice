@@ -74,16 +74,19 @@ const remember = (tx: Tx, who: External): Promise<unknown> => {
   return tx.insert(pendingIdentity).values(values)
     .onConflictDoUpdate({ target: [pendingIdentity.issuer, pendingIdentity.subject], set: { ...values, lastSeenAt: new Date() } })
 }
+const forget = (tx: Tx, who: Pick<External, 'issuer' | 'subject'>): Promise<unknown> => tx.delete(pendingIdentity).where(and(eq(pendingIdentity.issuer, who.issuer), eq(pendingIdentity.subject, who.subject)))
 async function createFrom(tx: Tx, who: External): Promise<string> {
   const [user] = await tx.insert(appUser).values({ displayName: who.displayName, email: who.email }).returning({ id: appUser.id })
   await tx.insert(userIdentity).values({ ...columnsOf(who), userId: user!.id })
+  await forget(tx, who)
   return user!.id
 }
 
 export async function loginLdap(db: Db, origin: Origin, input: { loginName: string; password: string }, auth: AuthSettings = LOCAL_ONLY): Promise<{ token: string }> {
   const { ldap } = auth
   if (!ldap) throw new AppError('FORBIDDEN', 'この方法ではログインできません')
-  const who = await throttled(db, ldap.issuer, input.loginName, () => ldap.authenticate(input.loginName, input.password))
+  const key = ldap.keyOf(input.loginName)
+  const who = key === undefined ? undefined : await throttled(db, ldap.issuer, key, () => ldap.authenticate(input.loginName, input.password))
   if (!who) {
     await audit(db, origin, { action: 'auth.login', outcome: 'failure', detail: { provider: 'ldap' } })
     throw loginFailed()
@@ -109,8 +112,9 @@ async function link(tx: Tx, actor: Origin & { userId: string }, userId: string, 
     await tx.insert(i).values({ userId, provider: who.provider, issuer: who.issuer, subject: who.subject, name: who.name, groups: who.groups, linkedBy: actor.userId })
     await audit(tx, actor, { action: 'identity.link', targetType: 'user', targetId: userId, detail: { issuer: who.issuer, subject: who.subject, name: who.name } })
   }
-  await tx.delete(pendingIdentity).where(and(eq(pendingIdentity.issuer, who.issuer), eq(pendingIdentity.subject, who.subject)))
-  await syncGroups(tx, { userId })
+  await forget(tx, who)
+  // 全体で1つのロックを使うため、一括の結び付けでは、グループが分からないうちは行わない
+  if (who.groups.length > 0) await syncGroups(tx, { userId })
 }
 
 export type PendingView = { id: string; provider: 'local' | 'ldap' | 'oidc'; issuer: string; name: string | null; displayName: string; email: string | null; groups: string[]; createdAt: Date; lastSeenAt: Date }
@@ -133,8 +137,13 @@ export async function acceptPending({ db, actor }: Ctx, id: string, userId: stri
       return { userId }
     }
     await lockIdentity(tx, p.issuer, p.subject)
+    const [known] = await tx.select({ userId: userIdentity.userId }).from(userIdentity).where(and(eq(userIdentity.issuer, p.issuer), eq(userIdentity.subject, p.subject)))
+    if (known) {
+      // 待つ間に、別の方法で利用者になっていた
+      await forget(tx, p)
+      return known
+    }
     const created = await createFrom(tx, who)
-    await tx.delete(pendingIdentity).where(eq(pendingIdentity.id, id))
     await audit(tx, actor, { action: 'user.create', targetType: 'user', targetId: created, detail: { issuer: p.issuer, subject: p.subject, name: p.name } })
     await syncGroups(tx, { userId: created })
     return { userId: created }

@@ -3,7 +3,7 @@ import { type ReactNode, useCallback, useMemo, useState } from 'react'
 import { api } from '../api'
 import { type Case, type CaseState, getCases, queryStates, type Spec } from '../cases/api'
 import { branches, FlowChart } from '../cases/FlowChart'
-import { type Attempt, AttemptTabs, type Step, STATUS, useAttempt } from '../cases/ResultPanel'
+import { type Attempt, AttemptTabs, RESTORED, type Step, STATUS, useAttempt } from '../cases/ResultPanel'
 import { useRunEvents } from '../cases/runEvents'
 import { ErrorNote } from '../form'
 import { dayText, planText, shortTime } from '../format'
@@ -85,10 +85,12 @@ export function Head({ projectId, title, attempt, role, onChanged }: { projectId
   const id = attempt?.id
   const act = async (action: 'pause' | 'resume' | 'cancel'): Promise<void> => {
     if (action === 'cancel' && !confirm('この実行を取り消しますか？ 取り消した実行は再開できません。登録済みの業務データは戻りません')) return
+    const restored = action === 'resume' && attempt!.restored
+    if (restored && !confirm(`${RESTORED}\n\n確かめましたか？ 再開すると、残りの工程を順に送ります`)) return
     setBusy(true)
     setError(undefined)
     try {
-      await api('POST', `/projects/${projectId}/attempts/${id}/${action}`)
+      await api('POST', `/projects/${projectId}/attempts/${id}/${action}`, restored ? { body: { confirmedRestored: true } } : {})
       onChanged()
     } catch (err) {
       setError(err)

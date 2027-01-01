@@ -27,9 +27,13 @@ const first = (v: Entry[string] | undefined): string | null => {
 export function accountOf(input: string, domain: string): string | undefined {
   const name = input.trim().replace(/^[^\\]*\\/, '')
   const at = name.lastIndexOf('@')
-  if (at < 0) return name === '' ? undefined : name
-  return at > 0 && name.slice(at + 1).toLowerCase() === domain.toLowerCase() ? name.slice(0, at) : undefined
+  if (at >= 0 && name.slice(at + 1).toLowerCase() !== domain.toLowerCase()) return undefined
+  const account = (at < 0 ? name : name.slice(0, at)).trim()
+  // ADのアカウント名に使えない文字
+  return account === '' || /["/\\[\]:;|=,+*?<>@\p{Cc}]/u.test(account) ? undefined : account
 }
+/** 試した回数を数える単位。ADが同じ人とみなす書き方（大文字・全角・アクセント記号・空白）を1つにまとめる */
+export const accountKey = (account: string): string => account.normalize('NFKD').replace(/\p{M}/gu, '').replace(/\s+/g, ' ').toLowerCase()
 
 /** パスワードは合っているが、ADの規則で入れない場合だけ、理由を本人に示す */
 const MUST_CHANGE = /\bdata (532|773)\b/
@@ -42,6 +46,11 @@ export class LdapDirectory implements Directory {
   constructor(private readonly o: LdapOptions) {
     this.issuer = `ldap:${o.domain.toLowerCase()}`
     this.label = o.label
+  }
+
+  keyOf(input: string): string | undefined {
+    const account = accountOf(input, this.o.domain)
+    return account && accountKey(account)
   }
 
   private async open(url: string): Promise<Client> {
@@ -108,7 +117,10 @@ export class LdapDirectory implements Directory {
         return await this.connected(async (client) => {
           await client.bind(`${account}@${this.o.domain}`, password)
           const e = await this.find(client, account)
-          return e && this.describe(client, e)
+          if (!e) return undefined
+          // ADは、ほかの人の userPrincipalName を先に見て認証することがある。見つけた本人のパスワードか確かめる
+          await client.bind(e.dn, password)
+          return this.describe(client, e)
         })
       }
       const found = await this.connected(async (client) => {

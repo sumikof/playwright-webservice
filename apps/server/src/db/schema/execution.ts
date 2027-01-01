@@ -93,6 +93,8 @@ export const executionAttempt = pgTable(
     manualVerdict: verdict('manual_verdict'),
     /** 保持期間が過ぎても証跡を消さない */
     keepEvidence: boolean('keep_evidence').notNull().default(false),
+    /** バックアップから復元した日時。送信済みの操作がないことを、人が確かめて再開するまで残る */
+    restoredAt: at('restored_at'),
     startedAt: at('started_at'),
     finishedAt: at('finished_at'),
     createdAt: createdAt(),

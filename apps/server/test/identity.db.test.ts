@@ -2,16 +2,18 @@ import { and, eq } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import * as s from '../src/db/schema/index.js'
 import type { AuthSettings, External } from '../src/service/external-auth.js'
+import { accountKey, accountOf } from '../src/service/ldap.js'
 import { CALLBACK, Oidc } from '../src/service/oidc.js'
 import { startIdp } from './fake-idp.js'
-import { Client, createHarness, createTestDb, type Harness, PASSWORD, type TestDb } from './harness.js'
+import { importLinks } from '../src/service/identities.js'
+import { Client, createHarness, createTestDb, settings, type Harness, PASSWORD, type TestDb } from './harness.js'
 
 const ISSUER = 'ldap:corp.example'
 const people = new Map<string, { password: string; who: External }>()
-const ldap = { down: false, calls: 0, issuer: ISSUER, label: 'AD', async authenticate(name: string, password: string) {
+const ldap = { down: false, calls: 0, issuer: ISSUER, label: 'AD', keyOf: (name: string) => { const a = accountOf(name, 'corp.example'); return a && accountKey(a) }, async authenticate(name: string, password: string) {
   ldap.calls++
   if (ldap.down) throw new Error('connect ECONNREFUSED')
-  const p = people.get(name)
+  const p = people.get(accountOf(name, 'corp.example')!)
   return p?.password === password ? p.who : undefined
 } }
 const person = (name: string, more: Partial<External> = {}): External => {
@@ -156,6 +158,46 @@ describe('外部の認証', () => {
     expect((await ldapLogin(' OTA ')).res.status).toBe(401)
     expect(ldap.calls).toBe(5)
     expect(JSON.stringify(await t.db.select().from(s.loginThrottle))).not.toContain('ota')
+  })
+  it('名前の書き方を変えても、同じ人への試行として数える。扱えない名前は問い合わせない', async () => {
+    for (let i = 0; i < 10; i++) await ldapLogin(`D${i}\\ueda`, 'wrong')
+    for (const n of ['ueda@corp.example', 'UEDA', 'ｕｅｄａ', 'uéda']) await ldapLogin(n, 'wrong')
+    expect(ldap.calls).toBe(5)
+    for (const n of ['a\\b\\ueda', 'ueda@other.example', 'ue*a']) expect((await ldapLogin(n, 'wrong')).res.status).toBe(401)
+    expect(ldap.calls).toBe(5)
+  })
+  it('登録を待つ間に自動で利用者になった人は、待ちの一覧から消える。残っていても、新しい利用者を重ねて作らない', async () => {
+    const admin = await h.user({ systemAdmin: true })
+    const who = person('endo')
+    await ldapLogin('endo')
+    const pending = async () => (await admin.get('/api/v1/pending-identities')).body.items.find((x: { name: string }) => x.name === 'endo')
+    expect(await pending()).toBeDefined()
+    auth.unknownUser = 'create'
+    const { me } = await ldapLogin('endo')
+    expect(await pending()).toBeUndefined()
+    await t.db.insert(s.pendingIdentity).values({ provider: 'ldap', issuer: ISSUER, subject: who.subject, name: 'endo', displayName: 'endo', groups: [] })
+    expect((await admin.post(`/api/v1/pending-identities/${(await pending()).id}/accept`, {})).body).toEqual({ userId: me.id })
+    expect(await pending()).toBeUndefined()
+  })
+  it('一括の結び付けの間も、ほかの人はログインできる', async () => {
+    auth.unknownUser = 'create'
+    person('kato')
+    const admin = await h.user({ systemAdmin: true })
+    const ctx = { db: t.db, settings: { ...settings, auth }, actor: { userId: admin.userId, isSystemAdmin: true, channel: 'web' as const } }
+    const target = await h.user()
+    // 結び付けのトランザクションを、利用者の行で待たせておく
+    let release!: () => void
+    const held = new Promise<void>((ok) => { release = ok })
+    const second = await h.user()
+    const holding = t.db.transaction(async (tx) => { await tx.update(s.appUser).set({ email: 'x' }).where(eq(s.appUser.id, second.userId)); await held })
+    await new Promise((ok) => setTimeout(ok, 100))
+    const work = importLinks(ctx, { provider: 'oidc', dryRun: true, rows: [target, second].map((u) => ({ user: u.loginName, subject: crypto.randomUUID() })) })
+    await new Promise((ok) => setTimeout(ok, 200))
+    const done = await Promise.race([ldapLogin('kato').then((r) => r.res.status), new Promise((ok) => setTimeout(ok, 3000, 'blocked'))])
+    release()
+    await holding
+    expect(done).toBe(204)
+    expect((await work).rows.map((r) => r.status)).toEqual(['link', 'link'])
   })
   it('ローカルを管理者だけにすると、ほかの人は入れない', async () => {
     const [u, admin] = [await h.user({ login: false }), await h.user({ systemAdmin: true, login: false })]

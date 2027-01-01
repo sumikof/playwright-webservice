@@ -59,6 +59,7 @@ idp.people.set('sso-suzuki', { name: '鈴木 六郎', preferred_username: 'suzuk
 idp.people.set('sso-hanako', { name: '試験 花子', preferred_username: 'hanako@corp', groups: [] })
 const ldap = {
   issuer: 'ldap:corp.example', label: '社内アカウント（AD）',
+  keyOf: (name: string) => name.trim(),
   authenticate: async (name: string, password: string) => (/^ad-[a-z]+$/.test(name) && password === 'ad password' ? { provider: 'ldap' as const, issuer: 'ldap:corp.example', subject: `guid-${name}`, name, displayName: `社員 ${name}`, email: null, groups: [] } : undefined),
 }
 const auth = { local: 'all' as const, unknownUser: 'reject' as const, ldap, oidc: new Oidc({ issuer: idp.issuer, clientId: 'pws', clientSecret: 'test-only', publicUrl, scope: 'openid profile email', groupsClaim: 'groups', label: '社内SSO' }) }

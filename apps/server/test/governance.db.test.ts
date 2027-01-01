@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, mkdir, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { sql } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { FileArtifactStore } from '../src/artifact-store.js'
 import { createLogger } from '../src/logger.js'
@@ -9,6 +10,7 @@ import { cleanRecords, expireEvidence, startHousekeeping } from '../src/service/
 import { PASSWORD } from './harness.js'
 import { column, createScenarioWorld, num, ref, type ScenarioWorld, text } from './scenario-fixture.js'
 
+const quiet = createLogger('silent', 'test')
 let w: ScenarioWorld
 let root: string
 let store: FileArtifactStore
@@ -20,6 +22,18 @@ beforeAll(async () => {
 afterAll(async () => { await w.close(); await rm(root, { recursive: true }) })
 
 describe('監査', () => {
+  it('存在しない日付は、誤りとして返す', async () => {
+    const { p } = await w.setup()
+    for (const q of [`cursor=2026-02-30T00:00:00.000000Z_${randomUUID()}`, 'from=0000-01-01T00:00:00Z', 'cursor=x']) expect((await p.admin.get(`${p.base}/audit?${q}`)).status, q).toBe(400)
+    expect((await p.viewer.get(`${p.base}/search?q=%00a`)).status).toBe(400)
+  })
+  it('件数が多くても、新しい順の索引を使う', async () => {
+    const plan = await w.t.db.transaction(async (tx) => {
+      await tx.execute(sql`set local enable_seqscan = off`)
+      return JSON.stringify((await tx.execute(sql`explain select * from audit_log l order by l.at desc nulls last, l.id desc limit 10`)).rows)
+    })
+    expect(plan).toContain('audit_log_at_index')
+  })
   it('管理者だけが、自分のプロジェクトの記録を絞り込んで見られる', async () => {
     const [{ p, envId }, other] = [await w.setup(), await w.setup()]
     await p.admin.put(`${p.base}/secrets/api-key`, { value: 'top-secret-value' })
@@ -101,7 +115,7 @@ describe('証跡の保持期間', () => {
     const { p, finished, files, spec } = await world()
     const [old, recent, kept] = [await finished(100), await finished(5), await finished(100)]
     expect((await p.admin.get(`${p.base}/retention`)).body).toMatchObject({ evidenceDays: null, files: 3, bytes: 18 })
-    await expireEvidence(w.t.db, store)
+    await expireEvidence(w.t.db, store, quiet)
     expect(await files()).toHaveLength(3)
 
     expect((await p.viewer.put(`${p.base}/attempts/${kept.attemptId}/keep-evidence`, { keep: true })).status).toBe(403)
@@ -116,14 +130,14 @@ describe('証跡の保持期間', () => {
     expect(Math.round((Date.parse(days) - Date.now()) / 86_400_000)).toBe(25)
     expect(await spec.attempt(kept.caseId)).toMatchObject({ keepEvidence: true, evidenceExpiresAt: null })
 
-    expect(await expireEvidence(w.t.db, store)).toBe(1)
+    expect(await expireEvidence(w.t.db, store, quiet)).toBe(1)
     expect((await files()).sort()).toEqual([recent.artifactId, kept.artifactId].sort())
     const after = await spec.attempt(old.caseId)
     expect(after).toMatchObject({ status: 'COMPLETED', verdict: 'REVIEW' })
     expect(after.steps[0].output).not.toBeNull()
     expect(after.steps[0].artifacts).toMatchObject([{ status: 'expired', statusReason: '保持期間（30日）を過ぎたため削除しました' }])
     expect((await p.designer.get(`${p.base}/artifacts/${old.artifactId}/content`)).status).toBe(409)
-    expect(await expireEvidence(w.t.db, store)).toBe(0)
+    expect(await expireEvidence(w.t.db, store, quiet)).toBe(0)
     expect((await p.admin.get(`${p.base}/audit?action=artifact.expire`)).body.items).toMatchObject([{ channel: 'worker', actor: null, detail: { files: 1 } }])
   })
   it('動いている試行は消さない。ファイルを消した直後に止まっても、次の回に続きから行う', async () => {
@@ -132,7 +146,7 @@ describe('証跡の保持期間', () => {
     await w.sql('update project set evidence_days = 30 where id = $1', [p.id])
     await w.sql(`update execution_attempt set finished_at = null, status = 'RUNNING' where id = $1`, [running.attemptId])
     await store.remove(`${p.id}/${stopped.artifactId}`)
-    expect(await expireEvidence(w.t.db, store)).toBe(1)
+    expect(await expireEvidence(w.t.db, store, quiet)).toBe(1)
     expect(await files()).toEqual([running.artifactId])
   })
   it('ファイルを消せなければ、消したことにしない', async () => {
@@ -140,9 +154,32 @@ describe('証跡の保持期間', () => {
     const a = await finished(100)
     await w.sql('update project set evidence_days = 30 where id = $1', [p.id])
     const broken = Object.assign(new FileArtifactStore(root), { remove: async () => { throw new Error('read-only') } })
-    await expect(expireEvidence(w.t.db, broken)).rejects.toThrow('read-only')
+    expect(await expireEvidence(w.t.db, broken, quiet)).toBe(0)
     expect((await w.sql('select status from artifact where id = $1', [a.artifactId]))[0].status).toBe('available')
-    await expireEvidence(w.t.db, store)
+    await expireEvidence(w.t.db, store, quiet)
+  })
+  it('消せないファイルがあっても、ほかは消して監査に残す。途中で保持期間を戻すと、残りは消さない', async () => {
+    const { p, finished } = await world()
+    const made: string[] = []
+    for (let i = 0; i < 4; i++) made.push((await finished(100)).artifactId)
+    const ids = made.sort()
+    await w.sql('update project set evidence_days = 30 where id = $1', [p.id])
+    const status = async () => (await w.sql('select status from artifact where project_id = $1 order by id', [p.id])).map((r) => r.status)
+    const broken = Object.assign(new FileArtifactStore(root), { remove: async (key: string) => { if (key.endsWith(ids[0]!)) throw new Error('EACCES'); await store.remove(key) } })
+    expect(await expireEvidence(w.t.db, broken, quiet)).toBe(3)
+    expect(await status()).toEqual(['available', 'expired', 'expired', 'expired'])
+    expect((await p.admin.get(`${p.base}/audit?action=artifact.expire`)).body.items).toMatchObject([{ detail: { files: 3 } }])
+
+    // 1回の分を超える量。最初の回の間に「消さない」へ戻した要求は、その回が終わると効く
+    await w.sql(`insert into artifact (id, project_id, step_execution_id, kind, name, status, storage_key, content_type, size_bytes, sha256)
+      select gen_random_uuid(), project_id, step_execution_id, kind, 'n' || n, 'available', project_id || '/' || gen_random_uuid(), content_type, 1, 'x' from artifact, generate_series(1, 300) n where id = $1`, [ids[0]])
+    let reverted: Promise<unknown> | undefined
+    const reverting = Object.assign(new FileArtifactStore(root), { remove: async () => { if (!reverted) { reverted = w.sql('update project set evidence_days = null where id = $1', [p.id]); await new Promise((ok) => setTimeout(ok, 200)) } } })
+    const removed = await expireEvidence(w.t.db, reverting, quiet)
+    await reverted
+    expect(removed).toBeGreaterThan(0)
+    expect((await status()).filter((x) => x === 'available')).toHaveLength(301 - removed)
+    expect(removed).toBeLessThan(301)
   })
   it('書きかけのファイルと期限切れの記録を片付け、他のものには触らない', async () => {
     const dir = randomUUID()

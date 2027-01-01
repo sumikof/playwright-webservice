@@ -219,10 +219,12 @@ export function scenarioRoutes(app: App): void {
 
   // ---- 実行中のシナリオ ----
   for (const [target, key] of [['attempts', 'attemptId'], ['batches', 'batchId']] as const) {
+    const resumeBody = { required: false, content: { 'application/json': { schema: z.object({ confirmedRestored: z.boolean().default(false).openapi({ description: 'バックアップから復元した実行で、復元した時点の後に送られた操作がないことを確かめた。APIトークンでは指定できない' }) }) } } }
     for (const [action, paused, summary] of [['pause', true, '中断する。送信済みの操作は結果を回収してから止まる'], ['resume', false, '再開する']] as const) {
-      app.openapi(createRoute({ method: 'post', path: `${P}/${target}/{id}/${action}`, summary: `${target === 'batches' ? '実行全体を' : '1つの試行を'}${summary}`, request: { params: param }, responses: ok(changed) }), async (c) => {
+      app.openapi(createRoute({ method: 'post', path: `${P}/${target}/{id}/${action}`, summary: `${target === 'batches' ? '実行全体を' : '1つの試行を'}${summary}`, request: { params: param, ...(!paused && { body: resumeBody }) }, responses: ok(changed) }), async (c) => {
         const { pid, id } = c.req.valid('param')
-        return c.json(await runs.setPaused(ctxOf(c), pid, (key === 'attemptId' ? { attemptId: id } : { batchId: id }), paused), 200)
+        const confirmed = (c.req.valid('json' as never) as { confirmedRestored?: boolean } | undefined)?.confirmedRestored
+        return c.json(await runs.setPaused(ctxOf(c), pid, (key === 'attemptId' ? { attemptId: id } : { batchId: id }), paused, confirmed), 200)
       })
     }
   }

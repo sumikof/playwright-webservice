@@ -6,11 +6,11 @@ import { randomInt, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { Db } from '../db/client.js'
 import type { Logger } from '../logger.js'
-import { type Actor, requireRole, type Settings } from '../service/context.js'
+import { type Actor, type Refresh, requireRole, type Settings } from '../service/context.js'
 import { AppError, type Issue } from '../service/errors.js'
 import { ASSET_TYPES } from '../service/search.js'
 import { resolveToken } from '../service/tokens.js'
-import { type App, MCP_ACTOR, MCP_DB } from './kit.js'
+import { type App, MCP_ACTOR, MCP_DB, MCP_REFRESH } from './kit.js'
 
 /**
  * MCP の入口(docs/design/mcp.md)。ツールは REST の入口を内部で呼ぶため、入力検査・認可・監査・伏せ字が REST と同じになる。
@@ -283,7 +283,7 @@ const TOOLS: Tool[] = [
     },
   }),
   tool({
-    name: 'control_run', role: 'executor', write: true, title: '中断・再開・取消・失敗の再実行', description: '実行全体（batchId）か1つの試行（attemptId）を操作する。rerun_failed は、batchId の中で最新の結果が FAIL か ERROR のケースを実行し直す（idempotencyKey が必要）。結果が不明な工程は再実行されず、人が画面で確定する。',
+    name: 'control_run', role: 'executor', write: true, title: '中断・再開・取消・失敗の再実行', description: '実行全体（batchId）か1つの試行（attemptId）を操作する。rerun_failed は、batchId の中で結果が FAIL か ERROR のケースを実行し直す。同じ環境で後から実行し直したケースは含めない（idempotencyKey が必要）。バックアップから復元した実行は、人が画面から再開する。結果が不明な工程は再実行されず、人が画面で確定する。',
     input: { dryRun, action: z.enum(['pause', 'resume', 'cancel', 'rerun_failed']), batchId: id.optional(), attemptId: id.optional(), idempotencyKey: z.string().min(8).max(200).optional() },
     run: async (call, a) => {
       if ((a.batchId === undefined) === (a.attemptId === undefined)) throw invalid('batchId か attemptId のどちらか一方を指定してください')
@@ -291,8 +291,10 @@ const TOOLS: Tool[] = [
       if (!a.batchId || !a.idempotencyKey) throw invalid('rerun_failed には batchId と idempotencyKey が必要です')
       const [batch] = (await call('GET', `/batches?id=${a.batchId}`)).items as Json[]
       if (!batch) throw new ToolError({ code: 'NOT_FOUND', message: '対象が見つかりません' })
-      const ids = ((await call('GET', `/batches/${a.batchId}/attempts`)).items as { caseId: string }[]).map((x) => x.caseId)
-      const failed = ((await call('POST', `/specs/${batch.specId}/cases/query`, { caseIds: ids, verdicts: ['FAIL', 'ERROR'] })).items as { id: string; running: boolean }[]).filter((c) => !c.running).map((c) => c.id)
+      let failed = ((await call('GET', `/batches/${a.batchId}/attempts`)).items as { caseId: string; isLatest: boolean; finishedAt: string | null; verdict: string; manualVerdict: string | null }[])
+        .filter((x) => x.isLatest && x.finishedAt && ['FAIL', 'ERROR'].includes(x.manualVerdict ?? x.verdict)).map((x) => x.caseId)
+      // 計画は固定した版で実行する。仕様の実行では、後から消したケースを除く
+      if (!batch.planId && failed.length > 0) failed = ((await call('POST', `/specs/${batch.specId}/cases/query`, { caseIds: failed })).items as { id: string }[]).map((c) => c.id)
       const environment = ((await call('GET', '/environments')).items as { id: string; name: string }[]).find((e) => e.name === batch.environmentName)
       if (!environment) throw invalid('実行した環境が見つかりません')
       if (failed.length === 0) return startedOf(a.dryRun, { batches: [] })
@@ -351,21 +353,21 @@ export function mcpRoute(app: App, { db, settings, logger, limit }: { db: Db; se
 
 function createServer(app: App, db: Db, actor: Actor, role: ProjectRole, logger: Logger): McpServer {
   const base = `/api/v1/projects/${actor.token!.projectId}`
-  const request = (via: Db, method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Response> =>
+  const request = (via: Db, refresh: Refresh | undefined, method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Response> =>
     Promise.resolve(app.request(`${base}${path}`, {
       method, headers: { ...(body !== undefined && { 'content-type': 'application/json' }), ...(actor.requestId && { 'x-request-id': actor.requestId }), ...headers }, ...(body !== undefined && { body: JSON.stringify(body) }),
-    }, { [MCP_ACTOR]: actor, [MCP_DB]: via }))
+    }, { [MCP_ACTOR]: actor, [MCP_DB]: via, [MCP_REFRESH]: refresh }))
   const checked = async (res: Response): Promise<Response> => {
     if (res.ok) return res
     const { error } = (await res.json().catch(() => ({}))) as { error?: Failure }
     throw new ToolError(error ? { code: error.code, message: error.message, issues: error.issues, current: error.current } : { code: 'INTERNAL', message: '処理に失敗しました' })
   }
-  const callOn = (via: Db): Call => Object.assign(
+  const callOn = (via: Db, refresh?: Refresh): Call => Object.assign(
     async (method: string, path: string, body?: unknown, headers?: Record<string, string>) => {
-      const res = await checked(await request(via, method, path, body, headers))
+      const res = await checked(await request(via, refresh, method, path, body, headers))
       return res.status === 204 ? {} : res.json()
     },
-    { raw: async (path: string) => checked(await request(via, 'GET', path)), role },
+    { raw: async (path: string) => checked(await request(via, refresh, 'GET', path)), role },
   )
   const answer = async (name: string, work: () => Promise<{ content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[] }>) => {
     try {
@@ -387,11 +389,19 @@ function createServer(app: App, db: Db, actor: Actor, role: ProjectRole, logger:
         let result: unknown
         // 複数の更新をまとめて成立させる。確かめるだけのときは、反映してから全部を取り消す
         if (t.write) {
-          result = await db.transaction(async (tx) => {
-            const done = await t.run(callOn(tx as unknown as Db), args)
+          const refresh: Refresh = { done: false }
+          const attempt = (): Promise<unknown> => db.transaction(async (tx) => {
+            const done = await t.run(callOn(tx as unknown as Db, refresh), args)
             if (args.dryRun) throw new Undo(done)
             return done
           }).catch((err: unknown) => { if (err instanceof Undo) return err.result; throw err })
+          // 外部への照会は、取り消した後に行ってからやり直す。確かめるだけの結果を、ほかの人の実行に使わせない
+          result = await attempt().catch(async (err: unknown) => {
+            if (!refresh.need) throw err
+            await refresh.need(db)
+            refresh.done = true
+            return attempt()
+          })
           result = { dryRun: args.dryRun, ...(result as object) }
         } else result = await t.run(callOn(db), args)
         const body = text(result)

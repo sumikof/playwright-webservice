@@ -8,9 +8,9 @@ import { secureHeaders } from 'hono/secure-headers'
 import type { Db } from '../db/client.js'
 import type { Events } from '../run/events.js'
 import type { Logger } from '../logger.js'
-import type { Settings } from '../service/context.js'
+import type { Refresh, Settings } from '../service/context.js'
 import { AppError } from '../service/errors.js'
-import { type App, errorSchema, MCP_DB, newRouter } from './kit.js'
+import { type App, errorSchema, MCP_DB, MCP_REFRESH, newRouter } from './kit.js'
 import { mcpRoute } from './mcp.js'
 import { governanceRoutes } from './routes/governance.js'
 import { adminRoutes } from './routes/admin.js'
@@ -51,6 +51,7 @@ const hasLoneSurrogate = (json: string): boolean => {
   try { return /(?<!\\)(?:\\\\)*\\ud[89a-f]/.test(JSON.stringify(JSON.parse(json))) } catch { return false }
 }
 const rejectNul: MiddlewareHandler = async (c, next) => {
+  if (/%00/.test(c.req.url)) throw new AppError('VALIDATION_FAILED', '使えない文字（NUL）が含まれています')
   if (c.req.header('content-type')?.includes('json')) {
     const text = await c.req.text()
     if (/(?<!\\)(?:\\\\)*\\u0000/.test(text) || (/\\ud[89a-f]/i.test(text) && hasLoneSurrogate(text))) throw new AppError('VALIDATION_FAILED', '保存できない文字（NUL か、途中で切れた文字）が含まれています')
@@ -64,7 +65,9 @@ export function createApp({ logger, db, settings, events, checkReady, webRoot }:
   app.use(requestId())
   app.use((c, next) => (ARTIFACT_PATH.test(c.req.path) ? forArtifact : c.req.path.startsWith('/trace/') ? forTraceViewer : forApp)(c, next))
   app.use(async (c, next) => {
-    c.set('db', (c.env as { [MCP_DB]?: Db } | undefined)?.[MCP_DB] ?? db)
+    const inner = c.env as { [MCP_DB]?: Db; [MCP_REFRESH]?: Refresh } | undefined
+    c.set('db', inner?.[MCP_DB] ?? db)
+    c.set('refresh', inner?.[MCP_REFRESH])
     c.set('settings', settings)
     c.set('logger', logger)
     await next()

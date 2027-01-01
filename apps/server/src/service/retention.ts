@@ -59,28 +59,41 @@ export async function evidenceExpiry(db: Queryable, projectId: string, a: { fini
 }
 
 const BATCH = 200
+const MAX_FAILED = 1000
 /**
  * 期限を過ぎた証跡を消す。先にファイルを消してから記録を変える。途中で止まっても、次の回に同じ所からやり直せる。
- * 「残す」への変更とすれ違って消さないよう、試行をロックしてから確かめる。
+ * 「残す」や保持期間の変更とすれ違って消さないよう、毎回ロックしてから確かめる。消せないファイルがあっても、ほかは続ける。
  */
-export async function expireEvidence(db: Db, store: ArtifactStore, stopped: () => boolean = () => false): Promise<number> {
+export async function expireEvidence(db: Db, store: ArtifactStore, logger: Logger, stopped: () => boolean = () => false): Promise<number> {
   let total = 0
-  for (const p of await db.select({ id: project.id, days: project.evidenceDays }).from(project).where(isNotNull(project.evidenceDays))) {
-    let count = 0
-    for (;;) {
-      if (stopped()) break
-      const done = await db.transaction(async (tx) => {
-        const { rows } = await tx.execute<{ id: string; key: string }>(sql`select f.id, f.storage_key as key ${overdue(p.id, p.days!)} order by f.id limit ${BATCH} for update of f, a skip locked`)
-        if (rows.length === 0) return 0
-        for (const r of rows) await store.remove(r.key)
-        await tx.execute(sql`update artifact set status = 'expired', status_reason = ${`保持期間（${p.days}日）を過ぎたため削除しました`}, storage_key = null where id = any(${sql.param(rows.map((r) => r.id))}::uuid[])`)
-        return rows.length
-      })
-      count += done
-      if (done < BATCH) break
+  for (const { id: projectId } of await db.select({ id: project.id }).from(project).where(isNotNull(project.evidenceDays))) {
+    const failed: string[] = []
+    try {
+      while (!stopped()) {
+        const taken = await db.transaction(async (tx) => {
+          const [now] = await tx.select({ days: project.evidenceDays }).from(project).where(eq(project.id, projectId)).for('share')
+          if (!now?.days) return 0
+          const { rows } = await tx.execute<{ id: string; key: string }>(sql`select f.id, f.storage_key as key ${overdue(projectId, now.days)} and f.id <> all(${sql.param(failed)}::uuid[]) order by f.id limit ${BATCH} for update of f, a skip locked`)
+          const removed: string[] = []
+          for (const r of rows) {
+            try { await store.remove(r.key); removed.push(r.id) } catch (err) {
+              failed.push(r.id)
+              logger.error({ err, artifactId: r.id }, 'could not remove expired evidence')
+            }
+          }
+          if (removed.length > 0) {
+            await tx.execute(sql`update artifact set status = 'expired', status_reason = ${`保持期間（${now.days}日）を過ぎたため削除しました`}, storage_key = null where id = any(${sql.param(removed)}::uuid[])`)
+            await audit(tx, { channel: 'worker' }, { action: 'artifact.expire', projectId, targetType: 'project', targetId: projectId, detail: { files: removed.length, evidenceDays: now.days } })
+          }
+          total += removed.length
+          return rows.length
+        })
+        // 保存先の全体が使えないときに、残りの全てを試さない
+        if (taken < BATCH || failed.length >= MAX_FAILED) break
+      }
+    } catch (err) {
+      logger.error({ err, projectId }, 'could not expire evidence')
     }
-    if (count > 0) await audit(db, { channel: 'worker' }, { action: 'artifact.expire', projectId: p.id, targetType: 'project', targetId: p.id, detail: { files: count, evidenceDays: p.days } })
-    total += count
   }
   return total
 }
@@ -108,7 +121,7 @@ export function startHousekeeping(db: Db, store: ArtifactStore | undefined, logg
       if (!rows[0]!.ok) return
       await cleanRecords(db)
       if (!store) return
-      const files = await expireEvidence(db, store, () => stopped)
+      const files = await expireEvidence(db, store, logger, () => stopped)
       const parts = await store.removeUnfinished(STALE_PART)
       if (files + parts > 0) logger.info({ files, parts }, 'removed old evidence')
     })

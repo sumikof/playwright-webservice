@@ -823,6 +823,7 @@ erDiagram
 | verdict | verdict（PASS / FAIL / ERROR / SKIP / PENDING / REVIEW） | ○ |  |
 | manual_verdict | verdict（PASS / FAIL / ERROR / SKIP / PENDING / REVIEW） |  |  |
 | keep_evidence | boolean | ○ |  |
+| restored_at | timestamp with time zone |  |  |
 | started_at | timestamp with time zone |  |  |
 | finished_at | timestamp with time zone |  |  |
 | created_at | timestamp with time zone | ○ |  |
