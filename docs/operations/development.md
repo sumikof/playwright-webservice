@@ -57,7 +57,7 @@ Worker がないと、実行は「順番待ち」のまま進まない。複数�
 | `npm run test:db` | 実DBでの制約試験。専用DBを作り、終了時に消す | PostgreSQL（DB作成権限） |
 | `npm run test:e2e` | 画面試験。専用DB `pws_e2e` を作り直し、実サーバーに接続する。先に `npm run build` が必要 | Chromium、PostgreSQL |
 
-実物の playwright-api と製品の Worker で通しの確認をする（約1.5分。専用DB `pws_real` を作り直す）。先に `npm run build` と、playwright-api 側の `npm ci` が必要。
+実物の playwright-api と製品の Worker で通しの確認をする（約2分、最長で4分ほど。専用DB `pws_real` を作り直す）。先に `npm run build` と、playwright-api 側の `npm ci` が必要。
 
 ```bash
 PLAYWRIGHT_API_DIR=../playwright-api DATABASE_URL=postgres://pws:pws@localhost:5432/pws_dev npx tsx --conditions=development apps/server/scripts/verify-real-engine.ts

@@ -106,7 +106,7 @@ function DefinitionEditor({ projectId, spec, canEdit, tab, kind, onSaved }: { ki
   const issues = error instanceof ApiError ? error.issues : []
   const hidden = issues.some((i) => i.path.startsWith(tab === 'steps' ? 'columns.' : 'steps.'))
   return (
-    <fieldset className="plain page" disabled={saving}>
+    <div className="page" inert={saving} aria-busy={saving}>
       {canEdit && <div className="line">
         <button className="primary" disabled={!dirty} onClick={() => void save()}>手順と列を保存</button><button disabled={!dirty} onClick={() => setDef(saved)}>変更を取り消す</button>
         {dirty && <span className="muted">保存していない変更があります</span>}
@@ -118,7 +118,7 @@ function DefinitionEditor({ projectId, spec, canEdit, tab, kind, onSaved }: { ki
         {kind === 'procedure' ? <p className="muted">呼び出す側から受け取る値です。</p> : <p className="muted">ケースID・名称・タグ・備考は、どの仕様にもあります。型や選択肢を変えると、入力済みの値を新しい型で読み直します。読めない値は元の文字のまま残ります。</p>}
         <ColumnDefs columns={def.columns} onChange={setColumns} saved={new Set(spec.columns.map((c) => c.key))} withRole={kind !== 'procedure'} issues={issues} readOnly={!canEdit} />
       </>}
-    </fieldset>
+    </div>
   )
 }
 

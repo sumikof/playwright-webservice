@@ -193,7 +193,10 @@ try {
   target.exec(`insert into products (id, name, price) values (4, '商品D', 700)`)
   target.close()
   worker = startWorker()
-  await until('待機の成立', async () => (await stepOf('arrive')).status === 'COMPLETED', 60)
+  // 次の確認は最長60秒後。止めたときにジョブも失われていれば、掃引が拾うまでさらに60秒余りかかる
+  const resumed = Date.now()
+  await until('待機の成立', async () => (await stepOf('arrive')).status === 'COMPLETED', 150)
+  console.log(`  待機の成立まで ${Math.round((Date.now() - resumed) / 1000)}秒`)
   await until('業務日付の確認', async () => (await stepOf('next')).observedBusinessDate !== null)
   check('待つ間に Worker が止まっても続き、業務日付が進むまで翌日の工程を送らない', (await stepOf('next')).status === 'READY', [(await latest(flow)).businessDays, (await stepOf('next')).reason])
   await today('2026-10-05')
