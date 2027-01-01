@@ -232,3 +232,13 @@ pre { margin: 0; padding: 8px 10px; }
 .transfer { gap: 18px; padding: 0 12px 20px; } .transfer > section { max-width: 1000px; } .transfer .line { padding: 0; flex-wrap: wrap; } .transfer .drop { padding: 14px; border: 1px dashed var(--line-strong); border-radius: 4px; }
 .list.counts { min-width: 380px; } .notes { margin: 8px 0; padding-left: 18px; } .list.changes td { vertical-align: top; height: auto; border-bottom: 0; } .list.changes tr.first td { border-top: 1px solid var(--line); } .list.changes small { display: block; } .list.changes .val { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 280px; }
 .list th.num, .list td.num { text-align: right; } .dialog .list.counts { width: auto; }
+
+/* スマートフォン。指で押せる大きさにし、横に動かさずに読めるようにする */
+.phone { height: 100dvh; display: flex; flex-direction: column; font-size: 15px; background: var(--surface); } .phone > header { display: flex; gap: 8px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--line-strong); } .phone > header select { flex: 1; min-width: 0; }
+.phone button, .phone select, .phone a.button { min-height: 44px; } .phone summary { min-height: 44px; display: flex; align-items: center; max-width: 40vw; }
+.phone > nav { display: flex; border-top: 1px solid var(--line-strong); padding-bottom: env(safe-area-inset-bottom); } .phone > nav a { flex: 1; min-height: 48px; display: grid; place-items: center; text-decoration: none; color: var(--text-2); border-top: 3px solid transparent; } .phone > nav a[aria-current] { color: var(--accent); font-weight: 700; border-color: var(--accent); }
+.m { flex: 1; min-height: 0; overflow: auto; padding: 0 12px 16px; } .m h1 { font-size: 17px; margin: 12px 0 8px; } .m h1 small { font-weight: 400; color: var(--muted); } .m small { font-size: 13px; }
+.m .m-back { display: flex; align-items: center; min-height: 44px; color: var(--accent); text-decoration: none; border: 0; background: none; padding: 0; }
+.m-list { list-style: none; margin: 0; padding: 0; } .m-list li { border-bottom: 1px solid var(--line); } .m-list li > * { display: grid; gap: 3px; width: 100%; min-height: 48px; padding: 9px 2px; text-align: left; white-space: normal; overflow-wrap: anywhere; color: var(--text); text-decoration: none; border: 0; background: none; } .m-list small { color: var(--muted); }
+.m .tabs { height: auto; flex-wrap: wrap; } .m .coverage, .m .result { display: block; overflow: visible; height: auto; } .m .result > * { overflow-x: auto; } .m .coverage table { display: block; overflow-x: auto; width: 100%; min-width: 0; } .m .stats { padding: 10px 0; } .m .stat { flex: 1; } .m .pad { padding: 8px 0; } .m img { max-width: 100%; height: auto; }
+.m .coverage th { white-space: nowrap; }

@@ -5,7 +5,7 @@ import type { Verdict } from './execution-state.js'
  * 何度実行しても、1つのケースは最新の結果だけを1件と数える。
  */
 export type Outcome = 'pass' | 'fail' | 'review' | 'skip' | 'stale' | 'none'
-export interface CoverageCase { id: string; latest: Verdict; /** 編集前の内容に対する結果 */ stale: boolean; manual: boolean }
+export interface CoverageCase { id: string; latest: Verdict; /** 編集前の内容に対する結果 */ stale: boolean; manual: boolean; /** 計画に含まれず、件数には数えない */ outside?: boolean | undefined }
 export interface CoverageCondition { id: string; /** 分母から除く理由 */ excluded: string | null; caseIds: readonly string[] }
 export type ConditionState = 'excluded' | 'undesigned' | 'failed' | 'review' | 'open' | 'verified'
 export interface Ratio { n: number; of: number }
@@ -42,7 +42,7 @@ export function summarizeCoverage(conditions: readonly CoverageCondition[], case
     const state = conditionState(c, own.map(outcomeOf))
     states.set(c.id, state)
     count[state]++
-    if (state !== 'excluded') for (const x of own) target.add(x)
+    if (state !== 'excluded') for (const x of own) if (!x.outside) target.add(x)
   }
   const outcomes: CoverageSummary['cases'] = { pass: 0, fail: 0, review: 0, skip: 0, stale: 0, none: 0 }
   let manual = 0

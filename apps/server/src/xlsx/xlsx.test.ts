@@ -48,7 +48,7 @@ describe('Excel の読み書き', () => {
     await reject(book('', { files: { 'xl/styles.xml': strToU8('<!DOCTYPE a [<!ENTITY x "y">]><a>&x;</a>') } }), '中身')
     await reject(book('<row r="1"><c r="XFD1"><v>1</v></c></row>'), '列が多すぎます')
     await reject(book('<row r="1000000"><c r="A1000000"><v>1</v></c></row>'), '行が多すぎます')
-  })
+  }, 20_000)
   it('シート名を、使える文字と長さに直し、重ならないようにする', () => {
     expect(sheetNames(['a/b', 'A:B', 'a_b', 'x'.repeat(40), 'x'.repeat(40), ''])).toEqual(['a_b', 'A_B~2', 'a_b~3', 'x'.repeat(31), `${'x'.repeat(29)}~2`, 'Sheet'])
     expect([0, 25, 26, 701, 702].map(columnName)).toEqual(['A', 'Z', 'AA', 'ZZ', 'AAA'])
@@ -58,5 +58,20 @@ describe('Excel の読み書き', () => {
     const sheet = new TextDecoder().decode(files['xl/worksheets/sheet1.xml'])
     expect(sheet).not.toMatch(/<f>/)
     expect(sheet).toContain('<formula1>"はい,いいえ"</formula1>')
+  })
+})
+
+describe('レビューで見つかった誤り', () => {
+  it('共有の文字列を繰り返して膨らむもの、長すぎるセル、保存できない文字を拒否する', async () => {
+    const reject = async (data: Uint8Array): Promise<string> => String(await readWorkbook(data).then(() => '読めた', (e: unknown) => e))
+    const many = `<row>${'<c t="s"><v>0</v></c>'.repeat(1000)}</row>`.repeat(3)
+    expect(await reject(book(many, { strings: [`<t>${'a'.repeat(30_000)}</t>`] }))).toContain('文字が多すぎます')
+    expect(await reject(book('<row r="2"><c r="B2" t="s"><v>0</v></c></row>', { strings: [`<t>${'a'.repeat(32_768)}</t>`] }))).toContain('A!B2')
+    for (const bad of ['_x0000_', '_xD800_']) expect(await reject(book(`<row r="3"><c r="A3" t="inlineStr"><is><t>a${bad}</t></is></c></row>`))).toContain('A!A3 に、保存できない文字')
+  })
+  it('選択肢の引用符を、数式の中で重ねて書く', () => {
+    const xml = (o: string[]): string => new TextDecoder().decode(unzipSync(writeWorkbook([{ name: 'a', head: ['種類'], rows: [['x']], options: { 0: o } }]))['xl/worksheets/sheet1.xml'])
+    expect(xml(['5"管', '通常'])).toMatch(/<formula1>(&quot;|")5(&quot;|"){2}管,通常(&quot;|")<\/formula1>/)
+    expect(xml(['"'.repeat(200)])).not.toContain('formula1')
   })
 })

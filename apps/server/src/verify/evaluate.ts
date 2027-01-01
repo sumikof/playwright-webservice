@@ -2,11 +2,11 @@ import { type Binding, type Check, type CompareOptions, isRowRef, mapBinding, pa
 import { RE2JS } from 're2js'
 import { compareDecimal, type Decimal, distance, formatDecimal, normalize, parseDecimal, roundDecimal } from './decimal.js'
 import { asText, BadArgument, VERIFIERS } from './registered.js'
-import { compareRows, type Row } from './rows.js'
+import { type Canonical, compareRows, type Row } from './rows.js'
 import { digJson, fromJson, type Resolved, type sharedRows, type Value } from './scope.js'
 
 /** 規則を変えたら上げる。結果に保存し、後から同じ条件で説明できるようにする */
-export const ENGINE_VERSION = 3
+export const ENGINE_VERSION = 4
 
 export interface Outcome {
   verdict: Extract<Verdict, 'PASS' | 'FAIL' | 'ERROR' | 'SKIP'>
@@ -56,6 +56,14 @@ function convert(v: Scalar, type: Type, o: CompareOptions): Scalar | undefined {
     return d.k === 'date' ? d : undefined
   }
   return undefined
+}
+
+/** 索引に使う、そろえた値。実測が期待の型にならなければ undefined */
+const canonical: Canonical = (v, type, o) => {
+  if (type === 'null') return v.k === 'null' || (o.emptyEqualsNull && v.k === 'text' && v.v === '') ? 'null' : undefined
+  if (v.k === 'null' || v.k === 'unset' || v.k === 'invalid' || v.k === 'json') return undefined
+  const c = convert(v, type as Type, o)
+  return c && (c.k === 'number' ? formatDecimal(normalize(decimal(c, o))) : String(c.v))
 }
 
 const decimal = (v: Scalar, o: CompareOptions): Decimal => {
@@ -168,14 +176,17 @@ export type ReadShared = (path: string) => ReturnType<typeof sharedRows>
 /** 候補の値。配列は中の値に分け、未設定の候補は数えない */
 function candidates(list: readonly Binding[], resolve: Resolve): { values: { value: Value; sensitive: boolean }[]; sensitive: boolean } | Outcome {
   const values: { value: Value; sensitive: boolean }[] = []
+  let empty = false
   for (const [i, b] of list.entries()) {
     const r = resolve(b)
     if (r.state !== 'ok') return { verdict: 'ERROR', reason: `候補${i + 1}を取得できません: ${r.state === 'missing' ? r.message : '前の工程が終わっていません'}` }
     if (r.secret) return { verdict: 'ERROR', reason: SECRET_IN_CHECK }
     if (r.value.k === 'invalid') return { verdict: 'ERROR', reason: `候補${i + 1}に入力エラーがあります` }
-    if (r.value.k === 'json' && Array.isArray(r.value.v)) values.push(...r.value.v.map((v) => ({ value: fromJson(v), sensitive: r.sensitive })))
+    if (r.value.k === 'json' && Array.isArray(r.value.v)) { empty ||= r.value.v.length === 0; values.push(...r.value.v.map((v) => ({ value: fromJson(v), sensitive: r.sensitive }))) }
     else if (r.value.k !== 'unset') values.push(r)
   }
+  // 明細が0件なのは、未設定とは違う。対象外とすると、照会の条件を誤ったときに気付けない
+  if (empty && values.length === 0) return { verdict: 'ERROR', reason: '期待する明細が0件です。0件を確かめるときは、件数の検証を使ってください' }
   return { values, sensitive: values.some((v) => v.sensitive) }
 }
 const constant = (v: { value: Value; sensitive: boolean }) => (): Resolved => ({ state: 'ok', ...v })
@@ -215,18 +226,13 @@ function evaluateSet(rule: SetRule, resolve: Resolve): Outcome {
   const hidden = list.sensitive || (r.state === 'ok' && r.sensitive)
   const left = new Map(actual.map((v) => [JSON.stringify(v), fromJson(v)]))
   // 1件ずつ比べると件数の2乗の時間がかかるため、期待の型ごとに、そろえた値の索引を作る
-  const canonical = (v: Value, type: Type | 'null'): string | undefined => {
-    if (type === 'null' || v.k === 'null') return type === v.k ? 'null' : undefined
-    const c = convert(v as Scalar, type, {})
-    return c && (c.k === 'number' ? formatDecimal(normalize(decimal(c, {}))) : String(c.v))
-  }
   const indexes = new Map<string, Map<string | undefined, string[]>>()
   const matched = new Set<string>()
   const lacking: Value[] = []
   for (const e of list.values) {
     const type = e.value.k as Type | 'null'
-    if (!indexes.has(type)) indexes.set(type, Map.groupBy(left.keys(), (k) => canonical(left.get(k)!, type)))
-    const key = canonical(e.value, type)
+    if (!indexes.has(type)) indexes.set(type, Map.groupBy(left.keys(), (k) => canonical(left.get(k)!, type, {})))
+    const key = canonical(e.value, type, {})
     const hits = key === undefined ? undefined : indexes.get(type)!.get(key)
     if (hits) for (const k of hits) matched.add(k)
     else lacking.push(e.value)
@@ -283,19 +289,19 @@ function evaluateRows(rule: Extract<Rule, { rows: 'equal' }>, resolve: Resolve, 
   const rows = rowsOf(actual, '実測値')
   if (!Array.isArray(rows)) return rows
   const hidden = actual.state === 'ok' && actual.sensitive
-  const r = compareRows(rule, rows, expected, evaluateCheck, (c) => (c.sensitive || hidden ? MASK : plain(c.value) ?? '（未設定）'))
+  const r = compareRows(rule, rows, expected, evaluateCheck, (c) => (c.sensitive || hidden ? MASK : plain(c.value) ?? '（未設定）'), canonical)
   if (r.error) return error(r.error)
   const { counts } = r
   const reason = [counts.missing > 0 && `足りない行 ${counts.missing}件`, counts.extra > 0 && !rule.allowExtra && `余分な行 ${counts.extra}件`, counts.different > 0 && `値の違い ${counts.different}件`].filter(Boolean).join('、')
   return { verdict: r.ok ? 'PASS' : 'FAIL', reason: r.ok ? '期待どおり' : reason, expected: `${counts.expected}行`, actual: r.ok ? `${counts.actual}行` : { rows: counts.actual, missing: r.missing, extra: rule.allowExtra ? [] : r.extra, different: r.different } }
 }
 
-function evaluateEach(rule: Extract<Rule, { each: unknown }>, resolve: Resolve, shared?: ReadShared): Outcome {
+function evaluateEach(rule: Extract<Rule, { each: unknown }>, resolve: Resolve, shared: ReadShared | undefined, negated: boolean): Outcome {
   const source = resolve(rule.of)
   const rows = rowsOf(source, '明細')
   if (!Array.isArray(rows)) return rows
-  // 0件を「すべて成り立つ」とすると、照会の条件を誤ったときに気付けない
-  if (rows.length === 0) return { verdict: 'FAIL', reason: '明細が0件です', actual: '0行' }
+  // 0件を「すべて成り立つ」とすると、照会の条件を誤ったときに気付けない。否定の中では、反転して合格にならないようエラーにする
+  if (rows.length === 0) return { verdict: negated ? 'ERROR' : 'FAIL', reason: '明細が0件です', actual: '0行' }
   const sensitive = source.state === 'ok' && source.sensitive
   const children = rows.map((row) => {
     const column = (b: Binding): Resolved => {
@@ -316,7 +322,7 @@ function evaluateEach(rule: Extract<Rule, { each: unknown }>, resolve: Resolve, 
         return x
       })
       return failed ?? resolve(filled)
-    }, shared)
+    }, shared, negated)
   })
   const at = (v: Verdict): number[] => children.flatMap((c, i) => (c.verdict === v ? [i] : []))
   const pick = rule.each === 'every' ? (['FAIL', 'ERROR', 'PASS'] as const) : (['PASS', 'ERROR', 'FAIL'] as const)
@@ -354,19 +360,19 @@ function evaluateRegistered(rule: Extract<Rule, { registered: string }>, resolve
   }
 }
 
-export function evaluateRule(rule: Rule, resolve: Resolve, shared?: ReadShared): Outcome {
+export function evaluateRule(rule: Rule, resolve: Resolve, shared?: ReadShared, /** 「成り立たない」の中にある */ negated = false): Outcome {
   if ('op' in rule) return evaluateCheck(rule, resolve)
   if ('rows' in rule) return evaluateRows(rule, resolve, shared)
-  if ('each' in rule) return evaluateEach(rule, resolve, shared)
+  if ('each' in rule) return evaluateEach(rule, resolve, shared, negated)
   if ('set' in rule) return evaluateSet(rule, resolve)
   if ('registered' in rule) return evaluateRegistered(rule, resolve)
   if ('not' in rule) {
-    const r = evaluateRule(rule.not, resolve, shared)
+    const r = evaluateRule(rule.not, resolve, shared, !negated)
     if (r.verdict !== 'PASS' && r.verdict !== 'FAIL') return r
     return r.verdict === 'FAIL' ? { verdict: 'PASS', reason: '期待どおり', children: [r] } : { verdict: 'FAIL', reason: '成り立たないはずの条件が成り立ちました', children: [r] }
   }
   const all = 'all' in rule
-  const children = (all ? rule.all : rule.any).map((r) => evaluateRule(r, resolve, shared))
+  const children = (all ? rule.all : rule.any).map((r) => evaluateRule(r, resolve, shared, negated))
   const has = (v: Verdict): Outcome | undefined => children.find((c) => c.verdict === v)
   // all は最も悪い結果、any は最も良い結果を採る。対象外は数えない
   const decided = all ? has('FAIL') ?? has('ERROR') ?? has('PASS') : has('PASS') ?? has('ERROR') ?? has('FAIL')

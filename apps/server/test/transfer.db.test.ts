@@ -79,7 +79,7 @@ const setup = async () => {
   expect((await d.post(`${p.base}/plans/${plan}/items/batchUpdate`, { addCaseIds: [ids[0]], addSpecIds: [], addSuiteIds: [], removeCaseIds: [] })).status).toBeLessThan(300)
   const sch = await d.post(`${p.base}/plans/${plan}/items/schedule`, { caseIds: [ids[0]], assigneeId: p.executor.userId, plannedOn: '2027-01-05' })
   expect(sch.status, JSON.stringify(sch.body)).toBeLessThan(300)
-  return { ...x, spec, proc, ids, plan, suite, op, set }
+  return { ...x, more: x.spec, spec, proc, ids, plan, suite, op, set }
 }
 const caseRows = async (p: TestProject, base: string) => {
   const ids = (await p.viewer.post(`${base}/cases/query`, {})).body.items.map((c: { id: string }) => c.id)
@@ -220,5 +220,97 @@ describe('資産の往復', () => {
     const other = await w.setup()
     await w.h.join(other.p.id, p.designer.userId, 'designer')
     expect((await p.designer.post(`${other.p.base}/imports/${body.id}/apply`)).status).toBe(404)
+  })
+})
+
+describe('レビューで見つかった誤り', () => {
+  const roundTrip = async (p: TestProject) => {
+    const r = await send(p.designer, p.base, await bytesOf(p.viewer, `${p.base}/export`))
+    expect(r.status, JSON.stringify(r.body)).toBe(200)
+    const j = await p.designer.post(`${p.base}/imports`, (await p.viewer.get(`${p.base}/export?format=json`)).body)
+    expect(j.status, JSON.stringify(j.body)).toBe(200)
+    return [r.body.summary.changes, j.body.summary.changes]
+  }
+  const patchSpec = async (p: TestProject, base: string, body: object) => { const r = await p.designer.patch(base, (await p.viewer.get(base)).body.version, body); expect(r.status, JSON.stringify(r.body)).toBeLessThan(300) }
+
+  it('機密を外して取り込んでも、値を失わず、見せもしない', async () => {
+    const { p, spec, ids, set } = await setup()
+    const open = (rows: string[][], col: (h: string) => number, key: string) => { rows.find((r) => r[col('参照名')] === key)![col('機密')] = 'いいえ' }
+    const book = (await Book.of(p.designer, `${p.base}/export`)).edit('列', (rows, col) => open(rows, col, 'secret')).edit('共通データの列', (rows, col) => open(rows, col, 'pin'))
+      .edit('SC-1', (rows, col) => { rows[2]![col('secret')] = 'new-secret' })
+    const r = await send(p.designer, p.base, book.bytes())
+    expect(r.status, JSON.stringify(r.body)).toBe(200)
+    expect(JSON.stringify(r.body)).not.toMatch(/pass-123|9999|new-secret/)
+    const done = await p.designer.post(`${p.base}/imports/${r.body.id}/apply`)
+    expect(done.status, JSON.stringify(done.body)).toBe(200)
+    expect((await w.sql('select values from test_case where id = any($1) order by position', [ids.slice(0, 2)])).map((c) => c.values.secret)).toEqual([text('pass-123'), text('new-secret')])
+    expect(JSON.stringify(await w.sql('select values from shared_data_row where set_id = $1', [set]))).toContain('9999')
+    expect((await p.viewer.get(spec.base)).body.columns.find((c: { key: string }) => c.key === 'secret').sensitive).toBe(false)
+  })
+
+  it('値の種類だけの変更と、並行に始める指定も、変更として示す', async () => {
+    const { p } = await setup()
+    const fields = async (name: string, work: (rows: string[][], col: (h: string) => number) => void) => {
+      const r = await send(p.designer, p.base, (await Book.of(p.viewer, `${p.base}/export`)).edit(name, work).bytes())
+      expect(r.status, JSON.stringify(r.body)).toBe(200)
+      return r.body.summary.changes.flatMap((c: { fields: object[] }) => c.fields)
+    }
+    expect(await fields('手順の入力', (rows, col) => { rows.find((r) => r[col('項目')] === 'qty')![col('値の種類')] = '文字' })).toEqual([{ label: '工程 call inputs qty の種類', before: '数値', after: '文字' }])
+    expect(await fields('手順', (rows, col) => { rows.find((r) => r[col('工程')] === 'call')![col('先に終わる工程')] = '（最初から始める）' })).toMatchObject([{ label: '工程 call after' }])
+  })
+
+  it('確かめた後の、伏せた値と計画の担当の変更を検出する。古いファイルの担当には印を付ける', async () => {
+    const { p, spec, ids, plan } = await setup()
+    const book = (await Book.of(p.designer, `${p.base}/export`)).edit('SC-1', (rows, col) => { rows[1]![col('secret')] = 'from-file' })
+    const r = await send(p.designer, p.base, book.bytes())
+    const [c] = await caseRows(p, spec.base)
+    expect((await p.designer.batch(`${spec.base}/cases/batchUpdate`, { updates: [{ id: c!.id, version: c!.version, values: { secret: text('ui-newer') } }] })).status).toBe(200)
+    expect((await p.designer.post(`${p.base}/imports/${r.body.id}/apply`)).status).toBe(409)
+    expect((await w.sql('select values from test_case where id = $1', [c!.id]))[0].values.secret).toEqual(text('ui-newer'))
+
+    const old = await bytesOf(p.viewer, `${p.base}/export`)
+    const schedule = (body: object) => p.designer.post(`${p.base}/plans/${plan}/items/schedule`, { caseIds: [ids[0]], ...body })
+    await schedule({ assigneeId: null, plannedOn: '2027-02-01' })
+    const q = await send(p.designer, p.base, old)
+    expect(q.body.summary).toMatchObject({ stale: 1, changes: [{ kind: 'plan', stale: true, fields: [{ label: '担当・予定日' }, { label: 'C1 の担当・予定日', before: '担当なし / 2027-02-01', after: expect.stringContaining('/ 2027-01-05') }] }] })
+    await schedule({ plannedOn: '2027-03-01' })
+    expect((await p.designer.post(`${p.base}/imports/${q.body.id}/apply`)).status).toBe(409)
+    expect((await p.viewer.get(`${p.base}/plans/${plan}/items`)).body.items[0]).toMatchObject({ assignee: null, plannedOn: '2027-03-01' })
+  })
+
+  it('記号や空白を含む名前、決まりのシートと同じ仕様ID、保管済みの仕様との結び付きも、往復で変わらない', async () => {
+    const x = await setup()
+    const { p, spec } = x
+    const folder = (await p.designer.post(`${p.base}/folders`, { kind: 'scenario', parentId: null, name: 'A>B' })).body.id
+    await patchSpec(p, spec.base, { code: '仕様', folderId: folder, tags: ['a,b', ' c'] })
+    expect((await p.designer.batch(`${spec.base}/cases/batchUpdate`, { creates: [{ id: randomUUID(), afterId: null, code: ' X1 ', name: 'n', values: {} }] })).status).toBe(200)
+    await x.more('integration', [column('k', { type: 'select', options: [' A', 'B'] })], [])
+    const gone = await x.more('integration', [], [])
+    expect((await p.designer.batch(`${p.base}/conditions/batchUpdate`, { creates: [{ id: randomUUID(), code: 'K2', title: 't', technique: null, requirementId: null, specId: gone.id, excludedReason: null }] })).status).toBe(200)
+    await patchSpec(p, gone.base, { archived: true })
+    expect(await roundTrip(p)).toEqual([[], []])
+    const only = await send(p.designer, p.base, await bytesOf(p.viewer, `${p.base}/export?sections=cases`))
+    expect(only.status, JSON.stringify(only.body)).toBe(200)
+    expect(only.body.summary.changes).toEqual([])
+  })
+
+  it('番号の重なる検証を、上書きせずに知らせる', async () => {
+    const { p } = await setup()
+    const book = (await Book.of(p.viewer, `${p.base}/export`)).edit('検証', (rows) => { rows.splice(2, 0, [...rows[1]!]) })
+    const r = await send(p.designer, p.base, book.bytes())
+    expect(r.status).toBe(400)
+    expect(JSON.stringify(r.body)).toContain('重複しています。複写して追加するときは、番号を空に')
+  })
+
+  it('多くの仕様を選んでも出力でき、大きすぎる表はすぐに拒否する', async () => {
+    const { p, spec } = await setup()
+    const many = await p.viewer.post(`${p.base}/export`, { format: 'json', specIds: [spec.id, ...Array.from({ length: 1000 }, () => randomUUID())] })
+    expect(many.status, JSON.stringify(many.body).slice(0, 300)).toBe(200)
+    const wide = (name: string) => ({ name, head: ['ケースID', ...Array.from({ length: 999 }, (_, i) => `h${i}`)], rows: Array.from({ length: 5000 }, () => ['1']) })
+    const at = Date.now()
+    const r = await send(p.designer, p.base, writeWorkbook([wide('a'), wide('b')]))
+    expect(r.status).toBe(400)
+    expect(JSON.stringify(r.body)).toContain('表が大きすぎます')
+    expect(Date.now() - at).toBeLessThan(5000)
   })
 })

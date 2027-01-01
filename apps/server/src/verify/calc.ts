@@ -10,7 +10,9 @@ const MAX_DIGITS = 200
 const missing = (message: string): Resolved => ({ state: 'missing', message })
 const number = (v: unknown): Decimal | undefined => {
   if (typeof v !== 'string' && typeof v !== 'number') return undefined
-  const n = parseCell(String(v), { type: 'number' })
+  // 照会の結果にある 1e-7 のような値も読む
+  if (typeof v === 'number' || /^-?\d+(?:\.\d+)?e[+-]?\d{1,3}$/i.test(v)) return parseDecimal(String(v))
+  const n = parseCell(v, { type: 'number' })
   return n.k === 'number' ? parseDecimal(n.v) : undefined
 }
 

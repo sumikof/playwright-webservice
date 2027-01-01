@@ -249,3 +249,54 @@ describe('担当・予定・進捗', () => {
     expect((await add()).status).toBe(400)
   })
 })
+
+describe('レビューで見つかった誤り', () => {
+  const cond = (code: string) => ({ id: crypto.randomUUID(), code, title: code, technique: null, requirementId: null, specId: null, excludedReason: null })
+  const setup = async () => {
+    const s = await w.setup()
+    const { p } = s
+    const spec = await s.spec('integration', [column('who')], [s.order('a', ref('input.who'), { assertions: [check('番号', { op: 'isNotNull', actual: ref('steps.a.orderId') })] })])
+    const [a, b] = [await spec.addCase({ who: text('A') }), await spec.addCase({ who: text('B') })]
+    const c = cond('V1')
+    await p.designer.batch(`${p.base}/conditions/batchUpdate`, { creates: [c] })
+    await p.designer.post(`${p.base}/conditions/links`, { conditionIds: [c.id], caseIds: [a, b], linked: true })
+    const coverage = async (q = '') => { const r = (await p.viewer.get(`${p.base}/coverage${q}`)).body; return { state: r.conditions[0].state, cases: r.summary.cases } }
+    return { s, p, spec, a, b, c, coverage }
+  }
+
+  it('実行し直している間は、前の合格を今の結果として数えない', async () => {
+    const { spec, a, b, coverage } = await setup()
+    await spec.run([a, b]); await w.drain()
+    expect((await coverage()).state).toBe('verified')
+    await spec.run([a])
+    expect(await coverage()).toMatchObject({ state: 'open', cases: { pass: 1, none: 1 } })
+    await w.drain()
+    expect((await coverage()).state).toBe('verified')
+  })
+
+  it('計画の外のケースを合格とみなさず、固定し直した後は前の結果を数えない', async () => {
+    const { s, p, spec, a, b, coverage } = await setup()
+    const id = (await p.designer.post(`${p.base}/plans`, { code: 'P', name: 'P', environmentId: s.envId, targetBuild: null, startsOn: null, endsOn: null })).body.id as string
+    const url = `${p.base}/plans/${id}`
+    await p.designer.post(`${url}/items/batchUpdate`, { addCaseIds: [a] })
+    const freeze = async () => expect((await p.designer.raw('POST', `${url}/freeze`, undefined, { 'if-match': `"${(await p.viewer.get(url)).body.version}"` })).status).toBe(200)
+    await freeze()
+    await p.executor.batch(`${url}/run`, {}); await w.drain()
+    await spec.run([b]); await w.drain()
+    expect(await coverage(`?planId=${id}`)).toMatchObject({ state: 'open', cases: { pass: 1, none: 0 } })
+    expect((await coverage()).cases).toMatchObject({ pass: 2 })
+
+    expect((await p.designer.batch(`${spec.base}/cases/batchUpdate`, { updates: [{ id: a, version: 1, values: { who: text('C') } }] })).status).toBe(200)
+    await freeze()
+    expect((await p.viewer.get(`${url}/items`)).body.items[0]).toMatchObject({ stale: true })
+    expect((await p.viewer.get(`${url}/progress`)).body.totals).toMatchObject({ stale: 1, cases: { pass: 0, none: 1 } })
+    await p.executor.batch(`${url}/run`, {}); await w.drain()
+    expect((await p.viewer.get(`${url}/progress`)).body.totals).toMatchObject({ stale: 0, cases: { pass: 1, none: 0 } })
+  })
+
+  it('消した観点と同じIDの観点を、同じ保存で加えられる', async () => {
+    const { p, c } = await setup()
+    const r = await p.designer.batch(`${p.base}/conditions/batchUpdate`, { creates: [cond('V1')], deletes: [{ id: c.id, version: 1 }] })
+    expect(r.status, JSON.stringify(r.body)).toBe(200)
+  })
+})

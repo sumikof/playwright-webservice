@@ -22,8 +22,8 @@ export type PlanView = {
   items: number; unfrozen: number; outdated: number
 }
 export type PlanItemView = {
-  caseId: string; specId: string; specName: string; specKind: string; caseCode: string; caseName: string; frozen: boolean; outdated: boolean; deleted: boolean
-  latest: Verdict; /** latest が手動判定によるもの */ manual: boolean; attemptId: string | null; status: string | null; finishedAt: Date | null
+  caseId: string; specId: string; specCode: string; specName: string; specKind: string; caseCode: string; caseName: string; frozen: boolean; outdated: boolean; deleted: boolean
+  /** 担当・予定日・固定の版 */ version: number; latest: Verdict; /** latest が手動判定によるもの */ manual: boolean; /** 最新の結果が、いまの固定の前の内容に対するもの */ stale: boolean; attemptId: string | null; status: string | null; finishedAt: Date | null
   /** 計画で最初に出た自動の判定と、その日（日本時間） */ first: Verdict; judgedOn: string | null; /** 計画での試行の合計 */ attempts: number
   assigneeId: string | null; assignee: string | null; /** 担当が、いまも実行できるか */ assigneeActive: boolean; plannedOn: string | null
 }
@@ -51,11 +51,15 @@ export async function getPlan(ctx: Ctx, projectId: string, id: string): Promise<
 export async function listPlanItems(ctx: Ctx, projectId: string, id: string): Promise<PlanItemView[]> {
   await getPlan(ctx, projectId, id)
   const { rows } = await ctx.db.execute<Omit<PlanItemView, 'finishedAt'> & { finishedAt: string | null }>(sql`
-    select c.id as "caseId", s.id as "specId", s.name as "specName", s.kind as "specKind", c.code as "caseCode", c.name as "caseName", i.case_revision_id is not null as frozen, coalesce(${OUTDATED}, false) as outdated, c.deleted_at is not null as deleted,
-      coalesce(x.latest_verdict, 'PENDING') as latest, x.manual_verdict is not null as manual, x.attempt_id as "attemptId", x.status, x.finished_at as "finishedAt", i.assignee_id as "assigneeId", u.display_name as assignee, u.disabled_at is null and m.role is not null and m.role <> 'viewer' as "assigneeActive", i.planned_on::text as "plannedOn",
+    with old_asset as materialized (
+      select o.revision_id as id from plan_asset o join asset_revision a on a.id = o.revision_id join plan_asset p on p.plan_id = o.plan_id and p.superseded_at is null join asset_revision n on n.id = p.revision_id and n.asset_type = a.asset_type and n.asset_id = a.asset_id
+      -- 環境別の値は、使うキーが増減しただけなら変わったとみなさない
+      where o.plan_id = ${id} and o.superseded_at is not null and (a.asset_type <> 'environment' or exists (select 1 from jsonb_each(a.content) x join jsonb_each(n.content) y on y.key = x.key and y.value <> x.value)))
+    select c.id as "caseId", s.id as "specId", s.code as "specCode", i.version, s.name as "specName", s.kind as "specKind", c.code as "caseCode", c.name as "caseName", i.case_revision_id is not null as frozen, coalesce(${OUTDATED}, false) as outdated, c.deleted_at is not null as deleted,
+      coalesce(x.latest_verdict, 'PENDING') as latest, x.manual_verdict is not null as manual, coalesce(x.case_revision_id <> i.case_revision_id or x.spec_revision_id <> i.spec_revision_id, false) or exists (select 1 from attempt_asset aa where aa.attempt_id = x.attempt_id and aa.revision_id in (select id from old_asset)) as stale, x.attempt_id as "attemptId", x.status, x.finished_at as "finishedAt", i.assignee_id as "assigneeId", u.display_name as assignee, u.disabled_at is null and m.role is not null and m.role <> 'viewer' as "assigneeActive", i.planned_on::text as "plannedOn",
       coalesce(f.first_verdict, 'PENDING') as first, (f.first_judged_at at time zone 'Asia/Tokyo')::date::text as "judgedOn", coalesce((select sum(e.attempt_count)::int from execution e where e.plan_item_id = i.id), 0) as attempts
     from ${ITEMS} left join lateral (
-      select e.latest_verdict, a.id as attempt_id, a.status, a.finished_at, a.manual_verdict from execution e join execution_attempt a on a.execution_id = e.id and a.attempt_no = e.attempt_count where e.plan_item_id = i.id order by e.created_at desc limit 1) x on true
+      select e.latest_verdict, a.id as attempt_id, a.status, a.finished_at, a.manual_verdict, a.case_revision_id, a.spec_revision_id from execution e join execution_attempt a on a.execution_id = e.id and a.attempt_no = e.attempt_count where e.plan_item_id = i.id order by e.created_at desc limit 1) x on true
     left join lateral (select e.first_verdict, e.first_judged_at from execution e where e.plan_item_id = i.id and e.first_judged_at is not null order by e.first_judged_at limit 1) f on true
     left join app_user u on u.id = i.assignee_id left join project_member m on m.project_id = i.project_id and m.user_id = i.assignee_id
     where i.plan_id = ${id} and i.removed_at is null order by s.code, c.position, c.id`)

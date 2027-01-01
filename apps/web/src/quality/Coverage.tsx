@@ -8,7 +8,7 @@ import { VerdictBadge } from '../Verdict'
 import { Panes } from '../workspace/Workspace'
 import { loadSpecs } from './api'
 
-interface Case { id: string; specId: string; code: string; name: string; latest: Verdict; stale: boolean; manual: boolean }
+interface Case { id: string; specId: string; code: string; name: string; latest: Verdict; stale: boolean; manual: boolean; outside: boolean }
 interface ConditionRow { id: string; code: string; title: string; requirement: string | null; excluded: string | null; state: ConditionState; cases: number[] }
 export interface CoverageData {
   summary: CoverageSummary; conditions: ConditionRow[]; cases: Case[]
@@ -79,15 +79,17 @@ export function Coverage({ projectId, specId, planId, tabs }: { projectId: strin
     bottom={active ? <section className="result" aria-label="観点のケース"><div className="result-body">
       <p className="note"><StateBadge state={active.state} /> <b>{active.code}</b> {active.title}{active.excluded && <span className="muted">（対象外: {active.excluded}）</span>}</p>
       {active.cases.length === 0 ? <p className="empty">まだケースがありません。ケースの表でケースを選び、「観点…」で結び付けます</p> : <table><thead><tr><th>最新結果</th><th>ケース</th><th>名称</th><th>テスト仕様</th></tr></thead>
-        <tbody>{active.cases.map((i) => cases[i]!).map((c) => <tr key={c.id}><td><VerdictBadge verdict={c.latest} manual={c.manual} stale={c.stale} /></td><td>{c.code || '（ID未設定）'}</td><td>{c.name}</td><td>{specLink(c.specId)}</td></tr>)}</tbody></table>}
+        <tbody>{active.cases.map((i) => cases[i]!).map((c) => <tr key={c.id}><td><Latest of={c} /></td><td>{c.code || '（ID未設定）'}</td><td>{c.name}</td><td>{specLink(c.specId)}</td></tr>)}</tbody></table>}
     </div></section> : <p className="empty">観点を選ぶと、結び付いたケースを示します</p>}
   />
 }
 
 const StateBadge = ({ state }: { state: ConditionState }): ReactNode => <span className={`v v-${TONE[state][1]}`}><i aria-hidden>{TONE[state][0]}</i>{CONDITION_STATE_TEXT[state]}</span>
+const Latest = ({ of: c }: { of: Case }): ReactNode => (c.outside ? <span className="muted">計画外</span> : <VerdictBadge verdict={c.latest} manual={c.manual} stale={c.stale} />)
 const breakdown = (cases: readonly Case[]): string => {
-  const by = Map.groupBy(cases, outcomeOf)
-  return ORDER.filter((k) => by.has(k)).map((k) => `${OUTCOME_TEXT[k]} ${by.get(k)!.length.toLocaleString()}`).join('　')
+  const by = Map.groupBy(cases.filter((c) => !c.outside), outcomeOf)
+  const outside = cases.filter((c) => c.outside).length
+  return [...ORDER.filter((k) => by.has(k)).map((k) => `${OUTCOME_TEXT[k]} ${by.get(k)!.length.toLocaleString()}`), ...(outside > 0 ? [`計画に含まれない ${outside.toLocaleString()}`] : [])].join('　')
 }
 const Fold = ({ title, open = false, children }: { title: string; open?: boolean; children: ReactNode }): ReactNode => <details open={open} className="pad"><summary>{title}</summary><ul className="plain">{children}</ul></details>
 
@@ -101,7 +103,7 @@ function Matrix({ conditions, cases, activeId, onPick }: { conditions: Condition
     <table className="matrix" aria-label="観点とケースの表">
       <thead><tr><th>観点</th>{columns.map((i) => <th key={i} title={cases[i]!.name}><span>{cases[i]!.code || '（ID未設定）'}</span></th>)}</tr></thead>
       <tbody>{conditions.map((c) => { const own = new Set(c.cases); return <tr key={c.id} className={c.id === activeId ? 'on' : ''} onClick={() => onPick(c.id)}>
-        <th scope="row"><StateBadge state={c.state} /> {c.code} {c.title}</th>{columns.map((i) => <td key={i}>{own.has(i) && <VerdictBadge verdict={cases[i]!.latest} manual={cases[i]!.manual} stale={cases[i]!.stale} />}</td>)}
+        <th scope="row"><StateBadge state={c.state} /> {c.code} {c.title}</th>{columns.map((i) => <td key={i}>{own.has(i) && <Latest of={cases[i]!} />}</td>)}
       </tr> })}</tbody>
     </table>
   </div>

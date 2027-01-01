@@ -67,6 +67,21 @@ describe('計画の報告書と証跡', () => {
     expect((await s.p.outsider.get(`${s.base}/report`)).status).toBe(404)
   })
 
+  it('新しい実行で数え直しても、試行の番号を重ねず、証跡の最新は1つにする。未実行の仕様IDも示す', async () => {
+    const s = await setup()
+    await s.run([s.ids[1]!])
+    expect((await s.p.executor.batch(`${s.base}/run`, { caseIds: [s.ids[1]], fresh: true })).status).toBeLessThan(300)
+    await w.drain(); await fetchArtifacts({ db: w.t.db, settings }, createLogger('silent', 'test'))
+    const bytes = await bytesOf(s.p.viewer, `${s.base}/report`)
+    const again = await table(bytes, '再テスト')
+    expect(new Set(again.map((r) => r.試行)).size).toBe(2)
+    const cases = await table(bytes, 'ケース結果')
+    expect(cases.every((r) => r.仕様ID !== '')).toBe(true)
+    const names = Object.keys(unzipSync(await bytesOf(s.p.viewer, `${s.base}/evidence`))).filter((n) => n.endsWith('.png'))
+    const all = Object.keys(unzipSync(await bytesOf(s.p.viewer, `${s.base}/evidence?all=true`))).filter((n) => n.endsWith('.png'))
+    expect([names.length, all.length]).toEqual([1, 2])
+  })
+
   it('証跡を1つのZIPにする。Trace は設計者以上だけが含められ、監査に残る', async () => {
     const s = await setup()
     await s.run([s.ids[1]!])

@@ -18,9 +18,9 @@ import { SpecPicker, SuitePicker } from './Pickers'
 import { PlanProgress } from './Progress'
 import { ScheduleDialog } from './Schedule'
 
-interface Item { caseId: string; specId: string; specName: string; specKind: string; caseCode: string; caseName: string; frozen: boolean; outdated: boolean; deleted: boolean; latest: Verdict; manual: boolean; attemptId: string | null; status: AttemptStatus | null; finishedAt: string | null; first: Verdict; judgedOn: string | null; attempts: number; assigneeId: string | null; assignee: string | null; assigneeActive: boolean; plannedOn: string | null }
-type State = Pick<Item, 'specId' | 'specName' | 'latest' | 'manual' | 'attemptId' | 'status' | 'finishedAt' | 'frozen' | 'outdated' | 'deleted' | 'first' | 'judgedOn' | 'attempts' | 'assignee' | 'assigneeActive' | 'plannedOn'>
-const EMPTY: State = { specId: '', specName: '', latest: 'PENDING', manual: false, attemptId: null, status: null, finishedAt: null, frozen: false, outdated: false, deleted: false, first: 'PENDING', judgedOn: null, attempts: 0, assignee: null, assigneeActive: false, plannedOn: null }
+interface Item { caseId: string; specId: string; specName: string; specKind: string; caseCode: string; caseName: string; frozen: boolean; outdated: boolean; deleted: boolean; latest: Verdict; manual: boolean; stale: boolean; attemptId: string | null; status: AttemptStatus | null; finishedAt: string | null; first: Verdict; judgedOn: string | null; attempts: number; assigneeId: string | null; assignee: string | null; assigneeActive: boolean; plannedOn: string | null }
+type State = Pick<Item, 'specId' | 'specName' | 'latest' | 'manual' | 'stale' | 'attemptId' | 'status' | 'finishedAt' | 'frozen' | 'outdated' | 'deleted' | 'first' | 'judgedOn' | 'attempts' | 'assignee' | 'assigneeActive' | 'plannedOn'>
+const EMPTY: State = { specId: '', specName: '', latest: 'PENDING', manual: false, stale: false, attemptId: null, status: null, finishedAt: null, frozen: false, outdated: false, deleted: false, first: 'PENDING', judgedOn: null, attempts: 0, assignee: null, assigneeActive: false, plannedOn: null }
 const STATUS: Record<Plan['status'], string> = { draft: '準備中', active: '実行中', closed: '終了' }
 const plain = { type: 'text', plain: true } as const
 const revision = (s: State): string => (!s.frozen ? '未固定' : s.deleted ? '削除済み' : s.outdated ? '改訂あり' : '固定済み')
@@ -28,7 +28,7 @@ const late = (s: State): boolean => s.plannedOn !== null && s.judgedOn === null 
 const who = (s: State): string => (s.assignee === null ? '' : s.assigneeActive ? s.assignee : `${s.assignee}（実行できません）`)
 const COLUMNS: TableColumn<State>[] = [
   { key: 'code', title: 'ケースID', width: 130, rule: plain, frozen: true },
-  { key: 'latest', title: '計画での結果', width: 110, frozen: true, rule: plain, text: (r) => VERDICT_TEXT(r.state.latest), render: (r) => <VerdictBadge verdict={r.state.latest} manual={r.state.manual} status={r.state.status} /> },
+  { key: 'latest', title: '計画での結果', width: 110, frozen: true, rule: plain, text: (r) => VERDICT_TEXT(r.state.latest), render: (r) => <VerdictBadge verdict={r.state.latest} manual={r.state.manual} stale={r.state.stale} status={r.state.status} /> },
   { key: 'assignee', title: '担当', width: 120, rule: plain, text: (r) => who(r.state), render: (r) => <span className={r.state.assigneeActive ? '' : 'bad'} title={r.state.assignee !== null && !r.state.assigneeActive ? '無効になったか、実行の権限がなくなっています。担当を決め直してください' : undefined}>{who(r.state)}</span> },
   { key: 'planned', title: '予定日', width: 110, rule: plain, text: (r) => r.state.plannedOn ?? '', render: (r) => <span className={late(r.state) ? 'bad' : ''} title={late(r.state) ? '予定を過ぎても、まだ実行していません' : undefined}>{r.state.plannedOn}</span> },
   { key: 'name', title: '名称', width: 300, rule: plain }, { key: 'spec', title: '仕様', width: 220, rule: plain },

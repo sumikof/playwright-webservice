@@ -99,3 +99,21 @@ describe('ペアワイズ', () => {
     expect(cases.length).toBeLessThan(75)
   })
 })
+
+describe('レビューで見つかった誤り', () => {
+  it('機密の列の値を、ケースの名前に出さない', () => {
+    const defs = [col('a', { sensitive: true }), col('b'), col('f', { sensitive: true }), col('e'), col('n'), col('t', { role: 'expected' })]
+    const names = (g: FactorGeneration | StateGeneration): string => generate(g, defs, 1).cases.map((c) => c.name).join('|')
+    const shown = names(make({ factors: [factor('a', 'Himitsu-1', 'Himitsu-2'), factor('b', 'X')] }))
+    expect(shown).not.toContain('Himitsu')
+    expect(shown).toContain('A=値2')
+    const g = generate({ method: 'state_transition', base: {}, expectations: [], ignored: [], length: 2, transitions: [{ from: 'Himitsu-1', event: 'x', to: 'B' }], columns: { from: 'f', event: 'e', next: 'n', to: 't' } } as unknown as StateGeneration, defs, 1)
+    expect(JSON.stringify([g.cases.map((c) => c.name), g.notes])).not.toContain('Himitsu')
+    // 前後につながらない遷移があることを知らせる
+    expect(g.notes.join()).toContain('1件')
+  })
+  it('狭い範囲では、下限+1 なども範囲外として扱う', () => {
+    const levels = candidates('boundary', col('q', { type: 'number' }), { min: '5', max: '5' })
+    expect(levels.filter((l) => !l.invalid).map((l) => formatCell(l.value)).filter((v) => v !== '')).toEqual(['5'])
+  })
+})

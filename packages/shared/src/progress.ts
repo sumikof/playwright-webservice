@@ -3,13 +3,13 @@ import type { Verdict } from './execution-state.js'
 
 /** 計画の対象1件。何度実行しても1件と数える */
 export interface ProgressItem {
-  latest: Verdict; /** 最初に出た自動の判定。手動判定では変わらない */ first: Verdict; manual: boolean; attempts: number
+  latest: Verdict; /** 最初に出た自動の判定。手動判定では変わらない */ first: Verdict; manual: boolean; /** いまの固定の前の内容に対する結果 */ stale: boolean; attempts: number
   /** 実行中・待機中 */ running: boolean
   assignee: string | null; spec: string
   plannedOn: string | null; /** 最初に判定が出た日 */ judgedOn: string | null
 }
 export interface Totals {
-  total: number; cases: Omit<CoverageSummary['cases'], 'stale'>; running: number; attempts: number; manual: number
+  total: number; cases: Omit<CoverageSummary['cases'], 'stale'>; running: number; attempts: number; manual: number; /** 内容を固定し直した後に、まだ実行していない件数。cases では none に含む */ stale: number
   /** 合否の出たケース／対象 */ executed: Ratio
   /** 最新が合格／合否の出たケース（手動判定を反映） */ passed: Ratio
   /** 初回が合格／初回に合否の出たケース（自動の判定） */ firstPassed: Ratio
@@ -23,10 +23,12 @@ const judged = (v: Verdict): boolean => v === 'PASS' || v === 'FAIL' || v === 'E
 
 export function totalsOf(items: readonly ProgressItem[], today: string): Totals {
   const cases: Record<Outcome, number> = { pass: 0, fail: 0, review: 0, skip: 0, none: 0, stale: 0 }
-  const t = { running: 0, attempts: 0, manual: 0, late: 0, unassigned: 0, unplanned: 0 }
+  const t = { running: 0, attempts: 0, manual: 0, stale: 0, late: 0, unassigned: 0, unplanned: 0 }
   const first = { n: 0, of: 0 }
   for (const i of items) {
-    const o = outcomeOf({ latest: i.latest, stale: false })
+    const shown = outcomeOf(i)
+    if (shown === 'stale') t.stale++
+    const o = shown === 'stale' ? 'none' : shown
     cases[o]++
     t.attempts += i.attempts
     if (i.running) t.running++

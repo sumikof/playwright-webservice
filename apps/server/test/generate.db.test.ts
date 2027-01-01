@@ -36,7 +36,7 @@ describe('ケース生成', () => {
     const check = (await p.viewer.post(`${base}/check`, { environmentId: envId, caseIds: creates.map((c: { id: string }) => c.id) })).body
     expect(JSON.stringify(check)).toContain('message: 期待値が未確定です')
     const [past] = (await p.designer.get(`${base}/generations`)).body.items
-    expect(past).toMatchObject({ id: r.id, method: 'all_combinations', seed: 1, algorithmVersion: 1, cases: 3, definition: definition() })
+    expect(past).toMatchObject({ id: r.id, method: 'all_combinations', seed: 1, algorithmVersion: 2, cases: 3, definition: definition() })
     // 記録した条件から、同じケースを作れる
     expect((await p.designer.post(`${base}/generations`, { definition: past.definition, seed: past.seed })).body.cases).toEqual(r.cases)
   })

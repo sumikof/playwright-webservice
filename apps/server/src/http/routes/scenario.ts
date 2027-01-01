@@ -49,7 +49,7 @@ const plan = planInput.extend({ id: uuid, environmentName: z.string(), status: z
 const verdict = z.enum(['PASS', 'FAIL', 'ERROR', 'SKIP', 'PENDING', 'REVIEW'])
 const ratio = z.object({ n: z.number(), of: z.number() })
 const totals = z.object({
-  total: z.number(), cases: z.object({ pass: z.number(), fail: z.number(), review: z.number(), skip: z.number(), none: z.number() }), running: z.number(), attempts: z.number(), manual: z.number(),
+  total: z.number(), cases: z.object({ pass: z.number(), fail: z.number(), review: z.number(), skip: z.number(), none: z.number() }), running: z.number(), attempts: z.number(), manual: z.number(), stale: z.number(),
   executed: ratio, passed: ratio, firstPassed: ratio, late: z.number(), unassigned: z.number(), unplanned: z.number(),
 })
 const planProgress = z.object({
@@ -58,8 +58,8 @@ const planProgress = z.object({
   scenarios: z.array(z.object({ specId: uuid, specName: z.string(), days: z.array(z.object({ day: z.number(), done: z.number(), of: z.number() })) })),
 }).openapi('PlanProgress')
 const planItem = z.object({
-  caseId: uuid, specId: uuid, specName: z.string(), specKind: z.string(), caseCode: z.string(), caseName: z.string(), frozen: z.boolean(), outdated: z.boolean(), deleted: z.boolean(),
-  latest: z.enum(['PASS', 'FAIL', 'ERROR', 'SKIP', 'PENDING', 'REVIEW']), attemptId: uuid.nullable(), status: z.string().nullable(), finishedAt: timestamp.nullable(), manual: z.boolean(),
+  caseId: uuid, specId: uuid, specCode: z.string(), specName: z.string(), version: z.number(), specKind: z.string(), caseCode: z.string(), caseName: z.string(), frozen: z.boolean(), outdated: z.boolean(), deleted: z.boolean(),
+  latest: z.enum(['PASS', 'FAIL', 'ERROR', 'SKIP', 'PENDING', 'REVIEW']), attemptId: uuid.nullable(), status: z.string().nullable(), finishedAt: timestamp.nullable(), manual: z.boolean(), stale: z.boolean(),
   first: verdict, judgedOn: z.string().nullable(), attempts: z.number(), assigneeId: uuid.nullable(), assignee: z.string().nullable(), assigneeActive: z.boolean(), plannedOn: z.string().nullable(),
 }).openapi('PlanItem')
 const token = z.object({ id: uuid, name: z.string(), tokenPrefix: z.string(), role: z.enum(PROJECT_ROLES), owner: z.string(), expiresAt: timestamp, revokedAt: timestamp.nullable(), lastUsedAt: timestamp.nullable(), createdAt: timestamp }).openapi('ApiToken')

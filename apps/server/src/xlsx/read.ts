@@ -1,14 +1,14 @@
 import { setImmediate } from 'node:timers/promises'
 import { unzipSync } from 'fflate'
 import { SaxesParser, type SaxesTagPlain } from 'saxes'
-import { columnName } from './write.js'
+import { columnName, MAX_CELL } from './write.js'
 
 export class WorkbookError extends Error {}
 /** 取り込めないセル。数式は計算結果が古いことがあるため、値として扱わない */
 export interface ReadCell { text: string; bad?: 'formula' | 'error' }
 export interface ReadSheet { name: string; rows: { line: number; cells: (ReadCell | undefined)[] }[] }
 
-const LIMITS = { bytes: 200e6, sheets: 500, columns: 1000, lines: 100_000, cells: 3_000_000 }
+const LIMITS = { bytes: 200e6, sheets: 500, columns: 1000, lines: 100_000, cells: 3_000_000, /** 共有の文字列を展開した後の合計 */ chars: 50_000_000 }
 const USED = /^xl\/(workbook\.xml|_rels\/workbook\.xml\.rels|styles\.xml|sharedStrings\.xml|worksheets\/[^/]+\.xml)$/i
 
 function unzip(data: Uint8Array): Map<string, Uint8Array> {
@@ -117,7 +117,7 @@ export async function readWorkbook(data: Uint8Array): Promise<ReadSheet[]> {
   const dated = formats.map((f) => (f >= 14 && f <= 22) || (f >= 27 && f <= 36) || (f >= 45 && f <= 47) || (f >= 50 && f <= 58) || /[ymdhs]/i.test((codes.get(f) ?? '').replace(/"[^"]*"|\[[^\]]*\]|\\.|general/gi, '')))
 
   const out: ReadSheet[] = []
-  let count = 0
+  let [count, chars] = [0, 0]
   for (const { name, rel } of sheets) {
     const rows: ReadSheet['rows'] = []
     let [line, at, depth, style] = [0, -1, 0, 0]
@@ -145,6 +145,10 @@ export async function readWorkbook(data: Uint8Array): Promise<ReadSheet[]> {
           if (at < 0 || at >= LIMITS.columns) throw new WorkbookError(`シート「${name}」の列が多すぎます（${LIMITS.columns}列まで）`)
           if (!(line >= 1 && line <= LIMITS.lines)) throw new WorkbookError(`シート「${name}」の行が多すぎます（${LIMITS.lines.toLocaleString()}行まで）`)
           if (++count > LIMITS.cells) throw new WorkbookError('セルが多すぎます。シートを分けてください')
+          const where = `${name}!${columnName(at)}${line}`
+          if (text.length > MAX_CELL) throw new WorkbookError(`${where} の文字が多すぎます（1つのセルに${MAX_CELL.toLocaleString()}文字まで）`)
+          if ((chars += text.length) > LIMITS.chars) throw new WorkbookError('文字が多すぎます。ファイルを分けてください')
+          if (text.includes('\0') || !text.isWellFormed()) throw new WorkbookError(`${where} に、保存できない文字が含まれています。入力し直してください`)
           rows.at(-1)!.cells[at] = formula ? { text, bad: 'formula' } : type === 'e' ? { text, bad: 'error' } : { text }
         }
       },

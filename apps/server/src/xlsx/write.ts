@@ -44,11 +44,13 @@ const cellXml = (v: Cell, at: string, style: number): string => {
 function sheetXml({ head, rows, widths, options }: Sheet): string {
   const last = `${columnName(Math.max(head.length - 1, 0))}${rows.length + 1}`
   const body = [head, ...rows].map((r, i) => `<row r="${i + 1}">${r.map((v, c) => cellXml(v, `${columnName(c)}${i + 1}`, i === 0 ? 2 : 1)).join('')}</row>`).join('')
-  const lists = Object.entries(options ?? {}).filter(([, o]) => o.join(',').length <= 255 && !o.some((x) => x.includes(',')))
+  // 数式の中の " は、2つ重ねて書く
+  const quoted = (o: readonly string[]): string => o.join(',').replaceAll('"', '""')
+  const lists = Object.entries(options ?? {}).filter(([, o]) => quoted(o).length <= 255 && !o.some((x) => x.includes(',')))
   return `<worksheet xmlns="${M}"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`
     + (head.length > 0 ? `<cols>${head.map((h, i) => `<col min="${i + 1}" max="${i + 1}" width="${widths?.[i] ?? Math.min(40, Math.max(12, h.length * 2))}" style="1" customWidth="1"/>`).join('')}</cols>` : '')
     + `<sheetData>${body}</sheetData>${head.length > 0 ? `<autoFilter ref="A1:${last}"/>` : ''}`
-    + (lists.length > 0 ? `<dataValidations count="${lists.length}">${lists.map(([c, o]) => `<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="${columnName(Number(c))}2:${columnName(Number(c))}20001"><formula1>"${escape(o.join(','))}"</formula1></dataValidation>`).join('')}</dataValidations>` : '')
+    + (lists.length > 0 ? `<dataValidations count="${lists.length}">${lists.map(([c, o]) => `<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="${columnName(Number(c))}2:${columnName(Number(c))}20001"><formula1>"${escape(quoted(o))}"</formula1></dataValidation>`).join('')}</dataValidations>` : '')
     + `<ignoredErrors><ignoredError sqref="A1:${last}" numberStoredAsText="1"/></ignoredErrors></worksheet>`
 }
 

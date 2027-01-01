@@ -43,7 +43,7 @@ export const bundleSchema = z.object({
   suites: z.array(z.object({ ...identity, code, name: name.optional(), /** case が null なら、その仕様の全ケース */ items: z.array(ref.extend({ case: text(200).nullable() })).max(20_000).optional() })).max(1000).default([]),
   plans: z.array(z.object({
     ...identity, code, name: name.optional(), environment: text(200).optional(), targetBuild: text(200).nullable().optional(), startsOn: day.nullable().optional(), endsOn: day.nullable().optional(),
-    items: z.array(ref.extend({ assignee: text(200).nullable().optional(), plannedOn: day.nullable().optional() })).max(20_000).optional(),
+    items: z.array(ref.extend({ assignee: text(200).nullable().optional(), plannedOn: day.nullable().optional(), version: identity.version })).max(20_000).optional(),
   })).max(1000).default([]),
 })
 export type Bundle = z.output<typeof bundleSchema>
@@ -64,4 +64,6 @@ export const toRaw = (steps: readonly StepDef[], to: Parameters<typeof mapRefs>[
 
 /** 伏せた値と、長すぎて書き出せない値の印。取り込むときは、今の値を残す */
 export const TOO_LONG = '（長すぎるため省略。取り込んでも変わりません）'
+/** 保管済みの仕様との結び付き。取り込んでも変えない */
+export const KEPT_SPEC = '（保管済みの仕様。取り込んでも変わりません）'
 export const FOLDER_SEPARATOR = ' > '

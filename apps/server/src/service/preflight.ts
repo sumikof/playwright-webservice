@@ -111,7 +111,7 @@ export function checkCase(def: Definition, targets: ReadonlyMap<string, Target>,
     }
     for (const r of rules.flatMap(rulesIn)) {
       if (!('rows' in r) || r.expected.from !== 'shared') continue
-      const set = sharedRows(r.expected.path, scope)
+      const set = rowsIn(assets, r.expected.path, scope)
       const names = typeof set === 'string' ? undefined : set.columns.map((c) => c.key)
       const match = r.expected.match?.column
       const lacking = names && [...r.columns.map((c) => c.expected), ...(match ? [match] : [])].find((c) => !names.includes(c))
@@ -129,6 +129,15 @@ export function checkCase(def: Definition, targets: ReadonlyMap<string, Target>,
   // 入力エラーの列を参照する工程は、列の側で1回だけ示す
   const badColumns = out.some((f) => f.level === 'error' && def.columns.some((c) => c.key === f.at))
   return badColumns ? out.filter((f) => !f.message.endsWith('入力エラーがあります')) : out
+}
+
+/** 共通データの行はケースによらない。ケースごとに全行を解決し直さないよう、読み込んだ資産ごとに覚える */
+const resolvedRows = new WeakMap<Assets, Map<string, ReturnType<typeof sharedRows>>>()
+const rowsIn = (assets: Assets, path: string, scope: Scope): ReturnType<typeof sharedRows> => {
+  const known = resolvedRows.get(assets) ?? new Map<string, ReturnType<typeof sharedRows>>()
+  resolvedRows.set(assets, known)
+  if (!known.has(path)) known.set(path, sharedRows(path, scope))
+  return known.get(path)!
 }
 
 export interface CheckResult {

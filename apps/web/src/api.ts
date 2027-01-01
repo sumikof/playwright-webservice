@@ -71,8 +71,8 @@ export async function api<T = void>(method: Method, path: string, o: Options = {
 }
 
 /** ファイルを受け取って保存する。できなかった理由を画面に出せるよう、リンクにしない */
-export async function download(path: string): Promise<string> {
-  const res = await send('GET', path, {})
+export async function download(path: string, body?: unknown): Promise<string> {
+  const res = await send(body === undefined ? 'GET' : 'POST', path, { body })
   const name = decodeURIComponent(/filename\*=UTF-8''([^;]+)/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? 'download')
   const url = URL.createObjectURL(await res.blob())
   Object.assign(document.createElement('a'), { href: url, download: name }).click()

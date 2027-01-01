@@ -145,3 +145,17 @@ describe('登録済みの検証', () => {
     expect(of('checkDigit', {}).verdict).toBe('ERROR')
   })
 })
+
+describe('レビューで見つかった誤り', () => {
+  const data = { rows: [], rowCount: 0 }
+  const each: Rule = { each: 'every', of: ref('steps.q.rows'), rule: { op: 'eq', actual: ref('row.code'), expected: val(text('A')) } }
+  it('0件の明細を、否定や空の期待で合格・対象外にしない', () => {
+    expect(run(each, data).verdict).toBe('FAIL')
+    expect(run({ not: each }, data).verdict).toBe('ERROR')
+    expect(run({ not: { not: each } }, data).verdict).not.toBe('PASS')
+    expect(run({ op: 'in', actual: ref('steps.q.v'), list: [ref('steps.q.rows.*.code')] }, { ...data, v: 'A' }).verdict).toBe('ERROR')
+  })
+  it('指数で書かれた数値も計算に使える', () => {
+    expect(resolveBinding({ from: 'calc', fn: 'add', args: [ref('steps.q.v'), val(num('1'))] }, scope({ v: 1e-7 }))).toMatchObject({ state: 'ok', value: { v: '1.0000001' } })
+  })
+})

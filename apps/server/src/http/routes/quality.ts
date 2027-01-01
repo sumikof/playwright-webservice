@@ -84,7 +84,7 @@ export function qualityRoutes(app: App): void {
       summary: z.object({ designed: ratio, executed: ratio, passed: ratio, verified: ratio, excluded: z.number(), conditions: counts(states), cases: counts(['pass', 'fail', 'review', 'skip', 'stale', 'none'] as const), manual: z.number() }),
       requirements: ratio.extend({ excluded: z.array(z.object({ code: z.string(), title: z.string(), reason: z.string() })), missing: z.array(z.object({ id: uuid, code: z.string(), title: z.string() })) }),
       conditions: z.array(z.object({ id: uuid, code: z.string(), title: z.string(), requirement: z.string().nullable(), excluded: z.string().nullable(), state: z.enum(states), cases: z.array(z.number()).openapi({ description: 'cases の位置' }) })),
-      cases: z.array(z.object({ id: uuid, specId: uuid, code: z.string(), name: z.string(), latest: verdict, stale: z.boolean(), manual: z.boolean() })),
+      cases: z.array(z.object({ id: uuid, specId: uuid, code: z.string(), name: z.string(), latest: verdict, stale: z.boolean(), manual: z.boolean(), outside: z.boolean() })),
       generations: z.array(z.object({ id: uuid, specId: uuid, method: z.enum(GENERATION_METHODS), createdAt: timestamp, kept: ratio, excluded: z.number(), infeasible: z.number() })),
       flows: z.array(z.object({ specId: uuid, code: z.string(), name: z.string(), steps: ratio, missing: z.array(z.string()) })),
     }).openapi('Coverage')),

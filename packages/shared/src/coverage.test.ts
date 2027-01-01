@@ -15,6 +15,11 @@ describe('網羅性の集計', () => {
       executed: { n: 2, of: 6 }, passed: { n: 1, of: 2 }, cases: { pass: 1, fail: 1, review: 1, skip: 1, stale: 1, none: 1 }, manual: 1,
     })
   })
+  it('計画に含まれないケースは件数に数えず、観点を検証済みにしない', () => {
+    const { summary, states } = summarizeCoverage([v('a', ['1', '2'])], [c('1', 'PASS'), c('2', 'PENDING', { outside: true })])
+    expect(states.get('a')).toBe('open')
+    expect(summary).toMatchObject({ verified: { n: 0, of: 1 }, executed: { n: 1, of: 1 } })
+  })
   it('実行できなかったケースは合格率を下げ、判定を待つものは率に入れない', () => {
     expect((['ERROR', 'FAIL', 'PASS', 'REVIEW', 'SKIP', 'PENDING'] as const).map((latest) => outcomeOf({ latest, stale: false }))).toEqual(['fail', 'fail', 'pass', 'review', 'skip', 'none'])
   })

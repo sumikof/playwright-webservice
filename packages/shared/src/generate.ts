@@ -3,7 +3,7 @@ import type { ColumnDef, Values } from './definition.js'
 import { ruleOf } from './definition.js'
 
 /** 生成の計算。同じ条件と種からは、いつも同じケースになる。規則を変えたら版を上げる */
-export const GENERATION_VERSION = 1
+export const GENERATION_VERSION = 2
 export const MAX_GENERATED = 5000
 /** 全組合せで調べる上限。除外した後の件数は MAX_GENERATED まで */
 const MAX_SCAN = 200_000
@@ -93,7 +93,10 @@ function fromFactors(g: FactorGeneration, need: (key: string) => ColumnDef, seed
     if (e.when.length === 0) throw new GenerationError('除外する条件を選んでください')
     if (e.reason.trim() === '') throw new GenerationError('除外する理由を入力してください')
   }
-  const text = (l: Level, i: number): string => { const shown = formatCell(l.value, ruleOf(need(g.factors[i]!.column))) || '（未設定）'; return `${titles[i]}=${shown.length > 40 ? `${shown.slice(0, 20)}…` : shown}${l.label ? `（${l.label}）` : ''}` }
+  const text = (l: Level, i: number): string => {
+    // 名前は閲覧者にも見えるため、機密の値は番号で示す
+    if (need(g.factors[i]!.column).sensitive) return `${titles[i]}=値${g.factors[i]!.levels.indexOf(l) + 1}`
+    const shown = formatCell(l.value, ruleOf(need(g.factors[i]!.column))) || '（未設定）'; return `${titles[i]}=${shown.length > 40 ? `${shown.slice(0, 20)}…` : shown}${l.label ? `（${l.label}）` : ''}` }
   const excluded = new Map<string, number>()
   const why = (values: Values): string | undefined => g.exclusions.find((e) => matches(e.when, values))?.reason
   const keep = (values: Values): boolean => { const r = why({ ...g.base, ...values }); if (r !== undefined) excluded.set(r, (excluded.get(r) ?? 0) + 1); return r === undefined }
@@ -254,13 +257,18 @@ function fromStates(g: StateGeneration, need: (key: string) => ColumnDef): Raw {
   const states = [...new Set(g.transitions.flatMap((t) => [t.from, t.to]))]
   const events = [...new Set(g.transitions.map((t) => t.event))]
   const cases: Raw['cases'] = []
-  if (g.length === 1) for (const t of g.transitions) cases.push({ name: `${t.from} → ${t.event} → ${t.to}`, values: { [from]: cell(from, t.from), [event]: cell(event, t.event), [to]: cell(to, t.to) } })
-  else for (const a of g.transitions) for (const b of g.transitions) if (a.to === b.from) cases.push({ name: `${a.from} → ${a.event} → ${a.to} → ${b.event} → ${b.to}`, values: { [from]: cell(from, a.from), [event]: cell(event, a.event), [next!]: cell(next!, b.event), [to]: cell(to, b.to) } })
+  // 名前は閲覧者にも見えるため、機密の列の値は出さない
+  const hide = (key: string, v: string): string => (need(key).sensitive ? '＊＊＊' : v)
+  const path = (a: { from: string; event: string; to: string }): string => `${hide(from, a.from)} → ${hide(event, a.event)} → ${hide(to, a.to)}`
+  if (g.length === 1) for (const t of g.transitions) cases.push({ name: path(t), values: { [from]: cell(from, t.from), [event]: cell(event, t.event), [to]: cell(to, t.to) } })
+  else for (const a of g.transitions) for (const b of g.transitions) if (a.to === b.from) cases.push({ name: `${path(a)} → ${hide(next!, b.event)} → ${hide(to, b.to)}`, values: { [from]: cell(from, a.from), [event]: cell(event, a.event), [next!]: cell(next!, b.event), [to]: cell(to, b.to) } })
   const missing = states.flatMap((s) => events.filter((e) => !byKey.has(JSON.stringify([s, e]))).map((e) => [s, e] as const))
-  if (g.undefined) for (const [s, e] of missing) cases.push({ name: `${s} → ${e} → ？（定義のない遷移）`, values: { [from]: cell(from, s), [event]: cell(event, e), [to]: UNDECIDED } })
+  if (g.undefined) for (const [s, e] of missing) cases.push({ name: `${hide(from, s)} → ${hide(event, e)} → ？（定義のない遷移）`, values: { [from]: cell(from, s), [event]: cell(event, e), [to]: UNDECIDED } })
   const reached = new Set([states[0]!])
   for (const s of reached) for (const t of g.transitions) if (t.from === s) reached.add(t.to)
   const notes = states.some((s) => !reached.has(s)) ? [`最初の状態「${states[0]}」からたどり着けない状態があります: ${states.filter((s) => !reached.has(s)).join('、')}`] : []
+  const alone = g.length === 2 ? g.transitions.filter((t) => !g.transitions.some((u) => u.from === t.to || u.to === t.from)) : []
+  if (alone.length > 0) notes.push(`前後につながる遷移がないため、2回続けるケースに含まれない遷移が${alone.length.toLocaleString('en')}件あります: ${alone.slice(0, 10).map(path).join('、')}${alone.length > 10 ? ' ほか' : ''}。1回の遷移でも作ってください`)
   if (!g.undefined && missing.length > 0) notes.push(`定義のない状態と操作の組が${missing.length.toLocaleString('en')}件あります（例: ${missing[0]!.join(' で ')}）`)
   return { cases, excluded: [], infeasible: [], notes }
 }
@@ -274,10 +282,12 @@ export function candidates(method: GenerationMethod, column: ColumnDef, { min, m
   const add = (value: CellValue | undefined, label?: string, invalid?: boolean): void => {
     if (value && !out.some((l) => keyOf(l.value) === keyOf(value))) out.push({ value, ...(label && { label }), ...(invalid && { invalid }) })
   }
-  const edges = (at: (from: 'min' | 'max', by: number) => CellValue | undefined, middle: () => CellValue | undefined, unit = ''): void => {
+  const edges = (at: (from: 'min' | 'max', by: number) => CellValue | undefined, middle: () => CellValue | undefined, outside: (v: CellValue) => boolean, unit = ''): void => {
+    // 範囲が狭いか刻みが大きいと、下限+1 なども範囲の外になる
+    const near = (v: CellValue | undefined, label: string): void => { if (v) add(v, label, outside(v)) }
     if (method === 'boundary') {
-      if (min) { add(at('min', -1), `下限-1${unit}`, true); add(at('min', 0), '下限'); add(at('min', 1), `下限+1${unit}`) }
-      if (max) { add(at('max', -1), `上限-1${unit}`); add(at('max', 0), '上限'); add(at('max', 1), `上限+1${unit}`, true) }
+      if (min) { add(at('min', -1), `下限-1${unit}`, true); add(at('min', 0), '下限'); near(at('min', 1), `下限+1${unit}`) }
+      if (max) { near(at('max', -1), `上限-1${unit}`); add(at('max', 0), '上限'); add(at('max', 1), `上限+1${unit}`, true) }
     } else {
       add(middle(), '範囲内')
       if (min) add(at('min', -1), '範囲より小さい', true)
@@ -293,21 +303,21 @@ export function candidates(method: GenerationMethod, column: ColumnDef, { min, m
       const show = (n: bigint): CellValue => { const s = (n < 0n ? -n : n).toString().padStart(digits + 1, '0'); return { k: 'number', v: `${n < 0n ? '-' : ''}${s.slice(0, s.length - digits)}${digits > 0 ? `.${s.slice(-digits)}` : ''}` } }
       const by = big(step || '1')
       const edge = { min, max }
-      edges((e, d) => show(big(edge[e]!) + BigInt(d) * by), () => (min && max ? show(big(min) + ((big(max) - big(min)) / by / 2n) * by) : min ? show(big(min) + by) : max ? show(big(max) - by) : undefined))
+      edges((e, d) => show(big(edge[e]!) + BigInt(d) * by), () => (min && max ? show(big(min) + ((big(max) - big(min)) / by / 2n) * by) : min ? show(big(min) + by) : max ? show(big(max) - by) : undefined), (v) => { const n = big((v as { v: string }).v); return (!!min && n < big(min)) || (!!max && n > big(max)) })
       if (method === 'equivalence') add({ k: 'text', v: 'abc' }, '数値でない', true)
       break
     }
     case 'date': {
       const shift = (d: string, n: number): CellValue => ({ k: 'date', v: new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10) })
       const edge = { min, max }
-      edges((e, d) => shift(edge[e]!, d), () => (min && max ? shift(min, Math.floor((Date.parse(max) - Date.parse(min)) / 86_400_000 / 2)) : min ? shift(min, 1) : max ? shift(max, -1) : undefined), '日')
+      edges((e, d) => shift(edge[e]!, d), () => (min && max ? shift(min, Math.floor((Date.parse(max) - Date.parse(min)) / 86_400_000 / 2)) : min ? shift(min, 1) : max ? shift(max, -1) : undefined), (v) => { const d = (v as { v: string }).v; return (!!min && d < min) || (!!max && d > max) }, '日')
       break
     }
     case 'text': {
       const [lo, hi] = [min ? Number(min) : undefined, max ? Number(max) : undefined]
       const edge = { min: lo, max: hi }
       const fill = (n: number): CellValue | undefined => (n < 0 || n > 10_000 ? undefined : { k: 'text', v: 'あ'.repeat(n) })
-      edges((e, d) => fill(edge[e]! + d), () => (lo !== undefined || hi !== undefined ? fill(Math.floor(((lo ?? 0) + (hi ?? lo! * 2)) / 2)) : undefined), '文字')
+      edges((e, d) => fill(edge[e]! + d), () => (lo !== undefined || hi !== undefined ? fill(Math.floor(((lo ?? 0) + (hi ?? lo! * 2)) / 2)) : undefined), (v) => { const n = (v as { v: string }).v.length; return (lo !== undefined && n < lo) || (hi !== undefined && n > hi) }, '文字')
       break
     }
   }

@@ -13,13 +13,14 @@ interface View {
 const n = (v: number): string => v.toLocaleString()
 
 /** 計画の進捗。件数は、何度実行しても1ケースを1件と数える */
-export function PlanProgress({ base, tick, tabs }: { base: string; tick: number; tabs: ReactNode }): ReactNode {
+export function PlanProgress({ base, tick, tabs }: { base: string; tick: number; /** ないときは、ペインに分けない */ tabs?: ReactNode }): ReactNode {
+  const frame = (body: ReactNode): ReactNode => (tabs ? <Panes center={<>{tabs}{body}</>} /> : body)
   const { data, error, refresh } = useLoad(useCallback((signal: AbortSignal) => api<View>('GET', `${base}/progress`, { signal }), [base]))
   useEffect(() => { if (tick > 0) refresh() }, [tick, refresh])
-  if (!data) return <Panes center={<>{tabs}{error ? <ErrorNote error={error} /> : <p className="empty">集計しています…</p>}</>} />
+  if (!data) return frame(error ? <ErrorNote error={error} /> : <p className="empty">集計しています…</p>)
   const { totals: t, days, assignees, specs, scenarios, today } = data
   const most = Math.max(1, ...days.map((d) => Math.max(d.planned, d.actual)))
-  return <Panes center={<>{tabs}<div className="coverage">
+  return frame(<div className="coverage">
     <div className="stats" role="group" aria-label="進捗の集計">
       <Meter label="実行" ratio={t.executed} title="合否の出たケース / 対象" />
       <Meter label="最新の成功" ratio={t.passed} title="最新の結果が合格 / 合否の出たケース。手動判定を反映します" />
@@ -29,7 +30,7 @@ export function PlanProgress({ base, tick, tabs }: { base: string; tick: number;
         <div className="muted">試行 {n(t.attempts)}回{t.manual > 0 && `　手動判定 ${n(t.manual)}件`}</div>
       </div>
     </div>
-    {(t.late > 0 || t.unassigned > 0 || t.unplanned > 0) && <p className="note" role="region" aria-label="計画の注意">{t.late > 0 && <b className="bad">予定を過ぎて未実行 {n(t.late)}件　</b>}{t.unassigned > 0 && <>担当なし {n(t.unassigned)}件　</>}{t.unplanned > 0 && <>予定日なし {n(t.unplanned)}件</>}</p>}
+    {(t.stale > 0 || t.late > 0 || t.unassigned > 0 || t.unplanned > 0) && <p className="note" role="region" aria-label="計画の注意">{t.stale > 0 && <b className="bad">版を固定し直した後に未実行 {n(t.stale)}件　</b>}{t.late > 0 && <b className="bad">予定を過ぎて未実行 {n(t.late)}件　</b>}{t.unassigned > 0 && <>担当なし {n(t.unassigned)}件　</>}{t.unplanned > 0 && <>予定日なし {n(t.unplanned)}件</>}</p>}
     <h3 className="pad">日別の予定と実績</h3>
     {days.length === 0 ? <p className="muted pad">「対象」でケースを選び、「担当・予定…」で予定日を決めると、ここに示します</p> : <table className="days" aria-label="日別の予定と実績">
       <thead><tr><th style={{ width: 130 }}>日付</th><th className="num" style={{ width: 70 }}>予定</th><th className="num" style={{ width: 70 }}>実績</th><th><i className="key planned" /> 予定　<i className="key" /> 実績</th><th className="num" style={{ width: 90 }}>予定の累計</th><th className="num" style={{ width: 90 }}>実績の累計</th></tr></thead>
@@ -40,7 +41,7 @@ export function PlanProgress({ base, tick, tabs }: { base: string; tick: number;
     <h3 className="pad">担当別</h3><Breakdown name="担当別の進捗" rows={assignees.map((a) => ({ ...a, key: a.id ?? '', label: a.id === null ? <span className="bad">担当なし</span> : a.name }))} />
     <h3 className="pad">仕様別</h3><Breakdown name="仕様別の進捗" rows={specs.map((s) => ({ ...s, key: s.id, label: <a href={`#${s.kind}/${s.id}`}>{s.name}</a> }))} />
     {scenarios.length > 0 && <><h3 className="pad">シナリオの営業日ごとの進み具合</h3><table aria-label="シナリオの営業日ごとの進み具合"><tbody>{scenarios.map((s) => <tr key={s.specId}><th scope="row">{s.specName}</th><td>{s.days.map((d) => `D${d.day}: ${n(d.done)} / ${n(d.of)}件`).join('　')}</td></tr>)}</tbody></table></>}
-  </div></>} />
+  </div>)
 }
 
 function Breakdown({ name, rows }: { name: string; rows: (Totals & { key: string; label: ReactNode })[] }): ReactNode {

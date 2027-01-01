@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { VERDICT_TEXT, type Verdict } from '@pws/shared'
-import { sql } from 'drizzle-orm'
+import { type SQL, sql } from 'drizzle-orm'
 import { Zip, ZipDeflate, ZipPassThrough } from 'fflate'
 import type { ArtifactStore } from '../../artifact-store.js'
 import { type Cell, type Sheet, writeWorkbook } from '../../xlsx/write.js'
@@ -25,14 +25,17 @@ export function safeName(name: string, max = 40): string {
   return `${body === '' || /^(con|prn|aux|nul|com\d|lpt\d)$/i.test(body) ? `_${body}` : body}${ext.replace(/[. ]+$/, '')}`
 }
 
+/** 計画の中で通した試行の番号。数え直した実行も、別の番号にする */
+export const ATTEMPT_NO = (planId: string): SQL => sql`(select a.id, (row_number() over w)::int as no, row_number() over w = count(*) over (partition by i.id) as newest from plan_item i join execution e on e.plan_item_id = i.id join execution_attempt a on a.execution_id = e.id where i.plan_id = ${planId} window w as (partition by i.id order by e.created_at, e.id, a.attempt_no))`
+
 export async function listEvidence(ctx: Ctx, projectId: string, planId: string): Promise<EvidenceRow[]> {
   await getPlan(ctx, projectId, planId)
   const { rows } = await ctx.db.execute<Omit<EvidenceRow, 'path' | 'sizeBytes' | 'createdAt'> & { sizeBytes: string | null; createdAt: string }>(sql`
-    select f.id, s.id as "specId", s.code as spec, c.code as "caseCode", c.name as "caseName", a.attempt_no as "attemptNo", a.attempt_no = e.attempt_count as latest, coalesce(a.manual_verdict, a.verdict) as verdict, x.step_path as step,
+    select f.id, s.id as "specId", s.code as spec, c.code as "caseCode", c.name as "caseName", n.no as "attemptNo", n.newest as latest, coalesce(a.manual_verdict, a.verdict) as verdict, x.step_path as step,
       f.kind, f.name, f.status, f.status_reason as reason, f.size_bytes as "sizeBytes", f.sha256, f.restricted, f.storage_key as "storageKey", f.created_at as "createdAt"
-    from plan_item i join execution e on e.plan_item_id = i.id join execution_attempt a on a.execution_id = e.id join step_execution x on x.attempt_id = a.id join artifact f on f.step_execution_id = x.id
+    from plan_item i join execution e on e.plan_item_id = i.id join execution_attempt a on a.execution_id = e.id join ${ATTEMPT_NO(planId)} n on n.id = a.id join step_execution x on x.attempt_id = a.id join artifact f on f.step_execution_id = x.id
       join test_case c on c.id = i.case_id join test_spec s on s.id = c.spec_id
-    where i.plan_id = ${planId} and i.removed_at is null order by s.code, c.position, c.id, a.attempt_no, x.started_at, x.step_path, f.kind, f.name, f.id`)
+    where i.plan_id = ${planId} and i.removed_at is null order by s.code, c.position, c.id, n.no, x.started_at, x.step_path, f.kind, f.name, f.id`)
   const used = new Map<string, number>()
   // 大文字と小文字だけが違う名前も、展開すると重なる
   const unique = (path: string, key = path.toLowerCase()): string => {

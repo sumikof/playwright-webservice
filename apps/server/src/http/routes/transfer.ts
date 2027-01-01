@@ -1,14 +1,15 @@
 import { createRoute, z } from '@hono/zod-openapi'
+import type { Context } from 'hono'
 import { AppError, type Issue } from '../../service/errors.js'
 import { type Bundle, bundleSchema, SECTIONS } from '../../service/transfer/bundle.js'
 import { openEvidenceZip, summarizeEvidence } from '../../service/transfer/evidence.js'
-import { exportBundle } from '../../service/transfer/export.js'
+import { exportBundle, type ExportRequest } from '../../service/transfer/export.js'
 import { applyImport, previewImport } from '../../service/transfer/import.js'
 import { planReport } from '../../service/transfer/report.js'
 import { fromSheets, toSheets } from '../../service/transfer/workbook.js'
 import { readWorkbook, WorkbookError } from '../../xlsx/read.js'
 import { writeWorkbook } from '../../xlsx/write.js'
-import { type App, ctxOf, ok, projectParam, timestamp, uuid } from '../kit.js'
+import { type App, ctxOf, type Env, ok, projectParam, timestamp, uuid } from '../kit.js'
 
 const P = '/api/v1/projects/{pid}'
 export const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -39,18 +40,24 @@ function parseBundle(raw: unknown): Bundle {
   throw new AppError('VALIDATION_FAILED', `取り込めない箇所が${issues.length.toLocaleString()}件あります。何も変更していません`, { issues: issues.slice(0, 100) })
 }
 
+async function exported(c: Context<Env>, pid: string, { format, ...request }: { format: 'xlsx' | 'json' } & ExportRequest): Promise<Response> {
+  const { bundle, code } = await exportBundle(ctxOf(c), pid, request)
+  const name = `${code}_資産_${new Date().toISOString().slice(0, 10)}.${format}`
+  if (format === 'json') return c.body(JSON.stringify(bundle, null, 1), 200, attachment(name, 'application/json; charset=utf-8'))
+  return c.body(writeWorkbook(toSheets(bundle)), 200, attachment(name, XLSX))
+}
+
 export function transferRoutes(app: App): void {
   app.openapi(createRoute({
     method: 'get', path: `${P}/export`, summary: '資産の出力。機密の列の値は伏せる',
     request: { params: projectParam, query: z.object({ format: z.enum(['xlsx', 'json']).default('xlsx'), sections: z.string().default(SECTIONS.join(',')).transform((s) => s.split(',')).pipe(z.array(z.enum(SECTIONS)).min(1)).openapi({ type: 'string', description: `コンマ区切り: ${SECTIONS.join(', ')}` }), specIds: z.string().transform((s) => s.split(',')).pipe(z.array(uuid).max(1000)).optional().openapi({ type: 'string', description: '仕様とケースを絞る' }) }) },
     responses: { 200: { description: 'ファイル', content: { [XLSX]: { schema: z.any() }, 'application/json': { schema: z.any() } } } },
-  }), async (c) => {
-    const { format, ...request } = c.req.valid('query')
-    const { bundle, code } = await exportBundle(ctxOf(c), c.req.valid('param').pid, request)
-    const name = `${code}_資産_${new Date().toISOString().slice(0, 10)}.${format}`
-    if (format === 'json') return c.body(JSON.stringify(bundle, null, 1), 200, attachment(name, 'application/json; charset=utf-8')) as never
-    return c.body(writeWorkbook(toSheets(bundle)), 200, attachment(name, XLSX)) as never
-  })
+  }), async (c) => await exported(c, c.req.valid('param').pid, c.req.valid('query')) as never)
+  app.openapi(createRoute({
+    method: 'post', path: `${P}/export`, summary: '資産の出力。仕様を多く選ぶときは、URLに入りきらないため、本文で指定する',
+    request: { params: projectParam, body: { required: true, content: { 'application/json': { schema: z.object({ format: z.enum(['xlsx', 'json']).default('xlsx'), sections: z.array(z.enum(SECTIONS)).min(1).default([...SECTIONS]), specIds: z.array(uuid).max(5000).optional() }) } } } },
+    responses: { 200: { description: 'ファイル', content: { [XLSX]: { schema: z.any() }, 'application/json': { schema: z.any() } } } },
+  }), async (c) => await exported(c, c.req.valid('param').pid, c.req.valid('json')) as never)
 
   app.openapi(createRoute({
     method: 'post', path: `${P}/imports`, summary: '取り込むと変わる内容を調べる。反映はしない。Excel（xlsx）か、出力した JSON を本文に入れる',

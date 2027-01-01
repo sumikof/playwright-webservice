@@ -1,5 +1,4 @@
-import type { Binding, Check, RowColumn, RowsRule } from '@pws/shared'
-import { formatDecimal, normalize, parseDecimal } from './decimal.js'
+import type { Binding, Check, CompareOptions, RowsRule } from '@pws/shared'
 import { fromJson, type Resolved, type Value } from './scope.js'
 
 export type Cell = { value: Value; sensitive: boolean }
@@ -14,6 +13,8 @@ export interface RowsResult {
   different: { row: string; column: string; expected: unknown; actual: unknown }[]
   counts: { expected: number; actual: number; missing: number; extra: number; different: number }
 }
+/** 比べる相手の型にそろえた、値の目印。そろえられなければ undefined */
+export type Canonical = (v: Value, type: string, o: CompareOptions) => string | undefined
 type Compare = (check: Check, resolve: (b: Binding) => Resolved) => { verdict: 'PASS' | 'FAIL' | 'ERROR' | 'SKIP'; reason: string }
 
 /** 保存・表示する差の上限。件数は全体を数える */
@@ -21,7 +22,7 @@ const SHOWN = 100
 const A: Binding = { from: 'ref', path: 'a' }
 const E: Binding = { from: 'ref', path: 'e' }
 
-export function compareRows(rule: RowsRule, actual: readonly unknown[], expected: readonly Row[], compare: Compare, show: (c: Cell) => unknown): RowsResult {
+export function compareRows(rule: RowsRule, actual: readonly unknown[], expected: readonly Row[], compare: Compare, show: (c: Cell) => unknown, canonical: Canonical): RowsResult {
   const out: RowsResult = { ok: false, missing: [], extra: [], different: [], counts: { expected: expected.length, actual: actual.length, missing: 0, extra: 0, different: 0 } }
   const keys = rule.ordered ? [] : rule.columns.filter((c) => c.key)
   // 期待の列が機密なら、実測の同じ列も見せない
@@ -44,15 +45,26 @@ export function compareRows(rule: RowsRule, actual: readonly unknown[], expected
   else {
     const unusable = expected.findIndex((e) => keys.some((c) => ['unset', 'invalid', 'json', undefined].includes(e[c.expected]?.value.k)))
     if (unusable >= 0) return { ...out, error: `期待の${unusable + 1}行目に、行を対応付ける列の値がありません` }
-    // 期待の型にそろえて対応付ける。数値なら 10 と 10.0、001 と 1 を同じとみなす
-    const types = keys.map((c) => c.options?.as ?? expected.map((e) => e[c.expected]!.value.k).find((k) => k !== 'null') ?? 'text')
-    const keyOf = (r: Row, side: 'actual' | 'expected'): string => JSON.stringify(keys.map((c, i) => canonical(r[c[side]]!.value, types[i]!, c)))
-    const index = Map.groupBy(rows, (r) => keyOf(r, 'actual'))
-    expected.forEach((e, i) => {
-      const found = index.get(keyOf(e, 'expected'))?.shift()
+    // ほかの列と同じ規則でそろえて対応付ける。そろえ方が違うと、違う行を一致とみなしてしまう
+    const typesOf = (e: Row): string[] => keys.map((c) => { const { k } = e[c.expected]!.value; return k === 'null' ? k : c.options?.as ?? k })
+    const keyOf = (r: Row, side: 'actual' | 'expected', types: string[]): string | undefined => {
+      const parts = keys.map((c, i) => canonical(r[c[side]]!.value, types[i]!, c.options ?? {}))
+      return parts.includes(undefined) ? undefined : JSON.stringify(parts)
+    }
+    const indexes = new Map<string, Map<string | undefined, Row[]>>()
+    for (const [i, e] of expected.entries()) {
+      const types = typesOf(e)
+      const key = keyOf(e, 'expected', types)
+      if (key === undefined) return { ...out, error: `期待の${i + 1}行目の、行を対応付ける列の値を読めません` }
+      const id = types.join()
+      if (!indexes.has(id)) indexes.set(id, Map.groupBy(rows, (r) => keyOf(r, 'actual', types)))
+      const hits = indexes.get(id)!.get(key) ?? []
+      // 型の違う期待が、先に使った行を除く
+      let found = hits.shift()
+      while (found && !rest.has(found)) found = hits.shift()
       pairs.push([e, found, i])
       if (found) rest.delete(found)
-    })
+    }
   }
   for (const [e, a, i] of pairs) {
     if (!a) { out.counts.missing++; if (out.missing.length < SHOWN) out.missing.push(view(e, 'expected')); continue }
@@ -71,14 +83,4 @@ export function compareRows(rule: RowsRule, actual: readonly unknown[], expected
   out.counts.extra = rest.size
   out.extra = [...rest].slice(0, SHOWN).map((r) => view(r, 'actual'))
   return { ...out, ok: out.counts.missing === 0 && out.counts.different === 0 && (!!rule.allowExtra || rest.size === 0) }
-}
-
-function canonical(v: Value, type: string, c: RowColumn): unknown {
-  if (v.k === 'null') return null
-  let s = 'v' in v ? String(v.v) : ''
-  if (c.options?.nfkc) s = s.normalize('NFKC')
-  if (c.options?.trim) s = s.trim()
-  if (type !== 'number') return type === 'date' ? s.replace(/^(\d{4}-\d{2}-\d{2})[T ].*$/, '$1') : s
-  const d = parseDecimal(s.trim())
-  return d ? { n: formatDecimal(normalize(d)) } : s
 }

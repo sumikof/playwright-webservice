@@ -29,8 +29,8 @@ function Export({ projectId }: { projectId: string }): ReactNode {
     setBusy(format)
     setDone({})
     try {
-      const q = new URLSearchParams({ format, sections: SECTIONS.map(([k]) => k).filter((k) => sections.has(k)).join(), ...(specIds.length > 0 && { specIds: specIds.join() }) })
-      setDone({ text: `${await download(`/projects/${projectId}/export?${q}`)} を保存しました` })
+      const request = { format, sections: SECTIONS.map(([k]) => k).filter((k) => sections.has(k)), ...(specIds.length > 0 && { specIds }) }
+      setDone({ text: `${await download(`/projects/${projectId}/export`, request)} を保存しました` })
     } catch (error) {
       setDone({ error })
     } finally {

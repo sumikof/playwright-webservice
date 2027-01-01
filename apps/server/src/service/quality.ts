@@ -55,7 +55,7 @@ async function apply<F extends object>(tx: Tx, table: typeof requirement | typeo
   const versions: Record<string, number> = {}
   const changes: { id: string; version: number; diff: unknown }[] = []
   const target = table as typeof requirement
-  for (const u of batch.updates) if ('code' in u && u.code !== undefined) await tx.update(target).set({ code: `\u0001${u.id}` }).where(eq(target.id, u.id))
+  for (const u of [...batch.deletes, ...batch.updates.filter((u) => 'code' in u && u.code !== undefined)]) await tx.update(target).set({ code: `\u0001${u.id}` }).where(eq(target.id, u.id))
   // 追加する行どうしの親子は順序が前後するため、親は後で付ける
   if (batch.creates.length > 0) await tx.insert(target).values(batch.creates.map((c) => ({ ...(c as unknown as typeof requirement.$inferInsert), projectId, ...('parentId' in c && { parentId: null }) })))
   for (const c of batch.creates) {

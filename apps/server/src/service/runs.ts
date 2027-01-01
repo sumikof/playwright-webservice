@@ -117,7 +117,8 @@ export async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole,
     const rows = await tx.insert(execution).values(chunk.map((c) => ({ projectId, caseId: c.id, planItemId: items.get(c.id)?.itemId, environmentId, attemptCount: 1 }))).returning({ id: execution.id, caseId: execution.caseId })
     for (const r of rows) executions.set(r.caseId, { id: r.id, no: 1 })
   }
-  if (rerun.length > 0) await tx.update(execution).set({ attemptCount: sql`${execution.attemptCount} + 1`, version: sql`${execution.version} + 1` }).where(sql`${execution.id} = any(${sql.param(rerun.map((c) => executions.get(c.id)!.id))}::uuid[])`)
+  // 前の結果は履歴に残す。「いまの結果」のままにすると、終わるまで前の合格を数えてしまう
+  if (rerun.length > 0) await tx.update(execution).set({ latestVerdict: 'PENDING', attemptCount: sql`${execution.attemptCount} + 1`, version: sql`${execution.version} + 1` }).where(sql`${execution.id} = any(${sql.param(rerun.map((c) => executions.get(c.id)!.id))}::uuid[])`)
 
   // 前工程のない工程だけを起動可能にする。自システム内で終わる工程も、件数が多いと時間がかかるため Worker が進める
   const edges = edgesOf(def.steps)
@@ -291,7 +292,7 @@ export async function getAttempt({ db, actor }: Ctx, projectId: string, id: stri
 const neededOutputs = (def: Definition, key: string): string[] => {
   const found = [...JSON.stringify(def.steps).matchAll(/"path":"steps\.([\w/-]+)\.([^"]+)"/g)]
   // 明細は人が入力できないため求めない。使う検証は「取得できない」としてエラーになる
-  const tables = def.steps.flatMap(rulesOf).flatMap(rulesIn).flatMap((r) => ('each' in r ? [r.of] : 'rows' in r || 'set' in r ? [r.actual] : [])).map((b) => (b.from === 'ref' ? b.path : ''))
+  const tables = def.steps.flatMap(rulesOf).flatMap(rulesIn).flatMap((r) => ('each' in r ? [r.of] : 'rows' in r ? [r.actual, ...(r.expected.from === 'ref' ? [r.expected] : [])] : 'set' in r ? [r.actual, ...r.list] : 'op' in r ? r.list ?? [] : [])).map((b) => (b.from === 'ref' ? b.path : ''))
   return [...new Set(found.filter((m) => m[1] === key && !m[2]!.includes('*') && !tables.includes(`steps.${m[1]}.${m[2]}`)).map((m) => m[2]!))]
 }
 

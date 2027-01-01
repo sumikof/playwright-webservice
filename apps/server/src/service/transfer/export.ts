@@ -76,7 +76,8 @@ export async function exportBundle(ctx: Ctx, projectId: string, { sections, spec
       bundle.requirements = requirements.map(({ parentId, ...r }) => ({ ...r, parent: parentId && codeOf.get(parentId)! }))
       const links = Map.groupBy(await listLinks(c, projectId, {}), (l) => l.conditionId)
       bundle.conditions = (await listConditions(c, projectId)).map(({ requirementId, specId, cases: _, ...r }) => ({
-        ...r, requirement: requirementId && codeOf.get(requirementId)!, spec: (specId && specCode.get(specId)) ?? null,
+        ...r, requirement: requirementId && codeOf.get(requirementId)!, // 保管済みの仕様は書けない。null にすると、取り込んだときに結び付きが外れる
+        spec: specId === null ? null : specCode.get(specId),
         cases: (links.get(r.id) ?? []).filter((l) => specCode.has(l.specId)).map((l) => ({ spec: specCode.get(l.specId)!, case: l.code || l.caseId })),
       }))
     }
@@ -89,7 +90,7 @@ export async function exportBundle(ctx: Ctx, projectId: string, { sections, spec
       for (const pl of await listPlans(c, projectId)) {
         bundle.plans!.push({
           id: pl.id, version: pl.version, code: pl.code, name: pl.name, environment: pl.environmentName, targetBuild: pl.targetBuild, startsOn: pl.startsOn, endsOn: pl.endsOn,
-          items: (await listPlanItems(c, projectId, pl.id)).filter((i) => !i.deleted && specCode.has(i.specId)).map((i) => ({ spec: specCode.get(i.specId)!, case: i.caseCode || i.caseId, assignee: i.assignee, plannedOn: i.plannedOn })),
+          items: (await listPlanItems(c, projectId, pl.id)).filter((i) => !i.deleted && specCode.has(i.specId)).map((i) => ({ spec: specCode.get(i.specId)!, case: i.caseCode || i.caseId, assignee: i.assignee, plannedOn: i.plannedOn, version: i.version })),
         })
       }
     }

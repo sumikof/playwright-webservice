@@ -6,7 +6,7 @@ import { AppError } from '../service/errors.js'
 import { type Access, openSecret } from '../service/environments.js'
 import { type Assets, loadTargets } from '../service/preflight.js'
 import { loadCalendar } from '../service/calendars.js'
-import { bindingsIn, calcsIn, callsOf, rulesIn, valuesOf } from '../service/steps.js'
+import { bindingsIn, calcsIn, callsOf, rulesIn, rulesOf, valuesOf } from '../service/steps.js'
 import { ENGINE_VERSION, evaluateRule, MASK, type Outcome } from '../verify/evaluate.js'
 import { referencedAssets, resolveBinding, type Resolved, type Scope, sharedRows, type Value } from '../verify/scope.js'
 import { calculate } from '../verify/calc.js'
@@ -294,6 +294,8 @@ export class Attempt {
       status, verdict, intent: this.row.intent, finishedAt: finished ? new Date() : null, version: sql`${executionAttempt.version} + 1`,
       startedAt: this.row.startedAt ?? (this.steps.some((s) => s.startedAt) ? new Date() : null),
     }).where(eq(executionAttempt.id, this.row.id))
+    // 工程のやり直しを始めたら、前の結果を「いまの結果」と数えない
+    if (!finished && this.row.finishedAt) await this.tx.execute(sql`update execution set latest_verdict = 'PENDING', version = version + 1 where id = ${this.row.executionId}`)
     if (finished) {
       await this.tx.execute(sql`update execution set latest_verdict = ${verdict}, first_verdict = case when first_verdict = 'PENDING' then ${verdict}::verdict else first_verdict end, first_judged_at = case when first_verdict = 'PENDING' and ${verdict}::verdict <> 'PENDING' then now() else first_judged_at end, version = version + 1 where id = ${this.row.executionId}`)
     }
@@ -329,9 +331,11 @@ const calculated = (b: Extract<Binding, { from: 'calc' }>, resolve: (b: Binding)
 /** 手順が使う機密の値と、機密の列の値 */
 function sensitiveValues(def: Definition, scope: Scope): string[] {
   const columns = def.columns.filter((c: ColumnDef) => c.sensitive).map((c): Binding => ({ from: 'ref', path: `input.${c.key}` }))
-  const used = def.steps.flatMap((s) => [...valuesOf(s), ...s.assertions.flatMap((a) => [...bindingsIn(a.rule), ...calcsIn(a.rule)])])
+  // 分岐と待機の条件も含める
+  const rules = def.steps.flatMap((s) => [...rulesOf(s), ...s.assertions.map((a) => a.rule)])
+  const used = [...def.steps.flatMap(valuesOf), ...rules.flatMap((r) => [...bindingsIn(r), ...calcsIn(r)])]
   // 明細の期待に使う共通データは、行を指定せずに参照する
-  const tables = def.steps.flatMap((s) => s.assertions.flatMap((a) => rulesIn(a.rule))).flatMap((r) => ('rows' in r && r.expected.from === 'shared' ? [sharedRows(r.expected.path, scope)] : []))
+  const tables = rules.flatMap(rulesIn).flatMap((r) => ('rows' in r && r.expected.from === 'shared' ? [sharedRows(r.expected.path, scope)] : []))
   const cells = tables.flatMap((t) => (typeof t === 'string' ? [] : t.rows.flatMap((r) => Object.values(r)))).flatMap(({ value, sensitive }) => (sensitive && 'v' in value && typeof value.v !== 'object' ? [String(value.v)] : []))
   return cells.concat([...columns, ...used].flatMap((b) => {
     const r = resolveBinding(b, scope)

@@ -11,7 +11,7 @@ export type CoverageView = {
   summary: CoverageSummary
   /** 観点のある要求／対象の要求。下位のある要求は、下位で数える */ requirements: Ratio & { excluded: { code: string; title: string; reason: string }[]; missing: { id: string; code: string; title: string }[] }
   /** cases は下の一覧の位置 */ conditions: { id: string; code: string; title: string; requirement: string | null; excluded: string | null; state: ConditionState; cases: number[] }[]
-  cases: { id: string; specId: string; code: string; name: string; latest: Verdict; stale: boolean; manual: boolean }[]
+  cases: { id: string; specId: string; code: string; name: string; latest: Verdict; stale: boolean; manual: boolean; /** 選んだ計画に含まれない */ outside: boolean }[]
   /** ケース生成の組合せ。作った数のうち、いま残っている数 */ generations: { id: string; specId: string; method: GenerationMethod; createdAt: Date; kept: Ratio; excluded: number; infeasible: number }[]
   /** 業務フロー。いまの内容に対する最新の実行が、1件でも通った工程 */ flows: { specId: string; code: string; name: string; steps: Ratio; missing: string[] }[]
 }
@@ -37,20 +37,21 @@ export async function getCoverage(ctx: Ctx, projectId: string, by: { specId?: st
   if (by.planId && !(await db.select({ id: testPlan.id }).from(testPlan).where(and(eq(testPlan.projectId, projectId), eq(testPlan.id, by.planId))))[0]) throw notFound()
   const [requirements, all, { rows: links }] = [await listRequirements(ctx, projectId), await listConditions(ctx, projectId), await db.execute<{ conditionId: string; caseId: string; specId: string; code: string; name: string }>(sql`
     select l.condition_id as "conditionId", c.id as "caseId", c.spec_id as "specId", c.code, c.name from coverage_link l join test_case c on c.id = l.case_id and c.deleted_at is null join test_spec s on s.id = c.spec_id and s.archived_at is null
-    ${by.planId ? sql`join plan_item i on i.case_id = c.id and i.plan_id = ${by.planId} and i.removed_at is null` : sql``}
     where l.project_id = ${projectId} order by s.code, c.position, c.id`)]
 
   // 計画では、計画に含む仕様の観点と、計画のケースに結び付いた観点を対象とする
   const planned = by.planId ? await listPlanItems(ctx, projectId, by.planId) : undefined
   const scope = planned ? new Set(planned.map((i) => i.specId)) : by.specId ? new Set([by.specId]) : undefined
   const linked = Map.groupBy(links, (l) => l.conditionId)
-  const conditions = scope ? all.filter((c) => (c.specId && scope.has(c.specId)) || linked.get(c.id)?.some((l) => scope.has(l.specId))) : all
+  const inPlan = planned && new Set(planned.map((i) => i.caseId))
+  const conditions = scope ? all.filter((c) => (c.specId && scope.has(c.specId)) || linked.get(c.id)?.some((l) => (inPlan ? inPlan.has(l.caseId) : scope.has(l.specId)))) : all
 
-  // 観点の状態は、ほかの仕様のケースも含めて決める。一部だけを見て「検証済み」としないため
+  // 観点の状態は、ほかの仕様のケースや、計画に含まれないケースも含めて決める。一部だけを見て「検証済み」としないため
   const wanted = new Map(conditions.flatMap((c) => (linked.get(c.id) ?? []).map((l) => [l.caseId, l] as const)))
   const states = new Map<string, CoverageCase>()
   const attempts = new Map<string, string[]>()
-  if (planned) for (const i of planned) states.set(i.caseId, { id: i.caseId, latest: i.latest, stale: false, manual: i.manual })
+  if (planned) for (const i of planned) states.set(i.caseId, { id: i.caseId, latest: i.latest, stale: i.stale, manual: i.manual })
+  if (inPlan) for (const id of wanted.keys()) if (!inPlan.has(id)) states.set(id, { id, latest: 'PENDING', stale: false, manual: false, outside: true })
   const wantedBySpec = Map.groupBy(wanted.values(), (l) => l.specId)
   for (const s of specs) {
     const flow = s.kind === 'scenario' && (!scope || scope.has(s.id))
@@ -60,7 +61,7 @@ export async function getCoverage(ctx: Ctx, projectId: string, by: { specId?: st
     for (const r of rows) states.set(r.id, { id: r.id, latest: r.latest, stale: r.stale, manual: r.manual })
     if (flow) attempts.set(s.id, rows.flatMap((r) => (r.attemptId && !r.stale ? [r.attemptId] : [])))
   }
-  if (planned) for (const [specId, items] of Map.groupBy(planned.filter((i) => i.specKind === 'scenario'), (i) => i.specId)) attempts.set(specId, items.flatMap((i) => i.attemptId ?? []))
+  if (planned) for (const [specId, items] of Map.groupBy(planned.filter((i) => i.specKind === 'scenario'), (i) => i.specId)) attempts.set(specId, items.flatMap((i) => (i.attemptId && !i.stale ? [i.attemptId] : [])))
 
   const reasons = exclusions(requirements)
   const codes = new Map(requirements.map((r) => [r.id, r.code]))
@@ -72,7 +73,7 @@ export async function getCoverage(ctx: Ctx, projectId: string, by: { specId?: st
   return {
     summary, requirements: requirementCoverage(requirements, all, reasons),
     conditions: conditions.map((c, i) => ({ id: c.id, code: c.code, title: c.title, requirement: codes.get(c.requirementId ?? '') ?? null, excluded: input[i]!.excluded, state: conditionStates.get(c.id)!, cases: input[i]!.caseIds.map((id) => at.get(id)!) })),
-    cases: list.map((l) => { const s = states.get(l.caseId); return { id: l.caseId, specId: l.specId, code: l.code, name: l.name, latest: s?.latest ?? 'PENDING', stale: s?.stale ?? false, manual: s?.manual ?? false } }),
+    cases: list.map((l) => { const s = states.get(l.caseId); return { id: l.caseId, specId: l.specId, code: l.code, name: l.name, latest: s?.latest ?? 'PENDING', stale: s?.stale ?? false, manual: s?.manual ?? false, outside: s?.outside ?? false } }),
     generations: await generationCoverage(ctx, projectId, scope),
     flows: await flowCoverage(ctx, specs.filter((s) => attempts.has(s.id)), attempts),
   }
