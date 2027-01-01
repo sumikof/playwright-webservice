@@ -32,7 +32,7 @@ async function loadSession(): Promise<Session> {
   try {
     const me = await api<Me>('GET', '/me')
     setCsrf(me.csrfToken)
-    initPreferences(me.preferences)
+    initPreferences(me.id, me.preferences)
     return { state: 'ready', me }
   } catch (error) {
     return error instanceof ApiError && error.status === 401 ? { state: 'signedOut', expired: false } : { state: 'failed', error }

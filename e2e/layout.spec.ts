@@ -30,6 +30,24 @@ test('列の固定・非表示とペインの折りたたみを保存する', as
   await expect(frozen.locator('[data-col="qty"]')).toBeVisible()
 })
 
+test('設定を変えた直後に読み込み直して、保存が間に合わなくても、変えた配置のままにする', async ({ page }) => {
+  await expect(cell(page, 1, 'name')).toBeVisible()
+  await page.route('**/api/v1/me/preferences/**', (route) => route.abort())
+  const lost = page.waitForEvent('requestfailed', (r) => r.url().includes('/me/preferences/'))
+  await page.getByRole('button', { name: '表示する列…' }).click()
+  await page.getByRole('dialog', { name: '列の設定' }).getByRole('listitem').filter({ hasText: '名称' }).getByRole('checkbox').uncheck()
+  await lost
+  await page.reload()
+  await expect(cell(page, 1, 'code')).toHaveText('Q00001')
+  await expect(cell(page, 1, 'name')).toHaveCount(0)
+  // 読み込み直した後に、サーバーへ保存し直す
+  const sent = page.waitForResponse((r) => r.url().includes('/me/preferences/') && r.ok())
+  await page.unroute('**/api/v1/me/preferences/**')
+  await page.reload()
+  await sent
+  await expect(cell(page, 1, 'name')).toHaveCount(0)
+})
+
 
 test('最後の1列は非表示にできない', async ({ page }) => {
   await page.getByRole('button', { name: '表示する列…' }).click()
