@@ -97,7 +97,7 @@ curl --fail -X POST "$PWS_URL/api/v1/projects/$PROJECT_ID/environments/$ENVIRONM
 | ブランチ | 用途 |
 |---|---|
 | `main` | 正式版と初期設計。全Phaseの承認まで実装を入れない。マージの前に、必ず利用者の承認を得る |
-| `test` | 統合。Phaseごとに、試験・レビュー・利用者の確認の後に統合。試験とレビューを終えたものを入れる。利用者の承認は不要（2027-01-01 の指示） |
+| `test` | 統合。Phaseごとに、試験とレビューの後に統合。利用者の承認は不要（2027-01-01 の指示） |
 | `develop/phase-N` | 各Phaseの開発。`test` から作る |
 
 `playwright-api` の変更は、そのリポジトリの Issue と PR で扱う。
