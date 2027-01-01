@@ -17,7 +17,7 @@
 |---|---|---|
 | 3-1 検証ルールの拡張 | 実装・試験済み | `rules.test.ts` `run.db.test.ts` `steps.spec.ts` |
 | 3-2 要求と観点 | 実装・試験済み | `quality.db.test.ts` `quality.spec.ts` |
-| 3-3 ケース生成 | 未着手 | |
+| 3-3 ケース生成 | 実装・試験済み | `generate.test.ts` `generate.db.test.ts` `generate.spec.ts` |
 | 3-4 手動判定と失敗原因 | 未着手 | |
 | 3-5 網羅性 | 未着手 | |
 | 3-6 スイートと計画 | 未着手 | |

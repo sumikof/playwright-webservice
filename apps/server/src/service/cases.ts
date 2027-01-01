@@ -1,6 +1,6 @@
 import { type AttemptStatus, type CellValue, hasRole, type ProjectRole, type Values, type Verdict } from '@pws/shared'
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
-import { sharedDataSet, specColumn, testCase, testSpec } from '../db/schema/index.js'
+import { caseGeneration, sharedDataSet, specColumn, testCase, testSpec } from '../db/schema/index.js'
 import { contentHash } from '../engine/contract.js'
 import { audit, type Ctx, hideUnless, type Queryable, requireRole, type Tx } from './context.js'
 import { AppError, type Issue, notFound, uniqueOr } from './errors.js'
@@ -101,7 +101,7 @@ export async function getCases({ db, actor }: Ctx, projectId: string, specId: st
 interface Fields { code?: string | undefined; name?: string | undefined; note?: string | undefined; tags?: string[] | undefined }
 export interface CaseBatch {
   /** ID は呼び出し側が決める。削除済みのIDなら、その行を元に戻す。afterId=null は先頭 */
-  creates: (Fields & { id: string; afterId: string | null; values: Values })[]
+  creates: (Fields & { id: string; afterId: string | null; values: Values; /** 生成の条件から作ったケース */ generationId?: string | undefined })[]
   /** values は変更した列だけ。未設定は { k: 'unset' } */
   updates: (Fields & { id: string; version: number; values: Values })[]
   deletes: { id: string; version: number }[]
@@ -154,6 +154,9 @@ export async function applyCaseBatch(tx: Tx, { actor }: Pick<Ctx, 'actor'>, proj
   }
   if (conflicts.length > 0) throw new AppError('CONFLICT', `他の利用者が先に変更した行が${conflicts.length}件あります。保存していません`, { current: conflicts })
 
+  const origins = [...new Set(creates.flatMap((c) => c.generationId ?? []))]
+  if (origins.length > 0 && (await tx.select({ id: caseGeneration.id }).from(caseGeneration).where(and(eq(caseGeneration.specId, specId), inArray(caseGeneration.id, origins)))).length !== origins.length) throw notFound()
+
   const versions: Record<string, number> = {}
   const changes: { id: string; version: number; diff: Record<string, unknown> }[] = []
   const written: { id: string; version: number; values: Values; contentHash: string; code: string; name: string; note: string; tags: string[] }[] = []
@@ -175,7 +178,7 @@ export async function applyCaseBatch(tx: Tx, { actor }: Pick<Ctx, 'actor'>, proj
     const prev = byId.get(c.id)
     const version = (prev?.version ?? 0) + 1
     if (prev) written.push({ ...base, version })
-    else inserted.push({ ...base, projectId, specId, position: positions.get(c.id)!, updatedBy: actor.userId })
+    else inserted.push({ ...base, generationId: c.generationId ?? null, projectId, specId, position: positions.get(c.id)!, updatedBy: actor.userId })
     changes.push({ id: c.id, version, diff: { [prev ? 'restored' : 'created']: { code: base.code, name: base.name, values } } })
   }
   for (const d of deletes) changes.push({ id: d.id, version: d.version + 1, diff: { deleted: true } })

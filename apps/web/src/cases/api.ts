@@ -39,11 +39,11 @@ function fromCells(cells: Readonly<Record<string, CellValue>>): Partial<Pick<Cas
   }
 }
 
-export const saveCases = async (base: string, p: Pending, key: string): Promise<Record<string, number>> =>
+export const saveCases = async (base: string, p: Pending, key: string, origins: ReadonlyMap<string, string> = new Map()): Promise<Record<string, number>> =>
   (await api<{ versions: Record<string, number> }>('POST', `${base}/cases/batchUpdate`, {
     headers: { 'idempotency-key': key },
     body: {
-      creates: p.creates.map(({ cells, ...c }) => ({ ...c, ...fromCells(cells) })), updates: p.updates.map(({ cells, ...u }) => ({ ...u, ...fromCells(cells) })), deletes: p.deletes,
+      creates: p.creates.map(({ cells, ...c }) => ({ ...c, ...fromCells(cells), ...(origins.has(c.id) && { generationId: origins.get(c.id) }) })), updates: p.updates.map(({ cells, ...u }) => ({ ...u, ...fromCells(cells) })), deletes: p.deletes,
     },
   })).versions
 

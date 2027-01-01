@@ -83,7 +83,7 @@ export async function saveRequirements(ctx: Ctx, projectId: string, key: string,
     checkVersions(rows, batch)
     const after = changed(rows, batch)
     const issues: Issue[] = []
-    for (const r of after.values()) {
+    for (const r of [...after.values()].sort((a, b) => (a.code < b.code ? -1 : 1))) {
       if (r.parentId && !after.has(r.parentId)) issues.push({ path: `${r.id}.parentId`, message: `要求 ${r.code} の親がありません。下の要求を先に移すか、一緒に削除してください` })
       const seen = new Set<string>()
       for (let at: RequirementView | undefined = r; at?.parentId; at = after.get(at.parentId)) {

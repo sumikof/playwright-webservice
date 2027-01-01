@@ -98,7 +98,7 @@ const MAX_ROWS = 20_000
 export const caseFilter = z.object({ q: z.string().max(200), verdicts: z.array(verdict), caseIds: z.array(uuid).max(MAX_ROWS) }).partial()
 const caseBatch = z
   .object({
-    creates: z.array(z.object({ id: uuid, afterId: uuid.nullable(), values }).extend(z.object(caseText).partial().shape)).default([]),
+    creates: z.array(z.object({ id: uuid, afterId: uuid.nullable(), values, generationId: uuid.optional().openapi({ description: '生成の条件から作ったケースのとき、その生成' }) }).extend(z.object(caseText).partial().shape)).default([]),
     updates: z.array(versioned.extend({ values: values.default({}) }).extend(z.object(caseText).partial().shape)).default([]),
     deletes: z.array(versioned).default([]),
   })

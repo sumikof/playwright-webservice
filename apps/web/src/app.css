@@ -216,3 +216,6 @@ pre { margin: 0; padding: 8px 10px; }
 .calc-args { padding: 2px 4px; border: 1px dashed var(--line-strong); border-radius: 4px; }
 .diff { display: grid; gap: 4px; } .diff table { width: auto; } .diff b { font-size: 12px; }
 .pad { padding: 8px 12px; } .scroll { max-height: 50vh; overflow: auto; } .check.block { display: flex; padding: 3px 0; } ul.plain { margin: 0; padding: 0; list-style: none; }
+.dialog.generate { width: min(1180px, 94vw); } .generate .scroll { max-height: 68vh; } .generate h3 { margin: 12px 0 4px; } .generate .list { width: auto; } .generate .list td { vertical-align: top; } .generate textarea { width: 220px; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line-strong); } .generate textarea.grow { width: 100%; }
+.generate em { color: var(--fail); font-style: normal; } .range { display: grid; gap: 4px; justify-items: end; } .range input { width: 120px; } .generate .options > div { left: 0; right: auto; max-height: 240px; overflow: auto; } .generate .short { width: 80px !important; }
+.base { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px 16px; } .base label { display: flex; gap: 8px; align-items: center; } .base span { width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .base input { flex: 1; min-width: 0; }

@@ -1,6 +1,9 @@
 import { createRoute, z } from '@hono/zod-openapi'
+import { type Generation, GENERATION_METHODS } from '@pws/shared'
+import * as generations from '../../service/generations.js'
 import * as quality from '../../service/quality.js'
-import { type App, body, ctxOf, idempotencyKey, listOf, name, ok, projectParam, uuid } from '../kit.js'
+import { type App, body, ctxOf, idempotencyKey, listOf, name, ok, projectParam, timestamp, uuid } from '../kit.js'
+import { cellValue } from './environments.js'
 
 const P = '/api/v1/projects/{pid}'
 const code = z.string().trim().regex(/^[\p{L}\p{N}_.-]{1,60}$/u, 'コードは、文字、数字と _ . - を使い、60文字以内で入力してください')
@@ -19,7 +22,36 @@ const requirementFields = z.object({ code, title: name, body: z.string().max(10_
 const conditionFields = z.object({ code, title: name, technique: z.string().trim().min(1).max(100).nullable(), requirementId: uuid.nullable(), specId: uuid.nullable(), excludedReason: reason })
 const verdict = z.enum(['PASS', 'FAIL', 'ERROR', 'SKIP', 'PENDING', 'REVIEW'])
 
+const column = z.string().min(1, '列を選んでください').max(100)
+const values = z.record(z.string().max(100), cellValue)
+const when = z.array(z.object({ column, values: z.array(cellValue).min(1, '値を選んでください').max(200) })).max(30)
+const common = { base: values, expectations: z.array(z.object({ when, set: values })).max(500), ignored: z.array(column).max(200) }
+const definition = z.discriminatedUnion('method', [
+  z.object({
+    ...common, method: z.enum(['boundary', 'equivalence', 'decision_table', 'all_combinations', 'pairwise']), gaps: z.boolean().optional(),
+    factors: z.array(z.object({ column, levels: z.array(z.object({ value: cellValue, label: z.string().max(100).optional(), invalid: z.boolean().optional() })).max(200) })).max(30),
+    exclusions: z.array(z.object({ when, reason: z.string().trim().min(1, '除外する理由を入力してください').max(500) })).max(200),
+  }),
+  z.object({
+    ...common, method: z.literal('state_transition'), length: z.union([z.literal(1), z.literal(2)]), undefined: z.boolean().optional(),
+    transitions: z.array(z.object({ from: z.string().trim().min(1).max(100), event: z.string().trim().min(1).max(100), to: z.string().trim().min(1).max(100) })).max(500), columns: z.object({ from: column, event: column, next: column.optional(), to: column }),
+  }),
+]).openapi('Generation')
+const seed = z.number().int().min(0).max(2_147_483_647)
+
 export function qualityRoutes(app: App): void {
+  const spec = projectParam.extend({ id: uuid })
+  app.openapi(createRoute({
+    method: 'post', path: `${P}/specs/{id}/generations`, summary: '条件からケースを作る。条件と除外を記録し、ケースは保存しない', request: { params: spec, body: body(z.object({ definition, seed })) },
+    responses: ok(z.object({
+      id: uuid, cases: z.array(z.object({ name: z.string(), values, undecided: z.boolean() })), excluded: z.array(z.object({ reason: z.string(), count: z.number() })), infeasible: z.array(z.string()), notes: z.array(z.string()),
+    })),
+  }), async (c) => { const { pid, id } = c.req.valid('param'); const input = c.req.valid('json'); return c.json(await generations.createGeneration(ctxOf(c), pid, id, { seed: input.seed, definition: input.definition as Generation }), 200) })
+  app.openapi(createRoute({
+    method: 'get', path: `${P}/specs/{id}/generations`, summary: 'これまでの生成の条件（新しい順に50件）。設計者以上', request: { params: spec },
+    responses: ok(listOf(z.object({ id: uuid, method: z.enum(GENERATION_METHODS), seed: z.number(), algorithmVersion: z.number(), definition, createdAt: timestamp, actor: z.string().nullable(), cases: z.number() }))),
+  }), async (c) => { const { pid, id } = c.req.valid('param'); return c.json({ items: await generations.listGenerations(ctxOf(c), pid, id) }, 200) })
+
   app.openapi(createRoute({ method: 'get', path: `${P}/requirements`, summary: '要求の一覧', request: { params: projectParam }, responses: ok(listOf(versioned.extend(requirementFields.shape))) }), async (c) =>
     c.json({ items: await quality.listRequirements(ctxOf(c), c.req.valid('param').pid) }, 200),
   )

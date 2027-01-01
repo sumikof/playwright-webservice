@@ -84,7 +84,7 @@ export function checkCase(def: Definition, targets: ReadonlyMap<string, Target>,
   const conditional = conditionalSteps(def.steps)
   for (const c of def.columns) {
     const issue = validateCell(values[c.key] ?? UNSET, ruleOf(c))
-    if (issue) add('error', c.key, issue === 'required' ? `${c.title}: 必須項目が未設定です` : `${c.title}: 値の形式が正しくありません`)
+    if (issue) add('error', c.key, issue === 'required' ? `${c.title}: 必須項目が未設定です` : issue === 'undecided' ? `${c.title}: 期待値が未確定です` : `${c.title}: 値の形式が正しくありません`)
   }
   const scope: Scope = { columns: def.columns, values, ...assets }
   for (const s of def.steps) {

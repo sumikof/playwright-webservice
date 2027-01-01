@@ -13,7 +13,7 @@ export const cellValue = z
     z.strictObject({ k: z.literal('boolean'), v: z.boolean() }),
     z.strictObject({ k: z.literal('date'), v: z.iso.date() }),
     z.strictObject({ k: z.literal('ref'), path: z.string().max(400).regex(/^[A-Za-z][\w-]*(\.[\w-]+)+$/) }),
-    z.strictObject({ k: z.literal('invalid'), raw: z.string().max(100_000), reason: z.enum(['number', 'boolean', 'date', 'select', 'ref']) }),
+    z.strictObject({ k: z.literal('invalid'), raw: z.string().max(100_000), reason: z.enum(['number', 'boolean', 'date', 'select', 'ref', 'undecided']) }),
   ])
   .openapi('CellValue') satisfies z.ZodType<CellValue>
 

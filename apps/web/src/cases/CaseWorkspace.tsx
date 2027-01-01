@@ -17,6 +17,7 @@ import { CsvTools } from './CsvTools'
 import { ResultPanel } from './ResultPanel'
 import { RunControls } from './RunControls'
 import { useRunEvents } from './runEvents'
+import { Generate } from './Generate'
 import { type Edited, SpecTree } from './SpecTree'
 import { AddToPlan } from '../plans/AddToPlan'
 import { CaseConditions, LinkConditions, useLinks } from '../quality/LinkConditions'
@@ -147,6 +148,8 @@ function SpecCases({ projectId, spec, rowHeight, canEdit, role, tabs, onChanged,
   const [error, setError] = useState<unknown>()
   const [round, setRound] = useState(0)
   const [activeId, setActiveId] = useState<string>()
+  /** 生成した行と、その生成の条件。保存のときに一緒に記録する */
+  const [origins] = useState(() => new Map<string, string>())
   const columns = useMemo(() => caseColumns(spec.columns, RESULT_COLUMNS), [spec.columns])
 
   // 先頭から順に表示し、残りを裏で読み込む
@@ -198,9 +201,9 @@ function SpecCases({ projectId, spec, rowHeight, canEdit, role, tabs, onChanged,
           key={round} {...{ store, columns, rowHeight, canEdit, readConflicts, copyCells }} name={spec.name} settingsKey={`columns.${spec.id}`} filters={FILTERS}
           loading={progress ? `読み込み中 ${progress.done.toLocaleString()} / ${progress.total.toLocaleString()}件` : undefined}
           empty={canEdit ? '「行追加」か、Excelからの貼り付けでケースを追加できます' : 'ケースがまだありません'}
-          onSave={(pending, key) => saveCases(base, pending, key)} onSaved={() => { onChanged(); void refreshStates().catch(() => {}) }} onActive={setActiveId}
+          onSave={(pending, key) => saveCases(base, pending, key, origins)} onSaved={() => { onChanged(); void refreshStates().catch(() => {}) }} onActive={setActiveId}
           actions={(a) => hasRole(role, 'executor') && <RunControls {...{ projectId, rows, tick }} specId={spec.id} scenario={spec.kind === 'scenario'} actions={a} busy={progress !== null} />}
-          tools={(a) => <>{canEdit && <><AddToPlan projectId={projectId} actions={a} /><LinkConditions {...{ projectId, links }} specId={spec.id} actions={a} /></>}<CsvTools {...{ projectId, store, columns, dirty, canEdit }} specId={spec.id} actions={a} busy={progress !== null} /></>}
+          tools={(a) => <>{canEdit && <><AddToPlan projectId={projectId} actions={a} /><LinkConditions {...{ projectId, links }} specId={spec.id} actions={a} /><Generate {...{ projectId, store, origins }} spec={spec} active={active} actions={a} busy={progress !== null} /></>}<CsvTools {...{ projectId, store, columns, dirty, canEdit }} specId={spec.id} actions={a} busy={progress !== null} /></>}
         />
       </>}
       right={active ? <CaseDetail conditions={<CaseConditions links={links} caseId={active.id} />} projectId={projectId} columns={columns} row={active} canEdit={canEdit} onEdit={(col, value) => store.edit('セルの編集', [{ id: active.id, col, value }])} /> : none}
