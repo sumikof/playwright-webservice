@@ -7,7 +7,6 @@ import { endpointClient } from '../service/environments.js'
 import { AppError } from '../service/errors.js'
 import { loadTargets } from '../service/preflight.js'
 import { observe, readState, type Wanted } from '../service/state.js'
-import { evaluateRule } from '../verify/evaluate.js'
 import { buildInput } from '../verify/input.js'
 import { type Attempt, limit, type StepRow } from './attempt.js'
 import type { EngineDeps } from './engine.js'
@@ -113,7 +112,7 @@ export async function evaluateWait(tx: Tx, deps: EngineDeps, a: Attempt, step: S
       else if (r.outcome !== 'ok') results.set(row, { met: false, evidence: { message: `照会できません。続けて試します（${await a.mask(r.message)}）` }, again: timing.statePoll })
       else {
         const found = { rows: r.rows, rowCount: r.rowCount }
-        const verdict = evaluateRule(check.until as Rule, await a.resolverWith(step, found))
+        const verdict = await a.judge(step, check.until as Rule, found)
         const met = verdict.verdict === 'PASS'
         results.set(row, { met, evidence: await a.mask({ message: verdict.reason || `${r.rowCount}件`, output: limit(found) }), again: timing.statePoll })
         if (met) output = found

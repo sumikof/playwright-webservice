@@ -53,12 +53,31 @@ export function conditionalSteps(steps: readonly Pick<StepDef, 'key' | 'after'>[
   return new Set(steps.map((s) => s.key).filter(visit))
 }
 
-export const mapRule = (rule: Rule, fn: (b: Binding) => Binding): Rule => {
-  if ('all' in rule) return { all: rule.all.map((r) => mapRule(r, fn)) }
-  if ('any' in rule) return { any: rule.any.map((r) => mapRule(r, fn)) }
-  if ('not' in rule) return { not: mapRule(rule.not, fn) }
-  return { ...rule, actual: fn(rule.actual), ...(rule.expected && { expected: fn(rule.expected) }), ...(rule.to && { to: fn(rule.to) }) }
+/** 計算の中の値も置き換える */
+export const mapBinding = (b: Binding, fn: (b: Binding) => Binding): Binding => (b.from === 'calc' ? { ...b, args: b.args.map((a) => mapBinding(a, fn)) } : fn(b))
+
+/** 条件の中の値の指定を、計算のまとまりごとに渡す。inRow は、明細の各行を調べる条件の中 */
+export function mapRuleValues(rule: Rule, fn: (b: Binding, inRow: boolean) => Binding, inRow = false): Rule {
+  const visit = (r: Rule): Rule => mapRuleValues(r, fn, inRow)
+  const at = (b: Binding): Binding => fn(b, inRow)
+  if ('all' in rule) return { all: rule.all.map(visit) }
+  if ('any' in rule) return { any: rule.any.map(visit) }
+  if ('not' in rule) return { not: visit(rule.not) }
+  if ('each' in rule) return { ...rule, of: at(rule.of), rule: mapRuleValues(rule.rule, fn, true) }
+  if ('set' in rule) return { ...rule, actual: at(rule.actual), list: rule.list.map(at) }
+  if ('registered' in rule) return { ...rule, args: Object.fromEntries(Object.entries(rule.args).map(([k, b]) => [k, at(b)])) }
+  if ('rows' in rule) {
+    const e = rule.expected
+    const expected = e.from === 'shared' ? { ...e, ...(e.match && { match: { ...e.match, value: at(e.match.value) } }) }
+      : e.from === 'table' ? { ...e, rows: e.rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, b]) => [k, at(b)]))) } : at(e)
+    return { ...rule, actual: at(rule.actual), expected }
+  }
+  return { ...rule, actual: at(rule.actual), ...(rule.expected && { expected: at(rule.expected) }), ...(rule.to && { to: at(rule.to) }), ...(rule.list && { list: rule.list.map(at) }) }
 }
+/** 固定値と参照を置き換える。行の値(row.<列>)は、そのまま残す */
+export const mapRule = (rule: Rule, leaf: (b: Binding) => Binding): Rule => mapRuleValues(rule, (b, inRow) => mapBinding(b, (x) => (inRow && isRowRef(x) ? x : leaf(x))))
+/** 明細の各行を調べる条件の中だけで使える参照 */
+export const isRowRef = (b: Binding): boolean => b.from === 'ref' && b.path.startsWith('row.')
 
 export const mapWait = (rule: WaitRule, fn: (c: WaitCheck) => WaitCheck): WaitRule =>
   'all' in rule ? { all: rule.all.map((r) => mapWait(r, fn)) } : 'any' in rule ? { any: rule.any.map((r) => mapWait(r, fn)) } : fn(rule)
@@ -93,15 +112,16 @@ export function lastDay(def: Definition, values: readonly unknown[] = []): numbe
 }
 
 /** 工程の中のすべての値の指定を置き換える */
-export function mapBindings(step: StepDef, fn: (b: Binding) => Binding): StepDef {
+export function mapBindings(step: StepDef, leaf: (b: Binding) => Binding): StepDef {
+  const fn = (b: Binding): Binding => mapBinding(b, leaf)
   const inputs = (i: Record<string, Binding>): Record<string, Binding> => Object.fromEntries(Object.entries(i).map(([k, b]) => [k, fn(b)]))
-  const base = { ...step, assertions: step.assertions.map((a) => ({ ...a, rule: mapRule(a.rule, fn) })) }
+  const base = { ...step, assertions: step.assertions.map((a) => ({ ...a, rule: mapRule(a.rule, leaf) })) }
   switch (base.kind) {
     case 'operation':
     case 'procedure': return { ...base, inputs: inputs(base.inputs) }
     case 'set_variable': return { ...base, set: base.set.map((v) => ({ ...v, value: fn(v.value) })) }
-    case 'branch': return { ...base, cases: base.cases.map((c) => ({ ...c, when: mapRule(c.when, fn) })) }
-    case 'wait': return { ...base, condition: mapWait(base.condition, (c) => (c.kind === 'query' ? { ...c, inputs: inputs(c.inputs), until: mapRule(c.until, fn) } : c.kind === 'signal' ? { ...c, key: fn(c.key) } : c)) }
+    case 'branch': return { ...base, cases: base.cases.map((c) => ({ ...c, when: mapRule(c.when, leaf) })) }
+    case 'wait': return { ...base, condition: mapWait(base.condition, (c) => (c.kind === 'query' ? { ...c, inputs: inputs(c.inputs), until: mapRule(c.until, leaf) } : c.kind === 'signal' ? { ...c, key: fn(c.key) } : c)) }
     case 'verify':
     case 'manual': return base
   }
@@ -166,11 +186,11 @@ export function expand(def: Definition, procedures: ReadonlyMap<string, Procedur
   return { definition: { ...def, steps }, issues }
 }
 
-const isSecretConstant = (b: Binding): boolean => !!b.sensitive && b.from === 'const' && !['ref', 'unset', 'null', 'empty'].includes(b.value.k)
+const isSecretConstant = (b: Binding): boolean => !!b.sensitive && (b.from === 'calc' ? b.args.some((a) => isSecretConstant({ ...a, sensitive: true })) : b.from === 'const' && !['ref', 'unset', 'null', 'empty'].includes(b.value.k))
 
 /** 共通手順の中の参照を、呼び出し元から見た参照に直す */
 function rebind(b: Binding, prefix: string, inputs: Record<string, Binding>, columns: ReadonlyMap<string, ColumnDef>, days: number): Binding {
-  const path = b.from === 'ref' ? b.path : b.value.k === 'ref' ? b.value.path : undefined
+  const path = b.from === 'ref' ? b.path : b.from === 'const' && b.value.k === 'ref' ? b.value.path : undefined
   if (path === undefined) return b
   const [head, name = ''] = path.split('.')
   if (head === 'steps') return { ...b, from: 'ref', path: `steps.${prefix}/${path.slice(6)}` }

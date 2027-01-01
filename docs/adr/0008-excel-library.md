@@ -1,6 +1,6 @@
 # ADR-0008: Excel ファイルの読み書き
 
-- 状態: **提案**（利用者の判断待ち。[Q-15](../open-issues.md)） / 2027-01-01 / 実証: [spikes/excel](../../spikes/excel)
+- 状態: **採用**（利用者が 2027-01-01 に承認。[Q-15](../open-issues.md)） / 実証: [spikes/excel](../../spikes/excel)
 
 F10 は、空・NULL・先頭ゼロ・機密・式注入・危険な ZIP への対応を求める。Excel ファイル（xlsx）は、XML を ZIP にまとめたものである。
 

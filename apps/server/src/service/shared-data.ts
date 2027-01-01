@@ -136,12 +136,13 @@ export async function listSharedUsages({ db, actor }: Ctx, projectId: string, id
   await requireRole(db, actor, projectId, 'viewer')
   const [set] = await db.select({ code: sharedDataSet.code }).from(sharedDataSet).where(and(eq(sharedDataSet.projectId, projectId), eq(sharedDataSet.id, id)))
   if (!set) throw notFound()
-  const like = `%"shared.${set.code.replace(/[\\%_]/g, '\\$&')}.%`
+  // 明細の期待では、行と列を付けずに "shared.<コード>" と書く
+  const pattern = `"shared\\.${set.code}[."]`
   const { rows } = await db.execute<{ id: string; kind: SpecKind; code: string; name: string; inSteps: boolean; cases: number }>(sql`
     select * from (
       select s.id, s.kind, s.code, s.name,
-        exists (select 1 from test_step t left join assertion d on d.step_id = t.id where t.spec_id = s.id and (t.config::text like ${like} or to_jsonb(d)::text like ${like})) as "inSteps",
-        (select count(*)::int from test_case c where c.spec_id = s.id and c.deleted_at is null and c."values"::text like ${like}) as cases
+        exists (select 1 from test_step t left join assertion d on d.step_id = t.id where t.spec_id = s.id and (t.config::text ~ ${pattern} or to_jsonb(d)::text ~ ${pattern})) as "inSteps",
+        (select count(*)::int from test_case c where c.spec_id = s.id and c.deleted_at is null and c."values"::text ~ ${pattern}) as cases
       from test_spec s where s.project_id = ${projectId} and s.archived_at is null) x
     where x."inSteps" or x.cases > 0 order by x.code`)
   return rows

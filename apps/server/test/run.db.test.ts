@@ -688,3 +688,61 @@ describe('レビューで見つかった誤り', () => {
     expect((await s.states()).get(ids[0]!).latest).toBe('PASS')
   })
 })
+
+describe('拡張した検証', () => {
+  const check = (name: string, rule: object) => ({ name, enabled: true, rule })
+  const value = (v: string) => ({ from: 'const', value: { k: 'number', v } })
+  const lines = [{ customer: 'A', qty: 2 }, { customer: 'B', qty: 5 }]
+  const verified = async (rules: object[], rows: object[] = lines, shared?: (s: Awaited<ReturnType<typeof setup>>) => Promise<unknown>) => {
+    const others = api.behaviour.query
+    api.behaviour.query = (id, p) => (id === 'orders' ? rows : others(id, p))
+    const s = await setup()
+    await shared?.(s)
+    const steps = [s.steps[0], { ...s.steps[1], assertions: rules }] as object[]
+    const saved = await s.p.designer.put(`${s.base}/definition`, { columns, steps }, 2)
+    if (saved.status !== 200) return { s, issues: saved.body.error.issues as { path: string; message: string }[] }
+    const [id] = await s.addCases(ok('A', '7')) as [string]
+    expect((await s.run([id])).status).toBe(200)
+    await drain()
+    return { s, id, results: (await s.attempt(id)).steps[1].assertions }
+  }
+  const match = (customer: object) => ({ rows: 'equal', actual: ref('steps.db.rows'), columns: [{ actual: 'customer', expected: 'customer', key: true }, { actual: 'qty', expected: 'qty' }], expected: { from: 'shared', path: 'shared.lines', match: { column: 'case', value: customer } } })
+  const addLines = async ({ p }: Awaited<ReturnType<typeof setup>>): Promise<void> => {
+    const set = `${p.base}/shared-data/${(await p.designer.post(`${p.base}/shared-data`, { code: 'lines', name: '期待する明細' })).body.id}`
+    await p.designer.patch(set, 1, { columns: [['case', 'text'], ['customer', 'text'], ['qty', 'number']].map(([key, type]) => ({ key, title: key, type, required: false, sensitive: false })) })
+    const row = (key: string, c: string, qty: string) => ({ id: randomUUID(), key, environmentId: null, values: { case: text('A'), customer: text(c), qty: { k: 'number', v: qty } } })
+    expect((await p.designer.batch(`${set}/rows/batchUpdate`, { creates: [row('1', 'B', '4'), row('2', 'A', '2')], updates: [], deletes: [] })).status).toBe(200)
+  }
+  it('明細・集計・各行・登録済みの検証を、照会の結果に使える', async () => {
+    const { s, results } = await verified([
+      check('合計', { op: 'eq', actual: { from: 'calc', fn: 'sum', args: [ref('steps.db.rows.*.qty')] }, expected: ref('input.qty') }),
+      check('各行', { each: 'every', of: ref('steps.db.rows'), rule: { all: [{ op: 'gte', actual: ref('row.qty'), expected: value('1') }, { op: 'in', actual: ref('row.customer'), list: [{ from: 'const', value: text('A') }, { from: 'const', value: text('B') }] }] } }),
+      check('得意先', { set: 'equal', actual: ref('steps.db.rows.*.customer'), list: [{ from: 'const', value: text('B') }] }),
+      check('税額', { registered: 'consumptionTax', args: { net: value('1005'), rate: value('10'), rounding: { from: 'const', value: text('切捨て') }, tax: value('100') } }),
+      check('明細', match(ref('input.customer'))),
+    ], lines, addLines)
+    expect(results.map((r: { name: string; verdict: string }) => [r.name, r.verdict])).toEqual([['合計', 'PASS'], ['各行', 'PASS'], ['得意先', 'FAIL'], ['税額', 'PASS'], ['明細', 'FAIL']])
+    expect(results[2].reason).toBe('余分な値: 「A」')
+    expect(results[4].actual).toEqual({ rows: 2, missing: [], extra: [], different: [{ row: 'customer=B', column: 'qty', expected: '4', actual: '5' }] })
+    // 行を指定しない参照でも、使った共通データの版を固定し、利用箇所に示す
+    const set = (await s.p.viewer.get(`${s.p.base}/shared-data`)).body.items[0].id
+    expect((await s.p.viewer.get(`${s.p.base}/shared-data/${set}/usages`)).body.items).toMatchObject([{ inSteps: true }])
+    const frozen = await sql('select r.content from attempt_asset a join asset_revision r on r.id = a.revision_id where r.asset_type = $1 and r.asset_id = $2', ['shared_data', set])
+    expect(frozen).toHaveLength(1)
+  })
+  it('誤った条件は、保存のときに場所を示して拒否する', async () => {
+    const at = async (rule: object): Promise<string[] | undefined> => (await verified([check('x', rule)])).issues?.map((i) => i.message)
+    expect(await at({ op: 'in', actual: ref('input.customer'), list: [] })).toEqual(['候補の値を追加してください'])
+    expect(await at({ ...match(ref('input.customer')), columns: [{ actual: 'qty', expected: 'qty' }] })).toEqual([expect.stringContaining('行を対応付ける列')])
+    expect(await at({ op: 'eq', actual: ref('row.qty'), expected: value('1') })).toEqual(['row.qty は参照できません'])
+    expect(await at({ op: 'eq', actual: { from: 'calc', fn: 'div', args: [value('1')] }, expected: value('1') })).toEqual(['計算に使う値の数が正しくありません'])
+    expect(await at({ registered: 'nothing', args: {} })).toEqual(['検証 nothing は登録されていません'])
+  })
+  it('共通データがなければ、送る前に示す', async () => {
+    const s = await setup()
+    await s.p.designer.put(`${s.base}/definition`, { columns, steps: [s.steps[0], { ...s.steps[1], assertions: [check('明細', match(ref('input.customer')))] }] }, 2)
+    const [id] = await s.addCases(ok('A')) as [string]
+    expect((await s.run([id])).body.error.issues[0].message).toContain('共通データ lines がありません')
+    expect(submits()).toHaveLength(0)
+  })
+})

@@ -18,7 +18,7 @@ import { type Assets, checkCase, checkSetup, type Finding, loadAssets, loadTarge
 import { freeze, lockRevisions } from './revisions.js'
 import { definitionHash, loadExpanded, lockProcedures } from './specs.js'
 import { planDates, refreshBusinessDate } from './dates.js'
-import { operationsIn } from './steps.js'
+import { operationsIn, rulesIn, rulesOf } from './steps.js'
 
 export interface StartInput {
   specId: string
@@ -287,7 +287,9 @@ export async function getAttempt({ db, actor }: Ctx, projectId: string, id: stri
 
 const neededOutputs = (def: Definition, key: string): string[] => {
   const found = [...JSON.stringify(def.steps).matchAll(/"path":"steps\.([\w/-]+)\.([^"]+)"/g)]
-  return [...new Set(found.filter((m) => m[1] === key).map((m) => m[2]!))]
+  // 明細は人が入力できないため求めない。使う検証は「取得できない」としてエラーになる
+  const tables = def.steps.flatMap(rulesOf).flatMap(rulesIn).flatMap((r) => ('each' in r ? [r.of] : 'rows' in r || 'set' in r ? [r.actual] : [])).map((b) => (b.from === 'ref' ? b.path : ''))
+  return [...new Set(found.filter((m) => m[1] === key && !m[2]!.includes('*') && !tables.includes(`steps.${m[1]}.${m[2]}`)).map((m) => m[2]!))]
 }
 
 export interface ArtifactFile { name: string; contentType: string; sizeBytes: number; sha256: string; body: ReadableStream<Uint8Array> }

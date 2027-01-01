@@ -9,7 +9,7 @@ const out: Binding = { from: 'ref', path: 'steps.s.v' }
 /** 実測値は工程の出力(JSON)、期待値はセルの値として比べる */
 const run = (op: CompareOp, actual: unknown, expected?: CellValue, options?: CompareOptions, to?: CellValue): Outcome =>
   evaluateRule(
-    { op, actual: out, ...(expected && { expected: val(expected) }), ...(to && { to: val(to) }), ...(options && { options }) } as Check,
+    { op, actual: out, ...(expected && (op === 'in' ? { list: [val(expected)] } : { expected: val(expected) })), ...(to && { to: val(to) }), ...(options && { options }) } as Check,
     (b) => resolveBinding(b, scope({ outputs: { s: actual === undefined ? {} : { v: actual } } })),
   )
 const text = (v: string): CellValue => ({ k: 'text', v })

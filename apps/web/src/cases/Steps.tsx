@@ -3,8 +3,8 @@ import { type ReactNode, useMemo, useState } from 'react'
 import type { Issue } from '../api'
 import { ErrorNote } from '../form'
 import { BindingField, EMPTY, type Source } from './BindingField'
-import { CheckFields, shortName } from './CheckFields'
-import { type Catalog, type Contracts, columnType, inputsOf, outputsOf, useCatalog, useContracts } from './contracts'
+import { CheckFields, firstOutput, shortName } from './CheckFields'
+import { type Catalog, type Contracts, columnType, inputsOf, outputsOf, tableSources, useCatalog, useContracts } from './contracts'
 import { branches, FlowChart } from './FlowChart'
 import { addOperation, OperationPicker, SIDE_EFFECT, uniqueKey } from './OperationPicker'
 import { BranchEditor, DeadlineField, lacksBranch, ManualEditor, moveStep, newStep, Order, ProcedureEditor, procedureOutputs, type Procedures, removeStep, renameBranch, useProcedures, WaitEditor } from './StepKinds'
@@ -100,7 +100,8 @@ function sourcesFor(def: Definition, catalog: Catalog, contracts: Contracts | un
     if (s.kind === 'procedure') return procedureOutputs(procedures?.specs.get(s.procedureId)).map((v) => ({ group, path: `steps.${s.key}.${v}`, label: `${s.name} › ${v}`, type: 'text' }))
     const query = s.kind === 'wait' ? waitChecks(s.condition).find((c) => c.kind === 'query')?.operationId : undefined
     const op = catalog.operations.find((o) => o.id === (s.kind === 'operation' ? s.operationId : query))
-    return op ? outputsOf(op.kind, contracts?.get(op.id) ?? []).map((f) => ({ group, path: `steps.${s.key}.${f.path}`, label: `${s.name} › ${f.label}`, type: columnType(f).type })) : []
+    const list = op ? contracts?.get(op.id) ?? [] : []
+    return op ? [...outputsOf(op.kind, list).filter((f) => f.type !== 'array').map((f) => ({ group, path: `steps.${s.key}.${f.path}`, label: `${s.name} › ${f.label}`, type: columnType(f).type })), ...tableSources(op.kind, list, `steps.${s.key}`, group, `${s.name} › `)] : []
   }).reverse()
   const run = [...Object.entries(RUN_BUILTINS).map(([k, label]) => ({ group: '実行ごとの値', path: `run.${k}`, label, type: 'text' as const })), ...[...variablesIn(before)].map((v) => ({ group: '実行ごとの値', path: `run.${v}`, label: v, type: 'text' as const }))]
   const days = kind === 'integration' ? [] : Array.from({ length: Math.max(3, lastDay(def) ?? 0) + 1 }, (_, d): Source => ({ group: '業務日付', path: `day.${d}`, label: d === 0 ? 'D0（開始日）の業務日付' : `D${d} の業務日付`, type: 'date' }))
@@ -159,7 +160,7 @@ function Step({ projectId, specId, kind, def, catalog, contracts, procedures, in
         </table>
       )}
       <button type="button" onClick={() => {
-        const first = after.find((s) => s.path.startsWith('steps.'))
+        const first = firstOutput(after)
         onChange({ ...step, assertions: [...step.assertions, { name: first ? shortName(first) : '確認', enabled: true, rule: { op: 'eq', actual: { from: 'ref', path: first?.path ?? 'run.id' }, expected: EMPTY } }] })
       }}>＋ 検証</button>
       </>}

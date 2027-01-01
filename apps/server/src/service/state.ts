@@ -96,7 +96,7 @@ async function query(ctx: Access, source: Source, date: string | undefined): Pro
 
 const resolveInput = (b: Binding, date: string | undefined): { state: 'ok'; value: Exclude<CellValue, { k: 'ref' }>; sensitive: boolean } | { state: 'missing'; message: string } => {
   if (b.from === 'const' && b.value.k !== 'ref') return { state: 'ok', value: b.value, sensitive: false }
-  const path = b.from === 'ref' ? b.path : b.value.k === 'ref' ? b.value.path : ''
+  const path = b.from === 'ref' ? b.path : b.from === 'const' && b.value.k === 'ref' ? b.value.path : ''
   if (date && path === 'target.date') return { state: 'ok', value: { k: 'date', v: date }, sensitive: false }
   if (date && path === 'target.ymd') return { state: 'ok', value: { k: 'text', v: date.replaceAll('-', '') }, sensitive: false }
   return { state: 'missing', message: '使えるのは、固定の値と、対象の業務日付だけです' }

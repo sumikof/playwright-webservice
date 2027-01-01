@@ -125,13 +125,27 @@ function Checks({ projectId, attempt, canRun, onChanged }: { projectId: string; 
           <thead><tr><th>判定</th><th>工程</th><th>検証</th><th>期待値</th><th>実測値</th><th>理由</th></tr></thead>
           <tbody>{attempt.steps.flatMap((s) => s.assertions.map((a, i) => (
             <tr key={`${s.id}/${i}`} className={a.verdict === 'FAIL' || a.verdict === 'ERROR' ? 'bad' : ''}>
-              <td><VerdictBadge verdict={a.verdict} /></td><td>{s.name}</td><td>{a.name}</td><td className="val">{show(a.expected)}</td><td className="val">{show(a.actual)}</td><td>{a.verdict === 'PASS' ? '' : a.reason}</td>
+              <td><VerdictBadge verdict={a.verdict} /></td><td>{s.name}</td><td>{a.name}</td><td className="val">{show(a.expected)}</td><td className="val">{isDiff(a.actual) ? <RowsDiff diff={a.actual} /> : show(a.actual)}</td><td>{a.verdict === 'PASS' ? '' : a.reason}</td>
             </tr>
           )))}</tbody>
         </table>
       ) : <p className="muted">{attempt.finishedAt ? '検証した項目はありません' : unfinished(attempt)}</p>}
     </>
   )
+}
+
+interface Diff { rows: number; missing: Record<string, unknown>[]; extra: Record<string, unknown>[]; different: { row: string; column: string; expected: unknown; actual: unknown }[] }
+const isDiff = (v: unknown): v is Diff => typeof v === 'object' && v !== null && 'missing' in v && 'different' in v
+/** 明細の差を、足りない行・余分な行・違う値に分けて示す */
+function RowsDiff({ diff }: { diff: Diff }): ReactNode {
+  const table = (title: string, rows: Record<string, unknown>[]): ReactNode => rows.length > 0 && <div><b>{title}</b><table><thead><tr>{Object.keys(rows[0]!).map((k) => <th key={k}>{k}</th>)}</tr></thead>
+    <tbody>{rows.map((r, i) => <tr key={i}>{Object.entries(r).map(([k, v]) => <td key={k}>{show(v)}</td>)}</tr>)}</tbody></table></div>
+  return <div className="diff">
+    <span>{diff.rows}行</span>
+    {diff.different.length > 0 && <div><b>違う値</b><table><thead><tr><th>行</th><th>列</th><th>期待</th><th>実測</th></tr></thead><tbody>{diff.different.map((d, i) => <tr key={i}><td>{d.row}</td><td>{d.column}</td><td>{show(d.expected)}</td><td>{show(d.actual)}</td></tr>)}</tbody></table></div>}
+    {table('足りない行', diff.missing)}{table('余分な行', diff.extra)}
+    {[diff.missing, diff.extra, diff.different].some((l) => l.length === 100) && <small className="muted">それぞれ先頭の100件を示しています</small>}
+  </div>
 }
 
 export function ErrorBox({ projectId, step, enabled, onChanged }: { projectId: string; step: Step; enabled: boolean; onChanged: () => void }): ReactNode {

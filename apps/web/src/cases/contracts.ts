@@ -1,6 +1,7 @@
 import { type ColumnDef, type ColumnType, type StepDef, waitChecks } from '@pws/shared'
 import { useCallback, useMemo } from 'react'
 import { api } from '../api'
+import type { Source } from './BindingField'
 import { useLoad } from '../useLoad'
 
 export interface Operation {
@@ -34,10 +35,25 @@ export const outputsOf = (kind: Operation['kind'], contracts: readonly Contract[
         ...union(contracts.map((c) => fields((c.outputSchema as Schema).items))).map((f) => ({ ...f, path: `rows.0.${f.path}`, label: `1行目の${f.label}` })),
       ]
 
+/** 明細(行の配列)と、その列 */
+export interface Table { path: string; label: string; columns: Field[] }
+export const tablesOf = (kind: Operation['kind'], contracts: readonly Contract[]): Table[] => {
+  const columns = (pick: (s: Schema) => Schema | undefined): Field[] => union(contracts.map((c) => fields(pick(c.outputSchema as Schema)?.items)))
+  if (kind === 'query') return [{ path: 'rows', label: '明細', columns: columns((s) => s) }]
+  const arrays = outputsOf(kind, contracts).filter((f) => f.type === 'array')
+  const dig = (path: string) => (s: Schema): Schema | undefined => path.split('.').reduce<Schema | undefined>((at, k) => at?.properties?.[k], s)
+  return arrays.map((f) => ({ path: f.path, label: f.label, columns: columns(dig(f.path)) }))
+}
+
 export const columnType = (f: Field): Pick<ColumnDef, 'type' | 'options'> => {
   const type: ColumnType = f.options ? 'select' : f.date ? 'date' : f.type === 'number' || f.type === 'integer' ? 'number' : f.type === 'boolean' ? 'boolean' : 'text'
   return { type, ...(f.options && { options: f.options }) }
 }
+
+export const tableSources = (kind: Operation['kind'], contracts: readonly Contract[], at: string, group: string, prefix = ''): Source[] => tablesOf(kind, contracts).flatMap((t): Source[] => {
+  const columns = t.columns.map((c) => ({ path: c.path, label: c.label, type: columnType(c).type }))
+  return [{ group, path: `${at}.${t.path}`, label: `${prefix}${t.label}（すべての行）`, type: 'text', columns }, ...columns.map((c): Source => ({ group, path: `${at}.${t.path}.*.${c.path}`, label: `${prefix}${t.label}の全行の ${c.label}`, type: c.type, list: true }))]
+})
 
 export interface Catalog { operations: Operation[]; systems: { id: string; name: string }[] }
 export const useCatalog = (projectId: string) => useLoad(useCallback(async (signal: AbortSignal): Promise<Catalog> => {

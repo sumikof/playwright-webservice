@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test'
 
+test.describe.configure({ mode: 'serial' })
+
 test('操作を選ぶだけで、列・割当・検証ができ、条件を変えて保存できる', async ({ page }) => {
   await page.goto('/#integration')
   await page.getByRole('button', { name: '＋仕様' }).click()
@@ -46,4 +48,34 @@ test('操作を選ぶだけで、列・割当・検証ができ、条件を変�
   await page.getByRole('tab', { name: '列の定義' }).click()
   await expect(page.getByLabel('1列目の参照名')).toHaveValue('customer')
   await expect(page.getByLabel('3列目の参照名')).toHaveValue('exp_message')
+})
+
+test('明細の比較・計算・組合せを、画面で組み立てて保存できる', async ({ page }) => {
+  await page.goto('/#integration')
+  await page.getByRole('treeitem', { name: /手順の試験/ }).click()
+  await page.getByRole('tab', { name: '手順と検証' }).click()
+  await page.getByRole('button', { name: '受注を照会する', exact: true }).click()
+  const field = (name: string) => page.getByLabel(name, { exact: true })
+  await field('検証1の条件').selectOption('明細どうしを比べる')
+  await expect(field('検証1の実測の明細')).toHaveValue('steps.orders.rows')
+  await field('検証1の期待する明細の種類').selectOption('ここに書く')
+  await expect(field('検証1の1列目で対応付ける')).toBeChecked()
+  await field('検証1の期待の1行目のqtyの固定値').fill('3')
+  await page.getByRole('button', { name: '＋ 検証', exact: true }).click()
+  await field('検証2の実測値').selectOption('計算する…')
+  await field('検証2の実測値の計算').selectOption('合計')
+  await field('検証2の実測値の計算の値1').selectOption({ label: '受注を照会する › 明細の全行の qty' })
+  await page.getByRole('button', { name: '検証2の実測値の計算の値2を削除' }).click()
+  await field('検証2の条件').selectOption('条件を組み合わせる')
+  await field('検証2の組合せ方').selectOption('どれかを満たす')
+  await field('検証2の2番目の条件').selectOption('候補のどれか')
+  await field('検証2の2番目の候補1の固定値').fill('1')
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT, fullPage: true })
+  await page.getByRole('button', { name: '手順と列を保存' }).click()
+  await expect(page.getByRole('button', { name: '手順と列を保存' })).toBeDisabled()
+  await page.reload()
+  await page.getByRole('tab', { name: '手順と検証' }).click()
+  await page.getByRole('button', { name: '受注を照会する', exact: true }).click()
+  await expect(field('検証1の期待の1行目のqtyの固定値')).toHaveValue('3')
+  await expect(field('検証2の1番目の実測値の計算')).toHaveValue('sum')
 })
