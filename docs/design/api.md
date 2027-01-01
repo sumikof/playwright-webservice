@@ -1,7 +1,7 @@
 # REST API 設計
 
 - 対象: A05、F12 / 作成: Phase 0
-- **実装済み: 認証、利用者、プロジェクト、所属、個人設定**、環境、接続先、環境別の値、秘密値、操作の目録と同期、フォルダ、テスト仕様、列の定義、ケース、共通データ、変更履歴、手順と検証、実行前検査、実行・取消・結果の確定・通知・証跡（Phase 1 の単位 1-1〜1-6）。一覧の他のAPIは設計で、各単位で実装する。
+- **実装済み: 認証、利用者、プロジェクト、所属、個人設定**、環境、接続先、環境別の値、秘密値、操作の目録と同期、フォルダ、テスト仕様、列の定義、ケース、共通データ、変更履歴、手順と検証、実行前検査、実行・取消・結果の確定・通知・証跡（Phase 1）、Phase 2 の一覧のすべて。Phase 3 以降は設計だけ。
 - 契約の正本は、実装後は Zod 定義から生成する OpenAPI（`/api/openapi.json`）とする。
 
 ## 1. 共通規約
@@ -108,18 +108,35 @@
 
 `POST …/batches` で検索条件を指定する場合は、画面に表示した件数を `expectedCount` で送る。サーバーの件数と違えば 409 とし、意図しない全件実行を防ぐ。
 
-### Phase 2以降
+### Phase 2
+
+| メソッド | パス | 権限 | 内容 |
+|---|---|---|---|
+| GET POST PUT DELETE | `…/calendars` | V / A | 営業日カレンダー。使用中のものは消せない |
+| GET | `…/environments/{id}/state` | V | 業務日付とバッチの現在の状態、取得の方法 |
+| PUT DELETE | `…/environments/{id}/state/source` | A | 取得の方法（名前付きクエリ、または手動登録・通知） |
+| POST | `…/environments/{id}/state` `/state/refresh` | E | 手動の登録（トークン可）、今すぐ取得 |
+| POST | `…/environments/{id}/signals/{key}` | E | 外部通知の受信（トークン可）。`dedupeKey` が同じ二度目は無視 |
+| GET | `…/environments/{id}/signals` | V | 最近の通知 |
+| GET POST | `…/tokens` `…/tokens/{id}/revoke` | A | 発行・一覧・失効。本文は発行の応答でだけ返す |
+| POST | `…/batches/{id}/pause` `/resume`、`…/attempts/{id}/pause` `/resume` | E | 中断・再開 |
+| POST | `…/wait-conditions/{id}/confirm` | E | 人の確認 |
+| POST | `…/step-executions/{id}/accept-date` | E | 予定を過ぎた業務日付のまま続ける。理由が必須 |
+| GET | `…/attention` `…/open-scenarios` | V | 人の対応を待つ工程、終わっていないシナリオ |
+| GET POST PATCH | `…/plans` `…/plans/{id}` | V / D | 計画。環境は開始の前だけ変えられる |
+| GET POST | `…/plans/{id}/items` `/items/batchUpdate` | V / D | 対象の一覧と、追加・除外 |
+| POST | `…/plans/{id}/freeze` | D | 現在の内容を固定する。最初の1回で計画を開始 |
+| POST | `…/plans/{id}/check` | E | 実行する前に、固定した版の更新系の操作、実行済みの件数、日付の予定、設定の不足を返す |
+| POST | `…/plans/{id}/run` | E | 固定した版で実行する |
+| GET POST | `…/{specs・cases・shared-data}/{id}/revisions/{rev}` `/restore` | V（ケースと共通データは D）/ D | 過去の版の内容と、現在の内容としての復元（履歴は残る） |
+| GET | `…/specs/{id}/usages` `…/shared-data/{id}/usages` | V | 共通手順・共通データの利用箇所 |
+
+`GET …/batches` は `open=true` で終わっていないものだけを返し、`specKind`（仕様の種類）と `paused`（中断中の件数）を含む。APIトークンは通知と状態の登録だけに使え、ほかのAPIは拒む。
+
+### Phase 3以降
 
 | Phase | パス | 内容 |
 |---|---|---|
-| 2 | `…/calendars` `…/environments/{id}/state` | 営業日、環境状態の観測・手動登録 |
-| 2 | `…/attempts/{id}/pause` `/resume` | 中断・再開 |
-| 2 | `…/wait-conditions/{id}/confirm` | 手動確認 |
-| 2 | `…/environments/{id}/signals/{key}` | 外部通知の受信（トークン） |
-| 2 | `…/{asset}/{id}/revisions/{rev}` `/restore` | 旧版の参照、旧版を現在の内容として復元（履歴は残る） |
-| 2 | `…/{asset}/{id}/usages` | 利用箇所。共通データ・共通手順の変更前に影響を示す |
-| 2 | `…/tokens` | APIトークンの発行・一覧・失効（外部通知の受信に必要） |
-| 2 | `…/plans` `…/plans/{id}/items` | 計画の対象と版の固定（[Q-08](../open-issues.md)） |
 | 3 | `…/requirements` `…/conditions` `…/coverage` | 要求・観点・網羅性 |
 | 3 | `…/specs/{id}/generations` | ケース生成（`dryRun` で件数） |
 | 3 | `…/suites` `…/plans/{id}/progress` | スイート、進捗 |
