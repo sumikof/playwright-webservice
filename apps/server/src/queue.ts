@@ -19,6 +19,6 @@ export async function migrateQueue(connectionString: string): Promise<void> {
   await boss.stop({ graceful: false })
 }
 
-export const enqueueWith = (boss: PgBoss): Enqueue => async (tx, stepIds, afterSeconds = 0) => {
-  if (stepIds.length > 0) await boss.insert(STEP_QUEUE, stepIds.map((id) => ({ data: { id }, startAfter: afterSeconds })), { db: fromDrizzle(tx, sql) })
+export const enqueueWith = (boss: PgBoss): Enqueue => async (tx, stepIds, afterSeconds = 0, force = false) => {
+  if (stepIds.length > 0) await boss.insert(STEP_QUEUE, stepIds.map((id) => ({ data: { id, ...(force && { force }) }, startAfter: afterSeconds })), { db: fromDrizzle(tx, sql) })
 }

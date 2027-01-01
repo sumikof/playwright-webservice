@@ -104,7 +104,7 @@ export function assetRoutes(app: App): void {
       method: 'post', path: `${P}/specs/{id}/check`, summary: '実行前検査', request: { params: param, body: body(z.object({ environmentId: uuid, caseIds: z.array(uuid).min(1).max(MAX_ROWS), businessDate: z.iso.date().optional() })) },
       responses: ok(z.object({
         total: z.number(), runnable: z.number(), writes: z.array(z.object({ name: z.string(), unclassified: z.boolean() })), setup: z.array(finding),
-        dates: z.object({ businessDays: z.array(z.string()), plannedDays: z.array(z.string()) }).nullable(), cases: z.array(z.object({ id: uuid, findings: z.array(finding) })),
+        dates: z.object({ businessDays: z.array(z.string()), plannedDays: z.array(z.string()) }).nullable(), restored: z.number(), cases: z.array(z.object({ id: uuid, findings: z.array(finding) })),
       })),
     }),
     async (c) => {

@@ -1,9 +1,14 @@
 import { hasRole, ROLE_NAMES } from '@pws/shared'
 import { type ReactNode, useCallback, useEffect, useState } from 'react'
+import { AccountMenu } from './account/AccountMenu'
 import { ChangePassword, Login } from './account/Login'
+import { ssoResult } from './account/sso'
 import { Environments } from './admin/Environments'
 import { Members } from './admin/Members'
-import { ScenarioSettings, Tokens } from './admin/ScenarioSettings'
+import { Audit } from './admin/Audit'
+import { Retention } from './admin/Retention'
+import { ScenarioSettings } from './admin/ScenarioSettings'
+import { Tokens } from './admin/Tokens'
 import { SystemAdmin } from './admin/SystemAdmin'
 import { api, ApiError, type Me, onSessionLost, setCsrf, messageOf } from './api'
 import { CaseWorkspace } from './cases/CaseWorkspace'
@@ -48,6 +53,7 @@ export function App(): ReactNode {
   const [projectId, setProjectId] = usePersisted<string>('project', '')
 
   const [phone, setPhone] = useState(isPhone)
+  const [sso, setSso] = useState(ssoResult)
   const refresh = useCallback(() => loadSession().then(setSession), [])
   useEffect(() => {
     onSessionLost(() => setSession((s) => (s.state === 'signedOut' ? s : { state: 'signedOut', expired: s.state === 'ready' })))
@@ -76,7 +82,7 @@ export function App(): ReactNode {
 
   const shell = (children: ReactNode): ReactNode => <div className="app" data-theme={theme} data-density={density}>{children}</div>
   if (session.state === 'loading') return shell(<p className="empty">読み込んでいます…</p>)
-  if (session.state === 'signedOut') return shell(<Login expired={session.expired} onDone={refresh} />)
+  if (session.state === 'signedOut') return shell(<Login expired={session.expired} sso={sso} onDone={async () => { setSso(undefined); await refresh() }} />)
   if (session.state === 'failed') return shell(<main className="gate"><ErrorNote error={session.error} /><button onClick={() => void refresh()}>もう一度読み込む</button></main>)
 
   const { me } = session
@@ -95,6 +101,7 @@ export function App(): ReactNode {
   const project = me.projects.find((p) => p.id === projectId) ?? me.projects[0]
   const menu = MENU.filter(([id]) => id !== 'system' || me.isSystemAdmin)
   const content = (): ReactNode => {
+    if (page === 'system' && me.isSystemAdmin && id === 'audit') return <Audit />
     if (page === 'system' && me.isSystemAdmin) return <SystemAdmin onChanged={() => void refresh()} />
     if (!project) return <main className="page"><p className="empty">所属するプロジェクトがありません。管理者に追加を依頼してください</p></main>
     const common = { key: project.id, projectId: project.id, role: project.role, rowHeight: DENSITY[density] }
@@ -103,12 +110,15 @@ export function App(): ReactNode {
     if (page === 'plan') return <Plans {...common} planId={id} onSelect={open} />
     if (page === 'result') return <Results {...common} batchId={id} onSelect={open} />
     if (page === 'asset') return <Assets {...common} id={id} onSelect={open} />
+    if (id === 'audit' && hasRole(project.role, 'admin')) return <Audit key={project.id} projectId={project.id} />
     return (
       <main className="page">
         <h1>環境・設定</h1>
+        {hasRole(project.role, 'admin') && <p><a className="button" href="#settings/audit">監査ログを見る</a></p>}
         <Environments key={`e${project.id}`} projectId={project.id} role={project.role} />
         <ScenarioSettings key={`s${project.id}`} projectId={project.id} role={project.role} />
-        {hasRole(project.role, 'admin') && <Tokens key={`t${project.id}`} projectId={project.id} />}
+        {hasRole(project.role, 'admin') && <Retention key={`r${project.id}`} projectId={project.id} />}
+        <Tokens key={`t${project.id}`} projectId={project.id} role={project.role} />
         {hasRole(project.role, 'admin') && <Members key={project.id} projectId={project.id} onChanged={() => void refresh()} />}
       </main>
     )
@@ -143,11 +153,11 @@ export function App(): ReactNode {
           <summary>{me.displayName}</summary>
           <div className="popover">
             {project && <p className="muted">{ROLE_NAMES[project.role]}</p>}
-            <button onClick={() => setChanging(true)}>パスワードの変更</button>
-            <button onClick={() => void logout()}>ログアウト</button>
+            <AccountMenu me={me} onPassword={() => setChanging(true)} onLogout={() => void logout()} />
           </div>
         </details>
       </header>
+      {sso && <p className={`notice ${sso.ok ? '' : 'notice-warn'}`} role={sso.ok ? 'status' : 'alert'}><span>{sso.message}</span><button onClick={() => setSso(undefined)}>閉じる</button></p>}
       {content()}
     </>,
   )

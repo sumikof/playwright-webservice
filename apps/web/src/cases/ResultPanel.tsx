@@ -23,9 +23,9 @@ export interface Step {
   artifacts: Artifact[]
 }
 export interface Attempt {
-  id: string; attemptNo: number; status: AttemptStatus; verdict: Verdict; manualVerdict: Verdict | null; reviews: Review[]; failures: Failure[]; startedAt: string | null; finishedAt: string | null; environmentName: string; requestedBy: string; isLatest: boolean; steps: Step[]; variables: { name: string; value: CellValue }[]; intent: ControlIntent; businessDays: string[] | null; plannedDays: string[] | null
+  id: string; restored: boolean; keepEvidence: boolean; evidenceExpiresAt: string | null; attemptNo: number; status: AttemptStatus; verdict: Verdict; manualVerdict: Verdict | null; reviews: Review[]; failures: Failure[]; startedAt: string | null; finishedAt: string | null; environmentName: string; requestedBy: string; isLatest: boolean; steps: Step[]; variables: { name: string; value: CellValue }[]; intent: ControlIntent; businessDays: string[] | null; plannedDays: string[] | null
 }
-type Summary = Omit<Attempt, 'reviews' | 'failures' | 'steps' | 'isLatest' | 'variables' | 'intent' | 'businessDays' | 'plannedDays'>
+type Summary = Omit<Attempt, 'restored' | 'keepEvidence' | 'evidenceExpiresAt' | 'reviews' | 'failures' | 'steps' | 'isLatest' | 'variables' | 'intent' | 'businessDays' | 'plannedDays'>
 
 const TABS = ['期待値・実測値', '証跡', '判定・原因', '工程と送受信'] as const
 export const STATUS: Record<StepStatus, string> = {
@@ -66,16 +66,42 @@ export function useAttempt(projectId: string, attemptId: string | null, tick: nu
   return loaded
 }
 
+/** 1つの試行の中断・再開・取消 */
+export function useAttemptAction(projectId: string, attempt: Attempt | undefined, onChanged: () => void): { act: (action: 'pause' | 'resume' | 'cancel') => Promise<void>; busy: boolean; error: unknown } {
+  const [error, setError] = useState<unknown>()
+  const [busy, setBusy] = useState(false)
+  const act = async (action: 'pause' | 'resume' | 'cancel'): Promise<void> => {
+    if (action === 'cancel' && !confirm('この実行を取り消しますか？ 取り消した実行は再開できません。登録済みの業務データは戻りません')) return
+    const restored = action === 'resume' && attempt!.restored
+    if (restored && !confirm(`${RESTORED}\n\n確かめましたか？ 再開すると、残りの工程を順に送ります`)) return
+    setBusy(true)
+    setError(undefined)
+    try {
+      await api('POST', `/projects/${projectId}/attempts/${attempt!.id}/${action}`, restored ? { body: { confirmedRestored: true } } : {})
+      onChanged()
+    } catch (err) {
+      setError(err)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return { act, busy, error }
+}
+
 /** 1つの試行の結果 */
 export function AttemptResult({ tick, ...props }: Omit<AttemptTabsProps, 'loaded'> & { tick: number }): ReactNode {
-  return <AttemptTabs {...props} loaded={useAttempt(props.projectId, props.attemptId, tick)} />
+  const loaded = useAttempt(props.projectId, props.attemptId, tick)
+  const { data } = loaded
+  const { act, busy, error } = useAttemptAction(props.projectId, data ?? undefined, () => { loaded.reload(); props.onChanged() })
+  const paused = data && data.intent === 'PAUSE' && !data.finishedAt && hasRole(props.role, 'executor')
+  return <AttemptTabs {...props} loaded={loaded} control={paused && <div className="bar" role="group" aria-label="中断中の実行"><b>中断中</b><button className="primary" disabled={busy} onClick={() => void act('resume')}>この実行を再開</button><button disabled={busy} onClick={() => void act('cancel')}>この実行を取消</button><ErrorNote error={error} /></div>} />
 }
 
 interface AttemptTabsProps {
-  onWatch?: () => void
+  onWatch?: () => void; control?: ReactNode
   projectId: string; attemptId: string | null; role: ProjectRole; loaded: Loaded<Attempt | null>; onChanged: () => void; stale?: boolean; badge?: ReactNode; more?: { name: string; body: (openResult: () => void) => ReactNode }[]
 }
-export function AttemptTabs({ projectId, attemptId, role, loaded: { data, error, reload }, onChanged, stale = false, badge, more = [], onWatch }: AttemptTabsProps): ReactNode {
+export function AttemptTabs({ projectId, attemptId, role, loaded: { data, error, reload }, onChanged, stale = false, badge, more = [], onWatch, control }: AttemptTabsProps): ReactNode {
   const [tab, setTab] = useState<string>(TABS[0])
   const changed = (): void => { reload(); onChanged() }
   const files = data?.steps.flatMap((s) => s.artifacts.map((a) => ({ ...a, step: s.name }))) ?? []
@@ -85,12 +111,14 @@ export function AttemptTabs({ projectId, attemptId, role, loaded: { data, error,
     if (extra) return extra.body(() => setTab(TABS[0]))
     if (!attemptId) return NOT_RUN
     if (!data) return error ? <ErrorNote error={error} /> : <p className="empty">読み込んでいます…</p>
-    if (tab === '証跡') return <Evidence {...{ projectId, files, role }} finished={data.finishedAt !== null} />
+    if (tab === '証跡') return <Evidence {...{ projectId, files, role }} attempt={data} onChanged={changed} finished={data.finishedAt !== null} />
     if (tab === '判定・原因') return <Records {...{ projectId }} attempt={data} canRecord={hasRole(role, 'executor')} onChanged={changed} />
     return tab === '工程と送受信' ? <Steps attempt={data} /> : <Checks {...{ projectId }} canRun={hasRole(role, 'executor')} attempt={data} onChanged={changed} />
   }
   return (
     <div className="result">
+      {data?.restored && <p className="restored">{RESTORED}</p>}
+      {control}
       <div className="tabs" role="tablist" aria-label="結果の内容">
         {[...TABS, ...more.map((m) => m.name)].map((t) => <button key={t} role="tab" aria-selected={t === tab} onClick={() => setTab(t)}>{t}{t === '証跡' && files.length > 0 && `（${files.length}）`}{t === '判定・原因' && data && data.reviews.length + data.failures.length > 0 && `（${data.reviews.length + data.failures.length}）`}</button>)}
         {onWatch && data && <button className="link-tab" onClick={onWatch}>進行状況を開く →</button>}
@@ -118,7 +146,7 @@ function Checks({ projectId, attempt, canRun, onChanged }: { projectId: string; 
       {attempt.steps.map((s) => (
         <section key={s.id} aria-label={`${s.name}の結果`}>
           {s.status === 'RECONCILE' && <ReconcileBox {...act} step={s} enabled={usable} />}
-          {s.error && <ErrorBox {...act} step={s} enabled={usable && attempt.status === 'ERROR'} />}
+          {s.error && <ErrorBox {...act} restored={attempt.restored} step={s} enabled={usable && attempt.status === 'ERROR'} />}
           {!s.error && !['RECONCILE', 'SKIPPED', 'BLOCKED'].includes(s.status) && s.reason && <p className="note muted">{s.name}: {s.reason}</p>}
         </section>
       ))}
@@ -150,12 +178,14 @@ function RowsDiff({ diff }: { diff: Diff }): ReactNode {
   </div>
 }
 
-export function ErrorBox({ projectId, step, enabled, onChanged }: { projectId: string; step: Step; enabled: boolean; onChanged: () => void }): ReactNode {
+export const RESTORED = 'バックアップから復元した実行です。復元した時点の後に登録されたデータは、ここに記録されていません。対象のシステムで、すでに登録されていないことを確かめてください。'
+export function ErrorBox({ projectId, step, restored, enabled, onChanged }: { projectId: string; step: Step; restored: boolean; enabled: boolean; onChanged: () => void }): ReactNode {
   const [error, setError] = useState<unknown>()
   const retry = async (): Promise<void> => {
-    if (step.outcomeUncertain && !confirm(`「${step.name}」は失敗しましたが、業務データが更新された可能性があります。対象のシステムで、未登録であることを確かめましたか？`)) return
+    if (restored && !confirm(`${RESTORED}\n\nこの実行の全ての工程について確かめましたか？`)) return
+    if (!restored && step.outcomeUncertain && !confirm(`「${step.name}」は失敗しましたが、業務データが更新された可能性があります。対象のシステムで、未登録であることを確かめましたか？`)) return
     try {
-      await api('POST', `/projects/${projectId}/step-executions/${step.id}/retry`, { body: { confirmedNotExecuted: step.outcomeUncertain } })
+      await api('POST', `/projects/${projectId}/step-executions/${step.id}/retry`, { body: { confirmedNotExecuted: step.outcomeUncertain || restored } })
       onChanged()
     } catch (err) {
       setError(err)

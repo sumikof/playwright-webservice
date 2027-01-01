@@ -64,6 +64,7 @@ test('APIトークンは発行したときだけ表示し、失効すると通�
   await page.getByText(/最近の通知（/).click()
   await expect(page.getByRole('cell', { name: 'E2E_DONE' })).toBeVisible()
   await tokens.getByRole('button', { name: '夜間バッチを失効' }).click()
+  await expect(tokens.getByRole('button', { name: '夜間バッチを失効' })).toHaveCount(0)
   await expect(tokens.getByRole('row', { name: /夜間バッチ/ })).toContainText('失効')
   expect((await send()).status()).toBe(401)
   await outside.dispose()

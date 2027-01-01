@@ -3,6 +3,7 @@ import { type Generation, GENERATION_METHODS } from '@pws/shared'
 import * as generations from '../../service/generations.js'
 import { getCoverage } from '../../service/coverage.js'
 import * as quality from '../../service/quality.js'
+import { ASSET_TYPES, searchAssets } from '../../service/search.js'
 import { type App, body, ctxOf, idempotencyKey, listOf, name, ok, projectParam, timestamp, uuid } from '../kit.js'
 import { cellValue } from '../schemas.js'
 
@@ -41,6 +42,12 @@ const definition = z.discriminatedUnion('method', [
 const seed = z.number().int().min(0).max(2_147_483_647)
 
 export function qualityRoutes(app: App): void {
+  const types = z.string().optional().transform((v) => v?.split(',')).pipe(z.array(z.enum(ASSET_TYPES)).optional()).openapi({ type: 'string', description: `コンマ区切り。${ASSET_TYPES.join('、')}` })
+  app.openapi(createRoute({
+    method: 'get', path: `${P}/search`, summary: 'コードと名前で、資産を横断して探す',
+    request: { params: projectParam, query: z.object({ q: z.string().trim().min(1).max(200), types, limit: z.coerce.number().int().min(1).max(200).default(50), cursor: z.coerce.number().int().min(0).max(1_000_000).default(0) }) },
+    responses: ok(z.object({ items: z.array(z.object({ type: z.enum(ASSET_TYPES), id: uuid, code: z.string(), name: z.string(), specId: uuid.nullable() })), nextCursor: z.number().nullable() })),
+  }), async (c) => { const { cursor, ...q } = c.req.valid('query'); return c.json(await searchAssets(ctxOf(c), c.req.valid('param').pid, { ...q, offset: cursor }), 200) })
   const spec = projectParam.extend({ id: uuid })
   app.openapi(createRoute({
     method: 'post', path: `${P}/specs/{id}/generations`, summary: '条件からケースを作る。条件と除外を記録し、ケースは保存しない', request: { params: spec, body: body(z.object({ definition, seed })) },

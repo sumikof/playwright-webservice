@@ -1,4 +1,4 @@
-import { type Binding, hasRole, type ProjectRole, ROLE_NAMES } from '@pws/shared'
+import { type Binding, hasRole, type ProjectRole } from '@pws/shared'
 import { type ReactNode, useCallback, useState } from 'react'
 import { api } from '../api'
 import { BindingField, type Source } from '../cases/BindingField'
@@ -200,36 +200,5 @@ function CalendarForm({ base, calendar, onDone, onClose }: { base: string; calen
       </Form>
       <button onClick={onClose}>やめる</button>
     </div>
-  )
-}
-
-interface Token { id: string; name: string; tokenPrefix: string; role: ProjectRole; owner: string; expiresAt: string; expired?: boolean; revokedAt: string | null; lastUsedAt: string | null }
-/** 外部の仕組みが、通知や状態の登録に使うトークン */
-export function Tokens({ projectId }: { projectId: string }): ReactNode {
-  const path = `/projects/${projectId}/tokens`
-  const { data, error, reload } = useLoad(useCallback(async (signal: AbortSignal) => (await api<{ items: Token[] }>('GET', path, { signal })).items.map((t) => ({ ...t, expired: Date.parse(t.expiresAt) < Date.now() })), [path]))
-  const [created, setCreated] = useState<string>()
-  const [failure, setFailure] = useState<unknown>()
-  const state = (t: Token): string => (t.revokedAt ? '失効' : t.expired ? '期限切れ' : '有効')
-  return (
-    <section aria-label="APIトークン">
-      <h2>APIトークン</h2>
-      <p className="muted">ジョブ管理などの外部の仕組みから、バッチの完了や業務日付を通知するために使います。今は、通知の受信（signals）と状態の登録（state）だけに使えます。</p>
-      <ErrorNote error={failure ?? error} />
-      {created && <div className="sync" role="status"><p><b>発行しました。この文字列は、もう一度表示できません。今コピーしてください。</b></p><p><code>{created}</code> <button onClick={() => void navigator.clipboard.writeText(created)}>コピー</button> <button onClick={() => setCreated(undefined)}>閉じる</button></p></div>}
-      <table className="list">
-        <thead><tr><th>用途</th><th>先頭の文字</th><th>発行者</th><th>期限</th><th>最後の使用</th><th>状態</th><th /></tr></thead>
-        <tbody>
-          {data?.map((t) => <tr key={t.id}><td>{t.name}</td><td><code>{t.tokenPrefix}…</code></td><td>{t.owner} <small className="muted">{ROLE_NAMES[t.role]}</small></td><td>{time(t.expiresAt)}</td><td>{t.lastUsedAt ? time(t.lastUsedAt) : '—'}</td><td>{state(t)}</td><td className="actions">{state(t) === '有効' && <button aria-label={`${t.name}を失効`} onClick={() => { if (confirm(`「${t.name}」を失効しますか？ このトークンを使う通知は、すぐに届かなくなります`)) { setFailure(undefined); api('POST', `${path}/${t.id}/revoke`).then(reload, setFailure) } }}>失効</button>}</td></tr>)}
-          {data?.length === 0 && <tr><td colSpan={7} className="muted">まだありません</td></tr>}
-        </tbody>
-      </table>
-      <Form className="form line" submit="発行する" onSubmit={async (v, form) => { setCreated((await api<{ token: string }>('POST', path, { body: { name: v.name, days: Number(v.days) } })).token); form.reset(); reload() }}>
-        {(issue) => <>
-          <Field label="トークンの用途" hint="例: 夜間バッチの完了通知" issue={issue('name')}>{(p) => <input {...p} name="name" required />}</Field>
-          <Field label="有効な日数" issue={issue('days')}>{(p) => <input {...p} name="days" type="number" min={1} max={365} defaultValue={90} required />}</Field>
-        </>}
-      </Form>
-    </section>
   )
 }

@@ -1,4 +1,11 @@
 import { expect, type Page, test } from '@playwright/test'
+import pg from 'pg'
+
+const sql = async (text: string): Promise<void> => {
+  const db = new pg.Client(Object.assign(new URL(process.env.DATABASE_URL ?? 'postgres://pws:pws@localhost:5432/pws_dev'), { pathname: '/pws_e2e' }).href)
+  await db.connect()
+  await db.query(text).finally(() => db.end())
+}
 
 test.use({ storageState: 'test-results/.auth/scenario.json' })
 // 環境の業務日付を進めていくため、上から順に行う
@@ -56,7 +63,7 @@ test('業務日付とバッチを待ち、分岐した工程だけを動かし�
   await record(page, 'バッチ ACC010', '2026-10-01')
   await page.goto('/#scenario')
   await watch(page, 'S-01')
-  await expect(row(page, '夜間バッチの完了待ち')).toContainText('完了')
+  await expect(row(page, '夜間バッチの完了待ち')).toContainText(/完了(?!待ち)/, { timeout: 15_000 })
   // バッチが終わっても、業務日付が進むまでは翌日の工程を送らない
   await expect(row(page, '一括出荷 / 出荷入力')).toContainText('業務日付')
   await expect(row(page, '分割出荷 / 出荷入力')).toContainText('対象外')
@@ -76,7 +83,9 @@ test('業務日付とバッチを待ち、分岐した工程だけを動かし�
 })
 
 test('中断すると次の工程を始めず、再開すると続きから進む', async ({ page }) => {
-  page.on('dialog', (d) => void d.accept())
+  const asked: string[] = []
+  let accept = true
+  page.on('dialog', (d) => { asked.push(d.message()); void (accept ? d.accept() : d.dismiss()) })
   await run(page, 4)
   const dialog = page.getByRole('dialog', { name: '実行の確認' })
   // 環境は2日目まで進んでいる。開始日の業務日付を指定すると、予定を過ぎた工程として止まる
@@ -90,7 +99,19 @@ test('中断すると次の工程を始めず、再開すると続きから進�
   await expect(detail(page)).toContainText('業務日付が、予定より先へ進んでいます')
   await page.getByRole('button', { name: '中断', exact: true }).click()
   await expect(page.getByText('中断中', { exact: true }).first()).toBeVisible()
+  // バックアップから復元した実行は、確かめたと答えるまで再開しない
+  await sql(`update execution_attempt set restored_at = now() where intent = 'PAUSE' and finished_at is null`)
+  await page.reload()
+  await watch(page, 'S-04')
+  await expect(page.getByText(/バックアップから復元した実行です/)).toBeVisible()
+  accept = false
   await page.getByRole('button', { name: '再開', exact: true }).click()
+  expect(asked.at(-1)).toContain('確かめましたか')
+  await expect(page.getByRole('button', { name: '再開', exact: true })).toBeVisible()
+  accept = true
+  await page.getByRole('button', { name: '再開', exact: true }).click()
+  await expect(page.getByText(/バックアップから復元した実行です/)).toHaveCount(0)
+  await page.getByRole('button', { name: '受注登録', exact: true }).first().click()
   await expect(page.getByRole('button', { name: '中断', exact: true })).toBeVisible()
   await detail(page).getByLabel('続ける理由').fill('受注日は検証の対象外')
   await detail(page).getByRole('button', { name: '2026-10-02 のまま続ける' }).click()

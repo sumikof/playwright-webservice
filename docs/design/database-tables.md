@@ -28,6 +28,7 @@ erDiagram
 | name | text | ○ |  |
 | token_prefix | text | ○ |  |
 | token_hash | text | ○ | UNIQUE |
+| scope | token_scope（notify / api） | ○ |  |
 | role | project_role（admin / designer / executor / viewer） | ○ |  |
 | expires_at | timestamp with time zone | ○ |  |
 | revoked_at | timestamp with time zone |  |  |
@@ -72,6 +73,32 @@ erDiagram
 | locked_until | timestamp with time zone |  |  |
 | changed_at | timestamp with time zone | ○ |  |
 
+### login_throttle
+
+| 列 | 型 | 必須 | キー・参照 |
+|---|---|---|---|
+| key | text | ○ | PK |
+| failed_count | integer | ○ |  |
+| locked_until | timestamp with time zone |  |  |
+| updated_at | timestamp with time zone | ○ |  |
+
+### pending_identity
+
+| 列 | 型 | 必須 | キー・参照 |
+|---|---|---|---|
+| id | uuid | ○ | PK |
+| provider | identity_provider（local / ldap / oidc） | ○ |  |
+| issuer | text | ○ |  |
+| subject | text | ○ |  |
+| name | text |  |  |
+| display_name | text | ○ |  |
+| email | text |  |  |
+| groups | text[] | ○ |  |
+| created_at | timestamp with time zone | ○ |  |
+| last_seen_at | timestamp with time zone | ○ |  |
+
+一意: `issuer, subject`
+
 ### project
 
 | 列 | 型 | 必須 | キー・参照 |
@@ -80,8 +107,11 @@ erDiagram
 | code | text | ○ | UNIQUE |
 | name | text | ○ |  |
 | archived_at | timestamp with time zone |  |  |
+| evidence_days | integer |  |  |
 | created_at | timestamp with time zone | ○ |  |
 | version | integer | ○ |  |
+
+検査制約: `project_evidence_days`
 
 ### project_member
 
@@ -102,6 +132,8 @@ erDiagram
 | provider | identity_provider（local / ldap / oidc） | ○ |  |
 | issuer | text | ○ |  |
 | subject | text | ○ |  |
+| name | text |  |  |
+| groups | text[] | ○ |  |
 | linked_by | uuid |  | → app_user |
 | last_login_at | timestamp with time zone |  |  |
 | created_at | timestamp with time zone | ○ |  |
@@ -724,7 +756,6 @@ erDiagram
 | size_bytes | bigint |  |  |
 | sha256 | text |  |  |
 | restricted | boolean | ○ |  |
-| expires_at | timestamp with time zone |  |  |
 | created_at | timestamp with time zone | ○ |  |
 | fetch_attempts | smallint | ○ |  |
 | fetch_after | timestamp with time zone |  |  |
@@ -791,6 +822,8 @@ erDiagram
 | status | attempt_status（READY / RUNNING / WAITING / RECONCILE / PAUSING / PAUSED / CANCELLING / CANCELLED / COMPLETED / ERROR） | ○ |  |
 | verdict | verdict（PASS / FAIL / ERROR / SKIP / PENDING / REVIEW） | ○ |  |
 | manual_verdict | verdict（PASS / FAIL / ERROR / SKIP / PENDING / REVIEW） |  |  |
+| keep_evidence | boolean | ○ |  |
+| restored_at | timestamp with time zone |  |  |
 | started_at | timestamp with time zone |  |  |
 | finished_at | timestamp with time zone |  |  |
 | created_at | timestamp with time zone | ○ |  |

@@ -1,0 +1,15 @@
+# 配備の定義を、手元や CI の Kubernetes(kind)で確かめるためのもの。本番では使わない
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: pws
+resources: [../base, egress.yaml]
+components: [../components/rwo-single-node]
+images: [{ name: playwright-webservice, newName: pws, newTag: test }]
+configMapGenerator:
+  - { name: pws-config, behavior: merge, literals: [PUBLIC_URL=http://localhost:8080, ENGINE_ALLOWED_HOSTS=playwright-api.example.svc] }
+patches:
+  - target: { kind: PersistentVolumeClaim, name: pws-artifacts }
+    patch: '- { op: replace, path: /spec/resources/requests/storage, value: 1Gi }'
+  # OpenShift が割り当てる任意のUIDの代わり
+  - target: { kind: Deployment }
+    patch: '- { op: add, path: /spec/template/spec/securityContext/runAsUser, value: 1000730000 }'

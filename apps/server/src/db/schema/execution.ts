@@ -91,6 +91,10 @@ export const executionAttempt = pgTable(
     verdict: verdict('verdict').notNull().default('PENDING'),
     /** manual_review の最新の判定。なければ NULL。集計は、あれば手動、なければ自動の判定を使う */
     manualVerdict: verdict('manual_verdict'),
+    /** 保持期間が過ぎても証跡を消さない */
+    keepEvidence: boolean('keep_evidence').notNull().default(false),
+    /** バックアップから復元した日時。送信済みの操作がないことを、人が確かめて再開するまで残る */
+    restoredAt: at('restored_at'),
     startedAt: at('started_at'),
     finishedAt: at('finished_at'),
     createdAt: createdAt(),
@@ -289,7 +293,6 @@ export const artifact = pgTable(
     sha256: text('sha256'),
     /** Traceなど、機密が残りうるもの。閲覧を設計者以上に限る */
     restricted: boolean('restricted').notNull().default(false),
-    expiresAt: at('expires_at'),
     createdAt: createdAt(),
     /** 取り込みに失敗した回数と、次に試す時刻(取得中だけ) */
     fetchAttempts: smallint('fetch_attempts').notNull().default(0),
@@ -298,7 +301,7 @@ export const artifact = pgTable(
   (t) => [
     index().on(t.stepExecutionId),
     index('artifact_fetch_queue').on(t.fetchAfter).where(sql`${t.fetchAfter} is not null`),
-    index().on(t.expiresAt),
+    index('artifact_available').on(t.projectId).where(sql`${t.status} = 'available'`),
     foreignKey({ columns: [t.projectId, t.stepExecutionId], foreignColumns: [stepExecution.projectId, stepExecution.id] }),
     check('artifact_available_has_file', sql`${t.status} <> 'available' or (${t.storageKey} is not null and ${t.sha256} is not null)`),
     check('artifact_reason', sql`${t.status} = 'available' or ${t.statusReason} is not null`),

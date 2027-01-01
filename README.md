@@ -49,9 +49,10 @@
 | [Phase別 実装計画](docs/roadmap.md)／[進捗](docs/progress.md) | |
 | [テスト計画・検証結果](docs/test-plan.md)／[トレーサビリティ](docs/traceability.md) | |
 | [開発環境の構築と運用](docs/operations/development.md) | |
+| [配備の手順](docs/operations/deployment.md)／[バックアップと復元](docs/operations/backup-restore.md) | OpenShift・閉域 |
 
 ## 開発状況
 
-2027-01-01 時点：Phase 0（基本設計・開発基盤・画面試作）、Phase 1（結合テスト）、Phase 2（業務シナリオ、[報告](docs/phase-2/report.md)）、Phase 3（設計と品質、[報告](docs/phase-3/report.md)）を終え、`test` に統合した。Phase 4（企業利用・外部連携）は未着手。結合テストの仕様・ケース表・手順と検証・実行・結果と証跡の確認・CSVの入出力が動く。複数営業日のシナリオ、待機、中断と再開、計画の版固定も動く。要求・観点と網羅性、ケース生成、計画の進捗、Excel・JSON の入出力も動く。LDAP/OIDC、MCP、OpenShift への配備は未実装（[進捗](docs/progress.md)）。起動方法は [開発環境の構築と運用](docs/operations/development.md) を参照。
+2027-01-01 時点：Phase 0（基本設計）、Phase 1（結合テスト）、Phase 2（業務シナリオ）、Phase 3（設計と品質）、Phase 4（企業利用・外部連携、[報告](docs/phase-4/report.md)）の実装を終え、`test` に統合した。残りは Phase 5（総合検証）。実際の AD・IdP・OpenShift・Oracle・Excel での確認は済んでいない（[未解決事項](docs/open-issues.md)、[進捗](docs/progress.md)）。起動方法は [開発環境の構築と運用](docs/operations/development.md) を参照。
 
 開発時は `test` を統合ブランチとして使用し、Phase別ブランチで開発・検証、全Phaseの受入後に正式リリースを `main` に統合する方針です。既存 playwright-api の改修は別Issue/PRで管理します。

@@ -1,6 +1,12 @@
 import { expect, type Locator, type Page, test } from '@playwright/test'
+import pg from 'pg'
 
 test.describe.configure({ mode: 'serial' })
+const sql = async (text: string): Promise<void> => {
+  const db = new pg.Client(Object.assign(new URL(process.env.DATABASE_URL ?? 'postgres://pws:pws@localhost:5432/pws_dev'), { pathname: '/pws_e2e' }).href)
+  await db.connect()
+  await db.query(text).finally(() => db.end())
+}
 const cell = (page: Page, rowNo: number, col: string): Locator => page.locator(`[role=row][aria-rowindex="${rowNo + 1}"] [data-col="${col}"]`)
 const result = (page: Page): Locator => page.getByRole('region', { name: '実行結果と証跡' })
 const filter = (page: Page, name: string): Promise<void> => page.getByRole('group', { name: '絞り込み' }).getByRole('button', { name }).click()
@@ -36,7 +42,7 @@ test('全件を実行し、失敗を1クリックで確認して、失敗だけ�
   await filter(page, 'FAIL')
   await cell(page, 1, 'latest').click()
   await expect(result(page).getByRole('row', { name: /登録された数量/ })).toContainText('999')
-  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT })
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/run.png` })
   await filter(page, 'ERROR')
   await cell(page, 1, 'latest').click()
   await expect(result(page)).toContainText('画面が見つかりません')
@@ -196,7 +202,7 @@ test('失敗した結果を手動で合格とし、原因と障害票を記録�
   await result(page).getByLabel('確認した内容と理由').fill('画面で登録内容を確認した')
   await result(page).getByRole('button', { name: '判定を記録する' }).click()
   await expect(result(page)).toContainText(/自動.*FAIL.*手動.*PASS/)
-  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT })
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/verdict.png` })
   await expect(cell(page, 1, 'code')).toHaveText(code)
   await expect(cell(page, 1, 'latest')).toHaveText(/PASS手動$/)
 
@@ -207,4 +213,53 @@ test('失敗した結果を手動で合格とし、原因と障害票を記録�
   await d.getByLabel('確認した内容と理由').fill('見間違えた')
   await d.getByRole('button', { name: '判定を記録する' }).click()
   await expect(cell(page, 1, 'latest')).toHaveText(/FAIL$/)
+})
+
+test('証跡の保持期間を決めると、期限が表示され、実行ごとに残せる', async ({ page }) => {
+  page.on('dialog', (d) => void d.accept())
+  await page.goto('/#settings')
+  const box = page.getByRole('region', { name: '証跡の保持期間' })
+  await expect(box.getByLabel('消さない')).toBeChecked()
+  await box.getByLabel('日数を決める').check()
+  await box.getByLabel('残す日数').fill('0')
+  await expect(box.getByRole('button', { name: '保存する' })).toBeDisabled()
+  await box.getByLabel('残す日数').fill('30')
+  await expect(box.getByText('いま期限を過ぎている証跡はありません')).toBeVisible()
+  await box.getByRole('button', { name: '保存する' }).click()
+  await expect(box.getByRole('status')).toHaveText('保存しました')
+  await page.reload()
+  await expect(box.getByLabel('残す日数')).toHaveValue('30')
+
+  await page.goto('/#integration')
+  await page.getByRole('treeitem', { name: /受注の実行/ }).click()
+  await page.getByLabel('受注の実行を検索').fill('R030')
+  await cell(page, 1, 'code').click()
+  await result(page).getByRole('tab', { name: '証跡（2）' }).click()
+  await expect(result(page).getByText('を過ぎると、証跡だけが消えます')).toBeVisible()
+  await result(page).getByLabel('期限が来ても残す').click()
+  await expect(result(page).getByText('この実行の証跡は消えません')).toBeVisible()
+  await expect(result(page).getByLabel('期限が来ても残す')).toBeChecked()
+})
+
+test('バックアップから復元した実行は、1件ずつ再開か取消ができ、確かめるまで実行し直せない', async ({ page }) => {
+  page.on('dialog', (d) => void d.accept())
+  await sql(`update execution_attempt a set status = 'PAUSED', intent = 'PAUSE', finished_at = null, verdict = 'PENDING', manual_verdict = null, restored_at = now() from execution e, test_case c, test_spec s
+    where e.id = a.execution_id and a.attempt_no = e.attempt_count and c.id = e.case_id and s.id = c.spec_id and s.code = 'IT-RUN' and c.code = 'R002' and a.id = (select t.id from execution_attempt t join execution x on x.id = t.execution_id where x.case_id = c.id order by t.started_at desc limit 1)`)
+  await page.reload()
+  await cell(page, 3, 'code').click()
+  await expect(result(page).getByText(/バックアップから復元した実行です/)).toBeVisible()
+  const control = result(page).getByRole('group', { name: '中断中の実行' })
+  await expect(control.getByRole('button', { name: 'この実行を再開' })).toBeVisible()
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/restored.png` })
+  await control.getByRole('button', { name: 'この実行を取消' }).click()
+  await expect(control).toHaveCount(0)
+
+  await page.getByRole('button', { name: '▶ 実行（1件）' }).click()
+  const start = confirm(page).getByRole('button', { name: '1件を実行する' })
+  await expect(start).toBeDisabled()
+  await confirm(page).getByLabel('業務画面で、登録されていないことを確かめました').check()
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/restored-run.png` })
+  await start.click()
+  await expect(cell(page, 3, 'latest')).toHaveText(/PASS$/)
+  await expect(result(page).getByText(/バックアップから復元した実行です/)).toHaveCount(0)
 })

@@ -14,10 +14,10 @@ export async function startWorker(boss: PgBoss, engine: Engine, logger: Logger, 
       .finally(() => { collecting = undefined })
   }
   let stopped = false
-  await boss.work<{ id: string }>(STEP_QUEUE, { pollingIntervalSeconds: 0.5, localConcurrency: opts.concurrency, burstWhenBatchFull: true }, async ([job]) => {
+  await boss.work<{ id: string; force?: boolean }>(STEP_QUEUE, { pollingIntervalSeconds: 0.5, localConcurrency: opts.concurrency, burstWhenBatchFull: true }, async ([job]) => {
     const stepId = job!.data.id
     try {
-      await engine.handle(stepId)
+      await engine.handle(stepId, job!.data.force)
       collect()
     } catch (err) {
       logger.error({ err, stepId }, 'step failed unexpectedly')

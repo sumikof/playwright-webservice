@@ -2,9 +2,12 @@ import { type ReactNode, useCallback, useState } from 'react'
 import { api } from '../api'
 import { ErrorNote, Field, Form } from '../form'
 import { useLoad } from '../useLoad'
+import { shortTime } from '../format'
+import { useMethods } from '../account/sso'
+import { BulkLink, methodName, PendingPeople } from './Identities'
 import { Members } from './Members'
 
-interface User { id: string; loginName: string | null; displayName: string; email: string | null; isSystemAdmin: boolean; disabledAt: string | null; version: number }
+export interface User { identities: { id: string; provider: 'ldap' | 'oidc'; subject: string; name: string | null; groups: string[]; lastLoginAt: string | null }[]; id: string; loginName: string | null; displayName: string; email: string | null; isSystemAdmin: boolean; disabledAt: string | null; version: number }
 interface Project { id: string; code: string; name: string; archivedAt: string | null; version: number }
 
 function useAction(reload: () => void): [unknown, (work: Promise<unknown>) => Promise<void>] {
@@ -20,21 +23,25 @@ function Users(): ReactNode {
   const { data, error, reload } = useLoad(useCallback((signal: AbortSignal) => api<{ items: User[] }>('GET', '/users', { signal }), []))
   const [failure, run] = useAction(reload)
   const [resetting, setResetting] = useState<User>()
+  const { data: methods } = useMethods()
+  const external = methods?.ldap || methods?.oidc || data?.items.some((u) => u.identities.length > 0)
   const patch = (u: User, body: object): void => void run(api('PATCH', `/users/${u.id}`, { version: u.version, body }))
-  return (
+  return <>
+    <PendingPeople methods={methods} users={data?.items ?? []} onChanged={reload} />
     <section aria-label="利用者">
       <h2>利用者</h2>
       <ErrorNote error={failure ?? error} />
       <table className="list">
-        <thead><tr><th>名前</th><th>利用者名</th><th>システム管理者</th><th>状態</th><th /></tr></thead>
+        <thead><tr><th>名前</th><th>利用者名</th>{external && <th>社内アカウント</th>}<th>システム管理者</th><th>状態</th><th /></tr></thead>
         <tbody>
           {data?.items.map((u) => (
             <tr key={u.id} className={u.disabledAt ? 'muted' : undefined}>
               <td>{u.displayName}</td><td>{u.loginName}</td>
+              {external && <td>{u.identities.map((i) => <div key={i.id} title={i.groups.length > 0 ? `グループ: ${i.groups.join('、')}` : undefined}>{methodName(methods, i.provider)}: {i.name ?? i.subject} <small className="muted">{i.lastLoginAt ? `最後のログイン ${shortTime(i.lastLoginAt)}` : 'まだログインしていません'}</small> <button className="mini" aria-label={`${u.displayName}の${methodName(methods, i.provider)}を外す`} onClick={() => confirm(`${u.displayName} から ${methodName(methods, i.provider)} のアカウントを外しますか？ そのアカウントではすぐに使えなくなり、グループによる所属も外れます`) && void run(api('DELETE', `/users/${u.id}/identities/${i.id}`))}>外す</button></div>)}</td>}
               <td><input type="checkbox" aria-label={`${u.displayName}をシステム管理者にする`} checked={u.isSystemAdmin} onChange={(e) => patch(u, { isSystemAdmin: e.target.checked })} /></td>
               <td>{u.disabledAt ? '無効' : '有効'}</td>
               <td className="actions">
-                <button onClick={() => setResetting(u)}>パスワード再設定</button>
+                {u.loginName && <button onClick={() => setResetting(u)}>パスワード再設定</button>}
                 <button onClick={() => patch(u, { disabled: !u.disabledAt })}>{u.disabledAt ? '有効にする' : '無効にする'}</button>
               </td>
             </tr>
@@ -67,8 +74,9 @@ function Users(): ReactNode {
           </>
         )}
       </Form>
+      {methods && (methods.ldap || methods.oidc) && <BulkLink methods={methods} onChanged={reload} />}
     </section>
-  )
+  </>
 }
 
 function Projects({ onChanged }: { onChanged: () => void }): ReactNode {
@@ -113,5 +121,5 @@ function Projects({ onChanged }: { onChanged: () => void }): ReactNode {
 }
 
 export function SystemAdmin({ onChanged }: { onChanged: () => void }): ReactNode {
-  return <main className="page"><h1>システム管理</h1><Projects onChanged={onChanged} /><Users /></main>
+  return <main className="page"><h1>システム管理</h1><p><a className="button" href="#system/audit">システム全体の監査ログを見る</a></p><Projects onChanged={onChanged} /><Users /></main>
 }

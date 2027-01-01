@@ -19,7 +19,7 @@ export const auditLog = pgTable(
     requestId: text('request_id'),
     detail: json('detail'),
   },
-  (t) => [index().on(t.projectId, t.at.desc()), index().on(t.actorId, t.at.desc())],
+  (t) => [index().on(t.projectId, t.at.desc()), index().on(t.actorId, t.at.desc()), index().on(t.at.desc())],
 )
 
 export const importStatus = pgEnum('import_status', ['previewed', 'applied', 'discarded', 'expired'])

@@ -17,6 +17,8 @@ import { startWorker } from '../src/run/worker.js'
 import { SecretBox } from '../src/service/secret-box.js'
 import * as environments from '../src/service/environments.js'
 import { hashPassword } from '../src/service/password.js'
+import { CALLBACK, Oidc } from '../src/service/oidc.js'
+import { startIdp } from '../test/fake-idp.js'
 import { addOrderOperations, startFakeEngine } from '../test/fake-engine.js'
 import { seedOrders, seedRunnable, seedScenario } from './demo-data.js'
 
@@ -50,7 +52,18 @@ const queueUrl = Object.assign(new URL(adminUrl), { pathname: '/pws_e2e' }).href
 await migrateQueue(queueUrl)
 const boss = createQueue(queueUrl)
 await boss.start()
-const settings = { enqueue: enqueueWith(boss), secrets: SecretBox.parse(`e2e:${Buffer.alloc(32, 1).toString('base64')}`), allowedHosts: ['localhost', '127.0.0.1'], artifacts: new FileArtifactStore(mkdtempSync(join(tmpdir(), 'pws-e2e-'))) }
+// 社内の認証。LDAP は決まった人だけの代わりのもの、OIDC は本物のサーバー(利用者名を入力すると、その人になる)
+const publicUrl = `http://localhost:${port}`
+const idp = await startIdp(publicUrl + CALLBACK)
+idp.people.set('sso-suzuki', { name: '鈴木 六郎', preferred_username: 'suzuki@corp', email: 'suzuki@corp.example', groups: ['qa-team'] })
+idp.people.set('sso-hanako', { name: '試験 花子', preferred_username: 'hanako@corp', groups: [] })
+const ldap = {
+  issuer: 'ldap:corp.example', label: '社内アカウント（AD）',
+  keyOf: (name: string) => name.trim(),
+  authenticate: async (name: string, password: string) => (/^ad-[a-z]+$/.test(name) && password === 'ad password' ? { provider: 'ldap' as const, issuer: 'ldap:corp.example', subject: `guid-${name}`, name, displayName: `社員 ${name}`, email: null, groups: [] } : undefined),
+}
+const auth = { local: 'all' as const, unknownUser: 'reject' as const, ldap, oidc: new Oidc({ issuer: idp.issuer, clientId: 'pws', clientSecret: 'test-only', publicUrl, scope: 'openid profile email', groupsClaim: 'groups', label: '社内SSO' }) }
+const settings = { auth, publicUrl, enqueue: enqueueWith(boss), secrets: SecretBox.parse(`e2e:${Buffer.alloc(32, 1).toString('base64')}`), allowedHosts: ['localhost', '127.0.0.1'], artifacts: new FileArtifactStore(mkdtempSync(join(tmpdir(), 'pws-e2e-'))) }
 await startFakeEngine(port + 1)
 const orders = await startFakeEngine(port + 2)
 addOrderOperations(orders)

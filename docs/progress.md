@@ -6,8 +6,23 @@
 | 1 結合テスト | 完了（統合の承認 2026-12-31） | `test` に統合 |
 | 2 業務シナリオ | 完了（統合の承認 2027-01-01。[完了報告](phase-2/report.md)） | `test` に統合 |
 | 3 設計・品質 | 完了（統合の承認 2027-01-01。[完了報告](phase-3/report.md)） | `test` に統合 |
-| 4 企業利用・外部連携 | 未着手 | – |
+| 4 企業利用と外部連携 | 完了（2027-01-01。[完了報告](phase-4/report.md)） | `test` に統合 |
 | 5 総合検証 | 未着手 | – |
+
+## Phase 4 の単位
+
+[実装計画](phase-4/plan.md) の順に進めた。
+
+| 単位 | 状態 | 証拠・残り |
+|---|---|---|
+| 4-1 LDAP・OIDC | 実装・試験済み | `identity.db.test.ts` `ldap.test.ts` `enterprise.spec.ts` `verify-ldap.ts`（Samba）。実際の AD・IdP は未確認 |
+| 4-2 APIトークン | 実装・試験済み | `mcp.db.test.ts`（トークンでできない操作） `enterprise.spec.ts` |
+| 4-3 MCP | 実装・試験済み | `mcp.db.test.ts`（公式のクライアント）。実際の AI 製品は未確認 |
+| 4-4 監査の画面 | 実装・試験済み | `governance.db.test.ts` `enterprise.spec.ts` |
+| 4-5 保持期間 | 実装・試験済み | `governance.db.test.ts` `run.spec.ts`。日数は未決定（E-06） |
+| 4-6 配備 | 実装・確認済み | `deploy/smoke.sh` `deploy/test/run.sh`（CI の kind）。実際の OpenShift・Registry・GitLab は未確認 |
+| 4-7 バックアップと復元 | 実装・確認済み | `run.db.test.ts`「バックアップからの復元」、`deploy/smoke.sh`。本番の量での時間は未計測 |
+| 4-8 仕上げ | 完了 | 独立レビューの指摘を修正。性能目標を達成 |
 
 ## Phase 3 の単位
 
@@ -72,3 +87,4 @@
 | 2027-01-01 | 利用者の承認を受け、Phase 3 を `test` へ統合。実物の Excel での確認（V-01）、再レビュー後の修正の独立確認、Codex のレビューは残る。Phase 4 は未着手 |
 | 2027-01-01 | 統合後のCIで、表示設定を変えた直後に読み込み直すと前の配置に戻る不具合を発見（Phase 1 から）。修正して `test` へ統合 |
 | 2027-01-01 | 利用者の指示: `test` へのマージは承認不要。`main` へのマージは、引き続き承認を得てから行う |
+| 2027-01-01 | 利用者の承認を受けて Phase 4 を開始。実装、独立レビューと修正、性能計測を終え、[完了報告](phase-4/report.md)を作成。`test` へ統合。実環境（AD・IdP・OpenShift・GitLab）での確認と Codex のレビューは残る。Phase 5 は未着手 |

@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pws-worker
+  labels: { app.kubernetes.io/component: worker }
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  selector: { matchLabels: { app.kubernetes.io/component: worker, app.kubernetes.io/part-of: pws } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/component: worker, app.kubernetes.io/part-of: pws }
+    spec:
+      serviceAccountName: pws
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # SHUTDOWN_TIMEOUT_MS(20秒)と preStop より長くする
+      terminationGracePeriodSeconds: 40
+      # UID は指定しない。OpenShift が名前空間ごとの任意のUIDを割り当てる
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: worker
+          image: playwright-webservice
+          command: [node, --enable-source-maps, apps/server/dist/worker.js]
+          envFrom:
+            - configMapRef: { name: pws-config }
+            - secretRef: { name: pws-secret }
+          env:
+            - { name: NODE_EXTRA_CA_CERTS, value: /etc/pws/ca/ca.crt }
+            - { name: WORKER_HEALTH_PORT, value: '8081' }
+          ports: [{ name: health, containerPort: 8081 }]
+          startupProbe: { httpGet: { path: /healthz, port: health }, periodSeconds: 2, failureThreshold: 30 }
+          livenessProbe: { httpGet: { path: /healthz, port: health }, periodSeconds: 10, timeoutSeconds: 5 }
+          resources:
+            requests: { cpu: 200m, memory: 384Mi }
+            limits: { memory: 1Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: artifacts, mountPath: /var/lib/pws/artifacts }
+            - { name: ca, mountPath: /etc/pws/ca, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: artifacts
+          persistentVolumeClaim: { claimName: pws-artifacts }
+        # 社内の認証局(ca.crt)。LDAPS・OIDC・playwright-api への接続に使う。なくても起動する
+        - name: ca
+          configMap: { name: pws-ca, optional: true }
+        - name: tmp
+          emptyDir: { sizeLimit: 256Mi }

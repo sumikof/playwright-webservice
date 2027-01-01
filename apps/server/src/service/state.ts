@@ -120,7 +120,12 @@ export function interpret(source: Pick<Source, 'kind' | 'valuePath' | 'successVa
 export async function freshState(ctx: Ctx, environmentId: string, w: Wanted, maxAge = 30): Promise<Reading> {
   const first = await readState(ctx.db, environmentId, w, maxAge)
   if (first.state !== 'stale') return first
-  await observe(ctx, first.sourceId, w.date)
+  if (!ctx.refresh) await observe(ctx, first.sourceId, w.date)
+  else if (!ctx.refresh.done) {
+    const { settings } = ctx
+    ctx.refresh.need = (root) => observe({ db: root, settings }, first.sourceId, w.date)
+    throw new AppError('INVALID_STATE', '環境の状態を取得し直しています。もう一度試してください')
+  }
   return readState(ctx.db, environmentId, w, Infinity)
 }
 

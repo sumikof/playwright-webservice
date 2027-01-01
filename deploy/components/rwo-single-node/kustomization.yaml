@@ -1,0 +1,17 @@
+# RWX の保存先がない環境向け。RWO は同じノードの Pod からしか共有できないため、全ての Pod を1つのノードに集める。
+# ノードが止まると全体が止まる。小規模か、試用で使う
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - target: { kind: PersistentVolumeClaim, name: pws-artifacts }
+    patch: |
+      - { op: replace, path: /spec/accessModes, value: [ReadWriteOnce] }
+  - target: { kind: Deployment }
+    patch: |
+      - op: add
+        path: /spec/template/spec/affinity
+        value:
+          podAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              - topologyKey: kubernetes.io/hostname
+                labelSelector: { matchLabels: { app.kubernetes.io/part-of: pws } }

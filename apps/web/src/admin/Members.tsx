@@ -3,6 +3,7 @@ import { type ReactNode, useCallback, useDeferredValue, useEffect, useState } fr
 import { api } from '../api'
 import { ErrorNote } from '../form'
 import { useLoad } from '../useLoad'
+import { GroupMappings } from './GroupMappings'
 
 interface Member { userId: string; displayName: string; loginName: string | null; role: ProjectRole; viaGroup: boolean; disabled: boolean }
 interface Candidate { id: string; displayName: string; loginName: string | null }
@@ -73,6 +74,7 @@ export function Members({ projectId, onChanged }: { projectId: string; onChanged
           ))}
         </tbody>
       </table>
+      <GroupMappings projectId={projectId} onChanged={() => { reload(); onChanged() }} />
     </section>
   )
 }

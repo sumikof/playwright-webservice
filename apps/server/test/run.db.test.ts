@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FileArtifactStore } from '../src/artifact-store.js'
 import { createLogger } from '../src/logger.js'
 import { fetchArtifacts } from '../src/run/artifacts.js'
 import { Engine } from '../src/run/engine.js'
+import { afterRestore, checkArtifacts } from '../src/service/recovery.js'
 import { addOrderOperations, type FakeEngine, startFakeEngine } from './fake-engine.js'
 import { createHarness, createTestDb, type Harness, jobs, settings, type TestDb } from './harness.js'
 
@@ -25,6 +26,9 @@ beforeEach(async () => {
   addOrderOperations(api)
   engine = new Engine({ db: t.db, settings, timing: FAST })
   jobs.length = 0
+  // 前の試験が残した工程を掃引が拾うと、止めた接続先への再試行を待ち続ける
+  await sql(`update step_execution set status = 'CANCELLED', next_check_at = null where status not in ('COMPLETED', 'ERROR', 'SKIPPED', 'CANCELLED')`)
+  await sql(`update execution_attempt set status = 'CANCELLED', finished_at = now() where finished_at is null`)
   return () => api.close()
 })
 
@@ -34,7 +38,7 @@ const drain = async (max = 500, using = engine): Promise<void> => {
     jobs.sort((a, b) => a.at - b.at)
     const job = jobs.shift()!
     await new Promise((ok) => setTimeout(ok, Math.max(0, job.at - Date.now())))
-    await using.handle(job.id)
+    await using.handle(job.id, job.force)
   }
 }
 const sql = async (text: string, values: unknown[] = []): Promise<any[]> => (await t.pool.query(text, values)).rows // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -812,5 +816,147 @@ describe('手動判定と失敗の原因', () => {
     expect(after).toMatchObject({ manualVerdict: null })
     expect(after.reviews.map((r: { verdict: string | null }) => r.verdict)).toEqual([null, 'PASS'])
     expect((await s.states()).get(id)).toMatchObject({ latest: after.verdict, manual: false })
+  })
+})
+
+describe('バックアップからの復元', () => {
+  it('復元した後は、人が確かめて再開するまで、更新操作を送らない。送信中だった工程は結果の確認を求める', async () => {
+    const { run, addCases, states, attempt, p } = await setup({ maxConcurrency: 1 })
+    const [a, b, done] = await addCases(ok('A'), ok('B'), ok('C')) as [string, string, string]
+    await run([done])
+    await drain()
+    await run([a, b])
+    // A は送信の記録だけが残り、B は順番待ち。この状態のバックアップへ戻したとする
+    jobs.length = 0
+    const [step] = await sql(`select s.id, s.attempt_id from step_execution s join execution_attempt t on t.id = s.attempt_id join execution e on e.id = t.execution_id where e.case_id = $1 and s.status = 'READY'`, [a])
+    await sql(`update step_execution set status = 'SUBMITTING', started_at = now(), next_check_at = now() - interval '1 hour' where id = $1`, [step.id])
+    await sql(`insert into step_submission (step_execution_id, submission_no, api_base_url, deadline_at) values ($1, 1, $2, now() - interval '1 hour')`, [step.id, api.url])
+    const before = submits().length
+    const token = (await p.executor.post(`${p.base}/tokens`, { name: 'CI', scope: 'api', role: 'executor', days: 30 })).body.token as string
+
+    const r = await afterRestore(t.db)
+    expect(r.paused).toBe(2)
+    expect(r.sessions).toBeGreaterThan(0)
+    expect(r.tokens).toContainEqual(expect.objectContaining({ name: 'CI', prefix: token.slice(0, r.tokens[0]!.prefix.length) }))
+    expect((await p.executor.get(p.base)).status).toBe(401)
+    await p.executor.login()
+    await p.viewer.login()
+    for (let n = 0; n < 3; n++) { await engine.sweep(); await drain() }
+    expect(submits()).toHaveLength(before)
+    expect((await states()).get(a)).toMatchObject({ status: 'PAUSED' })
+    expect((await attempt(a)).steps[0]).toMatchObject({ status: 'RECONCILE', outcomeUncertain: true })
+    expect((await attempt(b)).restored).toBe(true)
+    expect((await attempt(b)).steps[0].status).toBe('READY')
+    expect((await states()).get(done)).toMatchObject({ latest: 'PASS' })
+
+    // 確かめたことを示した人だけが再開できる。APIトークンでは再開できない
+    const url = `${p.base}/attempts/${(await attempt(b)).id}/resume`
+    const byToken = (body: object) => h.app.request(url, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    expect(JSON.stringify((await p.executor.post(url)).body.error)).toContain('復元した')
+    for (const body of [{}, { confirmedRestored: true }]) expect((await byToken(body)).status).toBe(403)
+    const [batch] = (await p.executor.get(`${p.base}/batches?open=true`)).body.items
+    expect(batch).toMatchObject({ paused: 2, restored: 2 })
+    expect((await p.executor.post(`${p.base}/batches/${batch.id}/resume`, {})).status).toBe(400)
+    await engine.sweep(); await drain()
+    expect(submits()).toHaveLength(before)
+    expect((await p.executor.post(url, { confirmedRestored: true })).status).toBe(200)
+    await engine.sweep()
+    await drain()
+    expect(submits()).toHaveLength(before + 1)
+    const after = await attempt(b)
+    expect(after).toMatchObject({ status: 'COMPLETED', verdict: 'PASS' })
+    expect(after.restored).toBe(false)
+  })
+  it('エラーで終わっていた試行は、確かめるまで工程をやり直せない。証跡の保持期間は「消さない」に戻す', async () => {
+    const s = await setup()
+    const [id] = await s.addCases(ok('CRASH')) as [string]
+    await s.run([id]); await drain()
+    const a = await s.attempt(id)
+    expect(a).toMatchObject({ status: 'ERROR', restored: false })
+    // 更新の結果が不明でない失敗でも、復元の後は確かめる
+    await sql('update step_execution set outcome_uncertain = false where id = $1', [a.steps[0].id])
+    await sql('update project set evidence_days = 30 where id = $1', [s.p.id])
+    const r = await afterRestore(t.db)
+    expect(r.failed).toBeGreaterThan(0)
+    expect(r.retention).toEqual([expect.objectContaining({ days: 30 })])
+    expect((await sql('select evidence_days from project where id = $1', [s.p.id]))[0].evidence_days).toBeNull()
+    await s.p.executor.login(); await s.p.viewer.login()
+    expect(await s.attempt(id)).toMatchObject({ restored: true })
+    expect(JSON.stringify((await s.act(a.steps[0].id, 'retry', { confirmedNotExecuted: false })).body.error)).toContain('復元した')
+    expect((await s.act(a.steps[0].id, 'retry', { confirmedNotExecuted: true })).status).toBe(204)
+    await drain()
+    expect(await s.attempt(id)).toMatchObject({ restored: false })
+  })
+  it('取り消して実行し直しても、人が確かめるまで送らない。APIトークンでは実行し直せない', async () => {
+    const s = await setup({ maxConcurrency: 1 })
+    const [bad, wait, other] = await s.addCases(ok('CRASH'), ok('B'), ok('C')) as [string, string, string]
+    await s.run([bad]); await drain()
+    await s.run([wait]); jobs.length = 0
+    await afterRestore(t.db)
+    await s.p.executor.login(); await s.p.viewer.login()
+    const token = (await s.p.executor.post(`${s.p.base}/tokens`, { name: 'CI', scope: 'api', role: 'executor', days: 30 })).body.token as string
+    expect((await s.p.executor.post(`${s.p.base}/attempts/${(await s.attempt(wait)).id}/cancel`)).status).toBe(200)
+    const before = submits().length
+    for (const fresh of [false, true]) for (const more of [{}, { confirmedRestored: true }]) {
+      const r = await h.app.request(`${s.p.base}/batches`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'idempotency-key': crypto.randomUUID() }, body: JSON.stringify({ specId: s.specId, environmentId: s.envId, caseIds: [bad, wait], fresh, ...more }) })
+      expect(r.status).toBe(403)
+      if (!('confirmedRestored' in more)) expect((await s.run([bad, wait], { fresh })).body.error.message).toContain('2件')
+    }
+    expect((await s.p.executor.post(`${s.p.base}/specs/${s.specId}/check`, { environmentId: s.envId, caseIds: [bad, wait, other] })).body.restored).toBe(2)
+    expect((await s.run([other])).body.started).toBe(1)
+    await drain()
+    expect(submits()).toHaveLength(before + 1)
+    expect((await s.run([bad, wait], { confirmedRestored: true })).body.started).toBe(2)
+    await drain()
+    expect((await s.attempt(wait)).verdict).toBe('PASS')
+    // 確かめた後は、もう尋ねない
+    expect((await s.run([bad, wait])).body.started).toBe(2)
+  })
+  it('証跡の記録とファイルを照合し、指定したときだけ直す。最近のファイルと、別のものには触らない', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'pws-restore-'))
+    const store = new FileArtifactStore(dir)
+    settings.artifacts = store
+    try {
+      api.files.set('failure.png', Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('x')])).set('trace.zip', Buffer.from('PK\u0003\u0004trace', 'latin1'))
+      // ほかの試験の証跡は、別の場所にある
+      await sql(`update artifact set status = 'expired', status_reason = 'x', storage_key = null where status = 'available'`)
+      const s = await setup()
+      const [a] = await s.addCases({ customer: text('CRASH') }) as [string]
+      await s.run([a])
+      await drain()
+      await fetchArtifacts({ db: t.db, settings }, createLogger('silent', 'test'))
+      const [x, y] = await sql(`select storage_key as key from artifact where project_id = $1 and status = 'available' order by kind`, [s.p.id])
+      await rm(join(dir, x.key))
+      const put = async (age: number): Promise<string> => {
+        const key = `${s.p.id}/${randomUUID()}`
+        await writeFile(join(dir, key), 'orphan')
+        await utimes(join(dir, key), new Date(), new Date(Date.now() - age))
+        return key
+      }
+      const [old, fresh] = [await put(2 * 86_400_000), await put(0)]
+      await writeFile(join(dir, 'README.txt'), 'other')
+      const found = await checkArtifacts(t.db, store)
+      expect(found).toEqual({ available: 1, missing: 1, found: 0, orphans: 1, orphanBytes: 6 })
+      expect(await store.exists(old)).toBe(true)
+      expect(await checkArtifacts(t.db, store, { fix: true })).toEqual(found)
+      expect([await store.exists(old), await store.exists(fresh), await store.exists(y.key)]).toEqual([false, true, true])
+      expect(await checkArtifacts(t.db, store)).toEqual({ available: 1, missing: 0, found: 0, orphans: 0, orphanBytes: 0 })
+      expect((await s.attempt(a)).steps[0].artifacts).toContainEqual(expect.objectContaining({ status: 'unavailable', statusReason: expect.stringContaining('見つかりません') }))
+      expect(await readdir(dir)).toContain('README.txt')
+
+      // 保存先を間違えても、何も変えない。強いて変えた後でも、正しい保存先でやり直せば戻る
+      const wrong = new FileArtifactStore(await mkdtemp(join(dir, 'wrong-')))
+      await expect(checkArtifacts(t.db, wrong, { fix: true })).rejects.toThrow('ファイルがなく')
+      await expect(checkArtifacts(t.db, new FileArtifactStore(join(dir, 'not-mounted')), { fix: true })).rejects.toThrow('ENOENT')
+      expect(await checkArtifacts(t.db, store)).toMatchObject({ available: 1 })
+      await checkArtifacts(t.db, wrong, { fix: true, force: true })
+      await utimes(join(dir, y.key), new Date(), new Date(Date.now() - 2 * 86_400_000))
+      expect(await checkArtifacts(t.db, store, { fix: true })).toMatchObject({ available: 0, found: 1, orphans: 0 })
+      expect(await checkArtifacts(t.db, store)).toMatchObject({ available: 1, missing: 0, found: 0 })
+      expect(await store.exists(y.key)).toBe(true)
+    } finally {
+      settings.artifacts = undefined
+      await rm(dir, { recursive: true })
+    }
   })
 })

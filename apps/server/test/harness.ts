@@ -86,14 +86,14 @@ export class Client {
 }
 
 /** 登録されたジョブ。試験が順に処理する */
-export const jobs: { id: string; at: number }[] = []
+export const jobs: { id: string; at: number; force?: boolean }[] = []
 export const settings: Settings = {
-  enqueue: async (_tx, ids, after = 0) => void jobs.push(...ids.map((id) => ({ id, at: Date.now() + after * 1000 }))),
+  enqueue: async (_tx, ids, after = 0, force = false) => void jobs.push(...ids.map((id) => ({ id, at: Date.now() + after * 1000, force }))),
   secrets: SecretBox.parse(`k1:${Buffer.alloc(32, 7).toString('base64')}`), allowedHosts: ['127.0.0.1', 'localhost'] }
 
 export const noEvents = { subscribe: () => () => {}, close: async () => {} }
-export function createHarness({ db }: TestDb, events: Events = noEvents) {
-  const app = createApp({ logger: createLogger('silent', 'test'), db, settings, events, checkReady: async () => {} })
+export function createHarness({ db }: TestDb, events: Events = noEvents, more: Partial<Settings> = {}) {
+  const app = createApp({ logger: createLogger('silent', 'test'), db, settings: Object.keys(more).length > 0 ? { ...settings, ...more } : settings, events, checkReady: async () => {} })
   const user = async (opts: { systemAdmin?: boolean; login?: boolean } = {}): Promise<Client> => {
     const loginName = `u${randomUUID().slice(0, 8)}`
     const [u] = await db.insert(s.appUser).values({ displayName: `利用者 ${loginName}`, isSystemAdmin: opts.systemAdmin ?? false }).returning()

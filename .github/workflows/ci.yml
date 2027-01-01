@@ -64,3 +64,14 @@ jobs:
         env:
           DATABASE_URL: postgres://pws:pws@localhost:5432/pws_dev
           PLAYWRIGHT_API_DIR: ${{ github.workspace }}/.data/playwright-api
+  # 1つのイメージを、OpenShift と同じ制約と、外部へ出られないネットワークで動かす。配備の定義は kind の Kubernetes へ適用する
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - run: docker build --provenance=false -t pws:test .
+      - run: deploy/smoke.sh pws:test
+      - run: kubectl kustomize deploy/overlays/example && kubectl kustomize deploy/migrate
+      - run: deploy/test/run.sh

@@ -1,6 +1,6 @@
 # 開発環境の構築と運用手順
 
-現在の対象は**開発環境だけ**。OpenShift への配備、バックアップと復元、監視の手順は Phase 4 で追加する。
+開発環境の手順。本番は [配備の手順](deployment.md) と [バックアップと復元](backup-restore.md)。
 
 ## 必要なもの
 
@@ -61,6 +61,18 @@ Worker がないと、実行は「順番待ち」のまま進まない。複数�
 
 ```bash
 PLAYWRIGHT_API_DIR=../playwright-api DATABASE_URL=postgres://pws:pws@localhost:5432/pws_dev npx tsx --conditions=development apps/server/scripts/verify-real-engine.ts
+```
+
+イメージを作り、本番と同じ制約（任意のUID、読み取り専用、外部通信なし）で動くことと、バックアップからの復元を確かめる（約1分。Docker が必要）。
+
+```bash
+docker build --provenance=false -t pws:test . && deploy/smoke.sh pws:test
+```
+
+配備の定義を、手元の Kubernetes（kind）へ適用して確かめる。
+
+```bash
+deploy/test/run.sh
 ```
 
 性能目標（[Q-09](../open-issues.md)）の計測（約40秒）。画面試験とは専用DBを共有するため、同時に実行しない。先に `npm run build` が必要。

@@ -85,6 +85,27 @@
       "when": 1798795208324,
       "tag": "0011_plan_progress",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1798811371232,
+      "tag": "0012_enterprise",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798812309694,
+      "tag": "0013_governance",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1798814462675,
+      "tag": "0014_restored_attempts",
+      "breakpoints": true
     }
   ]
 }

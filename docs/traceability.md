@@ -24,8 +24,8 @@
 | F08 結果・証跡 | 結果・画像・Trace・試行履歴を実装。手動判定・失敗の原因・障害票を実装 | [screens](design/screens.md) 5章、[security](design/security.md) 4章 | 証跡の理由必須、手動判定の追記を試験 | 1、3 |
 | F09 計画・進捗 | 対象の選択・スイート・版の固定・実行・担当・日別の予定と実績・進捗を実装 | [api](design/api.md) 3章 | `progress.test.ts` `plan.db.test.ts` `scenario.spec.ts` | 2、3 |
 | F10 入出力 | CSV・Excel・JSONの往復、差分の確認、結果報告書、証跡ZIPを実装 | [api](design/api.md)、[security](design/security.md) 5章 | `import_job` | 1、3 |
-| F11 権限・認証 | ローカル認証・役割・監査の記録を実装。LDAP・OIDC・監査の画面は Phase 4 | [security](design/security.md) | `spikes/auth`、プロジェクト分離の試験 | 1、4 |
-| F12 REST・MCP | Phase 2 までのRESTとOpenAPI、通知用のAPIトークンを実装。MCPは Phase 4 | [api](design/api.md)、[mcp](design/mcp.md) | `spikes/mcp`、共通エラー形式 | 1〜4 |
+| F11 権限・認証 | ローカル・LDAP・OIDC の認証、結び付けと移行、グループによる所属、役割、監査の記録・閲覧・出力、保持期間を実装。実際の AD・IdP は未確認 | [security](design/security.md) | `auth.db.test.ts` `identity.db.test.ts` `governance.db.test.ts` `enterprise.spec.ts`、プロジェクト分離の試験 | 1、4 |
+| F12 REST・MCP | REST と OpenAPI、APIトークン、MCP の17ツールを実装。実際の AI 製品からの接続は未確認 | [api](design/api.md)、[mcp](design/mcp.md) | `mcp.db.test.ts`（REST との一致、全ての入口の拒否）、`enterprise.spec.ts` | 1〜4 |
 
 ## アーキテクチャ
 
@@ -35,11 +35,11 @@
 | A02 React/Hono/TS | 実装 | `apps/`、CI |
 | A03 PostgreSQL＋PVC | 実装。複数Podでの共有は未検証（E-01） | マイグレーション、`schema.db.test.ts` |
 | A04 キュー＋永続実行 | 実装。待機・中断を含む | ADR-0002、`wait.db.test.ts`、`worker.db.test.ts`、`verify-real-engine.ts` |
-| A05 共通サービス | 実装（REST から利用）。MCP は Phase 4 | [api](design/api.md)、[mcp](design/mcp.md) |
+| A05 共通サービス | 実装（REST と MCP から利用。MCP は REST の入口を内部で呼ぶ） | [api](design/api.md)、[mcp](design/mcp.md) |
 | A06 認証 | 実証 | ADR-0004、`spikes/auth` |
-| A07 分離配備・閉域 | 基盤（起動の分離）／配備は未着手 | `web.ts` `worker.ts`、外部通信なしの E2E |
+| A07 分離配備・閉域 | 実装（1つのイメージ、Kustomize、閉域への持ち込みと作り直し、復元）。実際の OpenShift は未確認 | [deploy](../deploy)、`deploy/smoke.sh`、`deploy/test/run.sh`、[手順](operations/deployment.md) |
 | A08 利用者中心のモデル | 実装（シナリオ、計画を含む） | ADR-0006、[screens](design/screens.md) |
-| A09 高密度画面 | 実装（Phase 3 までの画面。スマートフォンは進捗と結果の閲覧だけ） | `e2e/`、性能計測 |
+| A09 高密度画面 | 実装（Phase 4 までの画面。スマートフォンは進捗と結果の閲覧だけ） | `e2e/`、性能計測 |
 | A10 段階実装 | 進行中 | [進捗](progress.md) |
 
 ## 受入シナリオ
@@ -56,6 +56,6 @@
 | AT-08 | 手動判定の追記、集計、取り消し（`run.db.test.ts` `run.spec.ts`） | – | 3 |
 | AT-09 | 除外の理由と分母、再試行で増えないこと（`coverage.test.ts` `coverage.db.test.ts` `generate.db.test.ts`） | – | 3 |
 | AT-10 | 出力してそのまま取り込むと変化なし、別プロジェクトへの移行で参照が保たれる、差分、競合で何も変えない、機密を出さない（`transfer.db.test.ts` `report.db.test.ts` `transfer.spec.ts`）。LibreOffice での開き直し | 実物の Excel（V-01） | 3 |
-| AT-11 | 実証コードで、内部UUIDの維持。DB制約 | 製品コード、実AD・実IdP | 4 |
-| AT-12 | 実証コードで、MCP の他プロジェクト拒否 | REST との一致 | 4 |
-| AT-13 | 画面が外部へ通信しないこと | 配備、復元 | 4 |
+| AT-11 | 製品で、LDAP から OIDC へ移しても同じ内部UUIDと所属・履歴を保つこと | 実AD・実IdP | 4 |
+| AT-12 | 製品で、MCP の権限が REST と一致し、他プロジェクトを拒むこと | 実際の AI 製品からの接続 | 4 |
+| AT-13 | 外部通信のないネットワークでの起動、配備の定義の適用、別のDBへの復元、外部通信なしでのイメージの作り直し | 実際の OpenShift | 4 |

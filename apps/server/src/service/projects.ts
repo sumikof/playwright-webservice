@@ -1,9 +1,9 @@
 import { type ProjectRole, strongestRole } from '@pws/shared'
 import { and, asc, eq, isNull, ne, sql } from 'drizzle-orm'
-import { appUser, localCredential, project, projectMember, userPreference } from '../db/schema/index.js'
+import { appUser, localCredential, project, projectMember, userIdentity, userPreference } from '../db/schema/index.js'
 import { audit, type Ctx, requireRole, requireSystemAdmin } from './context.js'
 import { AppError, conflict, notFound, uniqueOr } from './errors.js'
-import { type MemberCandidate, searchCandidates } from './users.js'
+import { type MemberCandidate, searchCandidates, shownName } from './users.js'
 
 export type ProjectView = { id: string; code: string; name: string; archivedAt: Date | null; version: number }
 const columns = { id: project.id, code: project.code, name: project.name, archivedAt: project.archivedAt, version: project.version }
@@ -14,6 +14,7 @@ export interface Me {
   isSystemAdmin: boolean
   projects: { id: string; code: string; name: string; role: ProjectRole }[]
   preferences: Record<string, unknown>
+  identities: { provider: 'local' | 'ldap' | 'oidc'; name: string | null }[]
 }
 
 export async function getMe({ db, actor }: Ctx): Promise<Me> {
@@ -28,6 +29,7 @@ export async function getMe({ db, actor }: Ctx): Promise<Me> {
   const prefs = await db.select().from(userPreference).where(eq(userPreference.userId, actor.userId))
   return {
     id: actor.userId, displayName: user!.displayName, isSystemAdmin: actor.isSystemAdmin, projects,
+    identities: await db.select({ provider: userIdentity.provider, name: userIdentity.name }).from(userIdentity).where(eq(userIdentity.userId, actor.userId)),
     preferences: Object.fromEntries(prefs.map((p) => [p.scope, p.value])),
   }
 }
@@ -91,7 +93,7 @@ export async function updateProject(
 export type MemberView = { userId: string; displayName: string; loginName: string | null; role: ProjectRole; viaGroup: boolean; disabled: boolean }
 
 /** 所属の管理は、プロジェクト管理者のほかシステム管理者にも許す(最初の管理者を決めるため) */
-async function requireMemberAdmin({ db, actor }: Ctx, projectId: string): Promise<void> {
+export async function requireMemberAdmin({ db, actor }: Ctx, projectId: string): Promise<void> {
   if (!actor.isSystemAdmin) {
     await requireRole(db, actor, projectId, 'admin')
     return
@@ -104,7 +106,7 @@ export async function listMembers(ctx: Ctx, projectId: string): Promise<MemberVi
   await requireMemberAdmin(ctx, projectId)
   return ctx.db
     .select({
-      userId: projectMember.userId, displayName: appUser.displayName, loginName: localCredential.loginName, role: projectMember.role,
+      userId: projectMember.userId, displayName: appUser.displayName, loginName: shownName, role: projectMember.role,
       viaGroup: projectMember.viaGroup, disabled: sql<boolean>`${appUser.disabledAt} is not null`,
     })
     .from(projectMember)

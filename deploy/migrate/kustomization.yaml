@@ -1,0 +1,4 @@
+# DBの移行。アプリの配備より先に実行し、終わるのを待つ。overlay と同じ名前空間とイメージを指定して使う
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [job.yaml, networkpolicy.yaml]

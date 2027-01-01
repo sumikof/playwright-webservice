@@ -62,7 +62,7 @@ const planItem = z.object({
   latest: z.enum(['PASS', 'FAIL', 'ERROR', 'SKIP', 'PENDING', 'REVIEW']), attemptId: uuid.nullable(), status: z.string().nullable(), finishedAt: timestamp.nullable(), manual: z.boolean(), stale: z.boolean(),
   first: verdict, judgedOn: z.string().nullable(), attempts: z.number(), assigneeId: uuid.nullable(), assignee: z.string().nullable(), assigneeActive: z.boolean(), plannedOn: z.string().nullable(),
 }).openapi('PlanItem')
-const token = z.object({ id: uuid, name: z.string(), tokenPrefix: z.string(), role: z.enum(PROJECT_ROLES), owner: z.string(), expiresAt: timestamp, revokedAt: timestamp.nullable(), lastUsedAt: timestamp.nullable(), createdAt: timestamp }).openapi('ApiToken')
+const token = z.object({ id: uuid, name: z.string(), tokenPrefix: z.string(), role: z.enum(PROJECT_ROLES), scope: z.enum(tokens.TOKEN_SCOPES), mine: z.boolean(), owner: z.string(), expiresAt: timestamp, revokedAt: timestamp.nullable(), lastUsedAt: timestamp.nullable(), createdAt: timestamp }).openapi('ApiToken')
 
 export function scenarioRoutes(app: App): void {
   // ---- 営業日カレンダー ----
@@ -128,7 +128,7 @@ export function scenarioRoutes(app: App): void {
     c.json({ items: await tokens.listTokens(ctxOf(c), c.req.valid('param').pid) }, 200))
   app.openapi(createRoute({
     method: 'post', path: `${P}/tokens`, summary: 'APIトークンの発行。本文はこの応答でだけ返す',
-    request: { params: projectParam, body: body(z.object({ name, role: z.enum(PROJECT_ROLES).default('executor'), days: z.number().int().min(1).max(tokens.TOKEN_MAX_DAYS) })) }, responses: ok(z.object({ id: uuid, token: z.string() })),
+    request: { params: projectParam, body: body(z.object({ name, role: z.enum(['designer', 'executor', 'viewer']).default('executor'), scope: z.enum(tokens.TOKEN_SCOPES).default('notify'), days: z.number().int().min(1).max(tokens.TOKEN_MAX_DAYS) })) }, responses: ok(z.object({ id: uuid, token: z.string() })),
   }), async (c) => c.json(await tokens.createToken(ctxOf(c), c.req.valid('param').pid, c.req.valid('json')), 200))
   app.openapi(createRoute({ method: 'post', path: `${P}/tokens/{id}/revoke`, summary: 'APIトークンの失効', request: { params: param }, responses: noContent }), async (c) => {
     const { pid, id } = c.req.valid('param')
@@ -203,14 +203,14 @@ export function scenarioRoutes(app: App): void {
     method: 'post', path: `${P}/plans/{id}/check`, summary: '実行する前に、固定した版と環境を調べる', request: { params: param, body: body(z.object({ caseIds: z.array(uuid).min(1).max(20_000).optional(), businessDate: day.optional() })) },
     responses: ok(z.object({
       total: z.number(), executed: z.number().openapi({ description: 'この計画で、すでに実行したことのある件数' }), writes: z.array(z.object({ name: z.string(), unclassified: z.boolean() })), setup: z.array(z.object({ specId: uuid, level: z.enum(['error', 'warning']), message: z.string() })),
-      dates: z.object({ businessDays: z.array(z.string()), plannedDays: z.array(z.string()) }).nullable(), dated: z.boolean(),
+      dates: z.object({ businessDays: z.array(z.string()), plannedDays: z.array(z.string()) }).nullable(), dated: z.boolean(), restored: z.number(),
     })),
   }), async (c) => {
     const { pid, id } = c.req.valid('param')
     return c.json(await plans.checkPlan(ctxOf(c), pid, id, c.req.valid('json')), 200)
   })
   app.openapi(createRoute({
-    method: 'post', path: `${P}/plans/{id}/run`, summary: '固定した版で実行する', request: { params: param, headers: idempotencyKey, body: body(z.object({ caseIds: z.array(uuid).min(1).max(20_000).optional(), fresh: z.boolean().default(false), businessDate: day.optional() })) },
+    method: 'post', path: `${P}/plans/{id}/run`, summary: '固定した版で実行する', request: { params: param, headers: idempotencyKey, body: body(z.object({ caseIds: z.array(uuid).min(1).max(20_000).optional(), fresh: z.boolean().default(false), businessDate: day.optional(), confirmedRestored: z.boolean().optional().openapi({ description: 'バックアップから復元したケースについて、復元した時点の後に登録されたデータがないことを確かめた' }) })) },
     responses: ok(z.object({ batches: z.array(z.object({ specId: uuid, batchId: uuid, started: z.number(), skipped: z.array(z.object({ id: uuid, reason: z.string() })) })), failed: z.array(z.object({ specId: uuid, reason: z.string() })) })),
   }), async (c) => {
     const { pid, id } = c.req.valid('param')
@@ -219,10 +219,12 @@ export function scenarioRoutes(app: App): void {
 
   // ---- 実行中のシナリオ ----
   for (const [target, key] of [['attempts', 'attemptId'], ['batches', 'batchId']] as const) {
+    const resumeBody = { required: false, content: { 'application/json': { schema: z.object({ confirmedRestored: z.boolean().default(false).openapi({ description: 'バックアップから復元した実行で、復元した時点の後に送られた操作がないことを確かめた。APIトークンでは指定できない' }) }) } } }
     for (const [action, paused, summary] of [['pause', true, '中断する。送信済みの操作は結果を回収してから止まる'], ['resume', false, '再開する']] as const) {
-      app.openapi(createRoute({ method: 'post', path: `${P}/${target}/{id}/${action}`, summary: `${target === 'batches' ? '実行全体を' : '1つの試行を'}${summary}`, request: { params: param }, responses: ok(changed) }), async (c) => {
+      app.openapi(createRoute({ method: 'post', path: `${P}/${target}/{id}/${action}`, summary: `${target === 'batches' ? '実行全体を' : '1つの試行を'}${summary}`, request: { params: param, ...(!paused && { body: resumeBody }) }, responses: ok(changed) }), async (c) => {
         const { pid, id } = c.req.valid('param')
-        return c.json(await runs.setPaused(ctxOf(c), pid, (key === 'attemptId' ? { attemptId: id } : { batchId: id }), paused), 200)
+        const confirmed = (c.req.valid('json' as never) as { confirmedRestored?: boolean } | undefined)?.confirmedRestored
+        return c.json(await runs.setPaused(ctxOf(c), pid, (key === 'attemptId' ? { attemptId: id } : { batchId: id }), paused, confirmed), 200)
       })
     }
   }
