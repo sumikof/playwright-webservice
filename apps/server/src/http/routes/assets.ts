@@ -9,7 +9,7 @@ import { type App, body, ctxOf, idempotencyKey, ifMatch, listOf, name, noContent
 import { cellValue } from './environments.js'
 
 const P = '/api/v1/projects/{pid}'
-const kind = z.enum(['integration', 'scenario'])
+const kind = z.enum(['integration', 'scenario', 'procedure'])
 const verdict = z.enum(['PASS', 'FAIL', 'ERROR', 'SKIP', 'PENDING', 'REVIEW'])
 const code = z.string().trim().regex(/^[\p{L}\p{N}_.-]{1,60}$/u, '文字、数字と _ . - を使い、60文字以内で入力してください')
 const key = z.string().regex(KEY_PATTERN, '英字で始まる英数字と _ - で入力してください')
@@ -39,11 +39,16 @@ const nested = (depth: number): z.ZodType<Rule> => {
   const child = nested(depth - 1)
   return z.union([check, z.object({ all: z.array(child).min(1).max(50) }), z.object({ any: z.array(child).min(1).max(50) }), z.object({ not: child })])
 }
-const stepBase = { key, name, assertions: z.array(z.object({ name, rule: nested(3), enabled: z.boolean() })).max(200) }
+const stepBase = {
+  key, name, after: z.array(z.object({ key, branch: key.optional() })).max(50).optional().openapi({ description: '先に終わる工程。省略時は直前の工程' }), day: z.number().int().min(0).max(366).optional().openapi({ description: '営業日。D0 からの営業日数' }),
+   assertions: z.array(z.object({ name, rule: nested(3), enabled: z.boolean() })).max(200),
+}
 const step = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('operation'), ...stepBase, operationId: uuid, inputs: z.record(z.string().max(300), binding) }),
   z.object({ kind: z.literal('verify'), ...stepBase }),
   z.object({ kind: z.literal('set_variable'), ...stepBase, set: z.array(z.object({ name: key, value: binding })).min(1).max(50) }),
+  z.object({ kind: z.literal('branch'), ...stepBase, cases: z.array(z.object({ branch: key, when: nested(3) })).min(1).max(20), otherwise: key }),
+  z.object({ kind: z.literal('procedure'), ...stepBase, procedureId: uuid, inputs: z.record(z.string().max(300), binding) }),
 ]).openapi('Step')
 const definition = z.object({ columns: z.array(column).max(300), steps: z.array(step).max(100) })
 const finding = z.object({ level: z.enum(['error', 'warning']), at: z.string(), message: z.string() })
@@ -98,6 +103,10 @@ export function assetRoutes(app: App): void {
   app.openapi(
     createRoute({ method: 'post', path: `${P}/specs`, summary: 'テスト仕様の作成', request: { params: projectParam, body: body(z.object({ kind, folderId: uuid.nullable(), code, name })) }, responses: ok(z.object({ id: uuid })) }),
     async (c) => c.json(await specs.createSpec(ctxOf(c), c.req.valid('param').pid, c.req.valid('json')), 200),
+  )
+  app.openapi(
+    createRoute({ method: 'get', path: `${P}/specs/{id}/usages`, summary: '共通手順を呼び出す仕様', request: { params: param }, responses: ok(listOf(z.object({ id: uuid, kind, code: z.string(), name: z.string(), indirect: z.boolean() }))) }),
+    async (c) => { const { pid, id } = c.req.valid('param'); return c.json({ items: await specs.listUsages(ctxOf(c), pid, id) }, 200) },
   )
   app.openapi(createRoute({ method: 'get', path: `${P}/specs/{id}`, summary: 'テスト仕様と定義', request: { params: param }, responses: ok(spec) }), async (c) => {
     const { pid, id } = c.req.valid('param')

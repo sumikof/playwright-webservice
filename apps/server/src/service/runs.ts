@@ -1,4 +1,4 @@
-import { type AttemptStatus, type Definition, type ProjectRole, type StepStatus, type Values, type Verdict } from '@pws/shared'
+import { type AttemptStatus, type Definition, edgesOf, type ProjectRole, type StepStatus, type Values, type Verdict } from '@pws/shared'
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { appUser, artifact, assertionResult, assetRevision, attemptAsset, environment, execution, executionAttempt, operationContract, runBatch, runVariable, stepExecution, stepSubmission, testCase, testSpec } from '../db/schema/index.js'
@@ -13,7 +13,7 @@ import { AppError, invalid, notFound } from './errors.js'
 import { once } from './idempotency.js'
 import { checkCase, checkSetup, type Finding, loadAssets, loadTargets, pickEnv } from './preflight.js'
 import { freeze, lockRevisions } from './revisions.js'
-import { definitionHash, loadDefinition } from './specs.js'
+import { definitionHash, loadExpanded, lockProcedures } from './specs.js'
 
 export interface StartInput {
   specId: string
@@ -39,6 +39,7 @@ async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole, projec
   if (!env || !spec) throw notFound()
   if (spec.archivedAt) throw new AppError('INVALID_STATE', '保管済みのテスト仕様は実行できません')
   await lockRevisions(tx, projectId)
+  await lockProcedures(tx, projectId)
 
   let ids = input.caseIds
   if (input.filter) {
@@ -54,10 +55,10 @@ async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole, projec
     .for('share')
   if (cases.length !== new Set(ids).size) throw notFound()
 
-  const def = await loadDefinition(tx, specId)
+  const { definition: def, issues } = await loadExpanded(tx, projectId, specId)
   const [targets, assets] = [await loadTargets(tx, projectId, environmentId, def), await loadAssets(tx, projectId, environmentId)]
   const errors = (list: Finding[]): string[] => list.filter((f) => f.level === 'error').map((f) => f.message)
-  const setup = errors(checkSetup(def, targets))
+  const setup = errors(checkSetup(def, targets, issues))
   if (setup.length > 0) throw new AppError('VALIDATION_FAILED', `実行できません。${setup.join('。')}`)
 
   // 工程のやり直しと同時に始めて、同じケースを二重に動かさないようにする
@@ -95,9 +96,10 @@ async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole, projec
   }
   if (rerun.length > 0) await tx.update(execution).set({ attemptCount: sql`${execution.attemptCount} + 1`, version: sql`${execution.version} + 1` }).where(sql`${execution.id} = any(${sql.param(rerun.map((c) => executions.get(c.id)!.id))}::uuid[])`)
 
-  // 先頭の工程だけを起動可能にする。自システム内で終わる工程も、件数が多いと時間がかかるため Worker が進める
-  const first = def.steps[0]!
-  const startsWithOperation = first.kind === 'operation'
+  // 前工程のない工程だけを起動可能にする。自システム内で終わる工程も、件数が多いと時間がかかるため Worker が進める
+  const edges = edgesOf(def.steps)
+  const entries = new Set(def.steps.filter((s) => edges.get(s.key)!.length === 0).map((s) => s.key))
+  const local = new Set(def.steps.filter((s) => entries.has(s.key) && s.kind !== 'operation').map((s) => s.key))
   for (const chunk of chunks(runnable)) {
     const attempts = await tx.insert(executionAttempt).values(chunk.map((c) => {
       const e = executions.get(c.id)!
@@ -107,19 +109,19 @@ async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole, projec
       const target = s.kind === 'operation' ? targets.get(s.operationId)! : undefined
       return {
         projectId, attemptId: a.id, stepPath: s.key, kind: s.kind, endpointId: target?.endpoint!.id, sideEffect: target?.sideEffect ?? 'read',
-        status: s === first ? 'READY' as const : 'BLOCKED' as const,
+        status: entries.has(s.key) ? 'READY' as const : 'BLOCKED' as const,
         // 操作の工程は wake が渡す。それ以外はジョブが失われても掃引が拾えるよう、期限を付ける
-        nextCheckAt: s === first && !startsWithOperation ? seconds(60) : null,
+        nextCheckAt: local.has(s.key) ? seconds(60) : null,
       }
     }))
     for (const part of chunks(steps)) {
       const saved = await tx.insert(stepExecution).values(part).returning({ id: stepExecution.id, path: stepExecution.stepPath })
-      if (!startsWithOperation) await settings.enqueue(tx, saved.filter((s) => s.path === first.key).map((s) => s.id))
+      if (local.size > 0) await settings.enqueue(tx, saved.filter((s) => local.has(s.path)).map((s) => s.id))
     }
     const links = attempts.flatMap((a) => frozenAssets.map((revisionId) => ({ projectId, attemptId: a.id, revisionId })))
     for (const part of chunks(links)) await tx.insert(attemptAsset).values(part)
   }
-  if (startsWithOperation) await wake(tx, settings, targets.get(first.operationId)!.endpoint!.id)
+  for (const id of new Set(def.steps.flatMap((s) => (entries.has(s.key) && s.kind === 'operation' ? [targets.get(s.operationId)!.endpoint!.id] : [])))) await wake(tx, settings, id)
   await audit(tx, actor, { action: 'run.start', projectId, targetType: 'batch', targetId: batchId, detail: { specId, environmentId, cases: runnable.length, skipped: skipped.length } })
   await notify(tx, projectId)
   return { batchId, started: runnable.length, skipped }
@@ -242,8 +244,7 @@ export async function getAttempt({ db, actor }: Ctx, projectId: string, id: stri
 }
 
 const neededOutputs = (def: Definition, key: string): string[] => {
-  const from = def.steps.findIndex((s) => s.key === key)
-  const found = [...JSON.stringify(def.steps.slice(from)).matchAll(/"path":"steps\.([\w-]+)\.([^"]+)"/g)]
+  const found = [...JSON.stringify(def.steps).matchAll(/"path":"steps\.([\w/-]+)\.([^"]+)"/g)]
   return [...new Set(found.filter((m) => m[1] === key).map((m) => m[2]!))]
 }
 

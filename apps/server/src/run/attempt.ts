@@ -1,11 +1,11 @@
-import { aggregateVerdict, type Binding, type ColumnDef, type Definition, deriveAttemptStatus, type StepDef, type StepEvent, type StepStatus, transition, type Values, type Verdict } from '@pws/shared'
+import { aggregateVerdict, type Binding, type ColumnDef, decide, type Definition, deriveAttemptStatus, type Edge, edgesOf, type StepDef, type StepEvent, type StepStatus, transition, type Values, type Verdict } from '@pws/shared'
 import { eq, inArray, sql } from 'drizzle-orm'
 import { assertionResult, assetRevision, attemptAsset, execution, executionAttempt, runVariable, stepExecution, stepSubmission, systemEndpoint } from '../db/schema/index.js'
 import type { Settings, Tx } from '../service/context.js'
 import { AppError } from '../service/errors.js'
 import { type Access, openSecret } from '../service/environments.js'
 import type { Assets } from '../service/preflight.js'
-import { bindingsIn } from '../service/steps.js'
+import { bindingsIn, valuesOf } from '../service/steps.js'
 import { ENGINE_VERSION, evaluateRule, MASK } from '../verify/evaluate.js'
 import { referencedAssets, resolveBinding, type Resolved, type Scope, type Value } from '../verify/scope.js'
 import { maskAll, masker } from './mask.js'
@@ -30,6 +30,7 @@ export const notify = async (tx: Tx, projectId: string): Promise<void> => void (
 export class Attempt {
   /** 接続先に空きができたか、待つ工程が増えた */
   private readonly touched = new Set<string>()
+  private readonly edges: ReadonlyMap<string, Edge[]>
   private scopeCache: { scope: Scope; mask: <T>(v: T) => T } | undefined
 
   private constructor(
@@ -41,7 +42,9 @@ export class Attempt {
     private readonly values: Values,
     /** 手順の順に並んだ工程 */
     readonly steps: StepRow[],
-  ) {}
+  ) {
+    this.edges = edgesOf(def.steps)
+  }
 
   static async lock(tx: Tx, settings: Settings, attemptId: string): Promise<Attempt | undefined> {
     const [row] = await tx.select().from(executionAttempt).where(eq(executionAttempt.id, attemptId)).for('update')
@@ -108,6 +111,7 @@ export class Attempt {
     return (b) => {
       const r = resolveBinding(b, scope)
       const masked = r.state === 'ok' && b.from === 'ref' && b.path.startsWith('steps.') && 'v' in r.value && JSON.stringify(r.value.v).includes(MASK)
+      if (r.state === 'missing' && b.from === 'ref' && this.steps.some((s) => s.status === 'SKIPPED' && b.path.startsWith(`steps.${s.stepPath}.`))) return { state: 'missing', message: `${b.path} の工程は、分岐で対象外になりました` }
       return masked ? { state: 'missing', message: `${b.path} は機密の値を含むため、後の工程では使えません` } : r
     }
   }
@@ -180,16 +184,45 @@ export class Attempt {
       // 途中で失敗したときに一部だけ残ると、やり直せなくなる
       if (rows.length > 0) await this.tx.insert(runVariable).values(rows)
     }
+    if (def.kind === 'branch') {
+      const resolve = await this.resolver()
+      for (const c of def.cases) {
+        const r = evaluateRule(c.when, resolve)
+        if (r.verdict !== 'PASS' && r.verdict !== 'FAIL') return this.fail(step, `枝「${c.branch}」の条件を判定できません: ${r.reason}`)
+        if (r.verdict === 'PASS') return this.complete(step, { type: 'finishedLocally' }, { branch: c.branch, reason: r.reason })
+      }
+      return this.complete(step, { type: 'finishedLocally' }, { branch: def.otherwise, reason: 'どの条件にも当てはまりませんでした' })
+    }
+    if (def.kind === 'procedure') {
+      // 共通手順の中で設定した変数だけを、外から使えるようにする
+      const { scope } = await this.scope()
+      const prefix = `${def.key}/`
+      const own = Object.entries(scope.run ?? {}).filter(([name]) => name.startsWith(prefix) && !name.slice(prefix.length).includes('/'))
+      return this.complete(step, { type: 'finishedLocally' }, Object.fromEntries(own.map(([name, { value }]) => [name.slice(prefix.length), toJson(value)])))
+    }
     await this.complete(step, { type: 'finishedLocally' }, undefined)
   }
 
-  /** 次の工程を起動する。自システム内で終わる工程は、その場で最後まで進める */
+  /** 前の工程が終わった工程を起動する。自システム内で終わる工程は、その場で最後まで進める */
   private async advance(): Promise<void> {
-    while (this.row.intent === 'RUN') {
-      const next = this.steps.find((s) => s.status !== 'COMPLETED' && s.status !== 'SKIPPED')
-      if (next?.status === 'BLOCKED') await this.change(next, { type: 'dependenciesMet' })
-      if (next?.status !== 'READY' || next.kind === 'operation') return
-      await this.runLocally(next)
+    const stateOf = (key: string) => {
+      const s = this.steps.find((x) => x.stepPath === key)!
+      return { status: s.status, branch: s.kind === 'branch' ? (s.output as { branch?: string } | null)?.branch : undefined }
+    }
+    for (let moved = this.row.intent === 'RUN'; moved; ) {
+      moved = false
+      for (const s of this.steps) {
+        if (s.status === 'BLOCKED') {
+          const next = decide(this.edges.get(s.stepPath)!, stateOf)
+          if (!next) continue
+          await this.change(s, next === 'start' ? { type: 'dependenciesMet' } : { type: 'branchNotTaken' }, next === 'start' ? {} : { reason: '選ばれなかった枝のため、対象外です', verdict: 'SKIP' })
+          moved = true
+        }
+        if (s.status === 'READY' && s.kind !== 'operation') {
+          await this.runLocally(s)
+          moved = true
+        }
+      }
     }
   }
 
@@ -231,14 +264,15 @@ export const builtins = (a: Pick<AttemptRow, 'id' | 'createdAt'>): NonNullable<S
 /** 手順が使う機密の値と、機密の列の値 */
 function sensitiveValues(def: Definition, scope: Scope): string[] {
   const columns = def.columns.filter((c: ColumnDef) => c.sensitive).map((c): Binding => ({ from: 'ref', path: `input.${c.key}` }))
-  const used = def.steps.flatMap((s) => [
-    ...(s.kind === 'operation' ? Object.values(s.inputs) : s.kind === 'set_variable' ? s.set.map((v) => v.value) : []), ...s.assertions.flatMap((a) => bindingsIn(a.rule)),
-  ])
+  const used = def.steps.flatMap((s) => [...valuesOf(s), ...s.assertions.flatMap((a) => bindingsIn(a.rule))])
   return [...columns, ...used].flatMap((b) => {
     const r = resolveBinding(b, scope)
     return r.state === 'ok' && r.sensitive && 'v' in r.value ? [typeof r.value.v === 'object' ? JSON.stringify(r.value.v) : String(r.value.v)] : []
   })
 }
+
+/** 変数の値を、操作の出力と同じ形にする。桁の多い数値は、値が変わらないよう文字のまま渡す */
+const toJson = (v: Value): unknown => (!('v' in v) ? null : v.k === 'number' && v.v.replace(/\D/g, '').length <= 15 ? Number(v.v) : v.v)
 
 function limit(output: unknown): unknown {
   const o = output as { rows?: unknown[]; rowCount?: number }

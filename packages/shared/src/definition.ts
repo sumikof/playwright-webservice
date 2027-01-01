@@ -22,7 +22,7 @@ export const KEY_PATTERN = /^[A-Za-z][\w-]{0,99}$/
 export type Values = Record<string, CellValue>
 
 /** 値の指定。式は使わず、固定値か参照だけを保存する */
-export type Binding = { from: 'const'; value: CellValue } | { from: 'ref'; path: string }
+export type Binding = ({ from: 'const'; value: CellValue } | { from: 'ref'; path: string }) & { /** 共通手順の機密の入力に渡した値。展開のときに付ける */ sensitive?: true }
 
 export const COMPARE_OPS = [
   'eq', 'ne', 'lt', 'lte', 'gt', 'gte', 'between', 'contains', 'notContains', 'startsWith', 'matches',
@@ -60,18 +60,29 @@ export type Rule = Check | { all: Rule[] } | { any: Rule[] } | { not: Rule }
 
 export interface AssertionDef { name: string; rule: Rule; enabled: boolean }
 
+/** 先に終わる工程。分岐の枝から続くときは、枝の名前を添える */
+export interface Edge { key: string; branch?: string | undefined }
+
 interface StepBase {
   /** steps.<key> で参照する名前 */
   key: string
   name: string
   assertions: AssertionDef[]
+  /** 省略時は直前の工程。空の配列は、最初から始める */
+  after?: Edge[] | undefined
+  /** 営業日。D0 からの営業日数。省略時は 0 */
+  day?: number | undefined
 }
 export type StepDef =
   | (StepBase & { kind: 'operation'; operationId: string; /** 契約の項目(address.city のように . で区切る) → 値 */ inputs: Record<string, Binding> })
   | (StepBase & { kind: 'verify' })
   | (StepBase & { kind: 'set_variable'; set: { name: string; value: Binding }[] })
+  /** 上から順に調べ、最初に成り立った枝へ進む。どれも成り立たなければ otherwise */
+  | (StepBase & { kind: 'branch'; cases: { branch: string; when: Rule }[]; otherwise: string })
+  /** 共通手順の呼び出し。共通手順の変数を steps.<key>.<変数> で参照できる */
+  | (StepBase & { kind: 'procedure'; procedureId: string; /** 共通手順の入力の列 → 値 */ inputs: Record<string, Binding> })
 
-/** 仕様の定義。工程は並びの順に実行する */
+/** 仕様の定義。工程は依存の順に実行する */
 export interface Definition { columns: ColumnDef[]; steps: StepDef[] }
 
 /** run.<名前> のうち、本システムが用意するもの */

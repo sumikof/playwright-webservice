@@ -100,7 +100,11 @@ export function resolvePath(path: string, scope: Scope, depth = 0): Resolved {
   }
 }
 
-export const resolveBinding = (b: Binding, scope: Scope): Resolved =>
+export function resolveBinding(b: Binding, scope: Scope): Resolved {
+  const r = resolve(b, scope)
+  return b.sensitive && r.state === 'ok' ? { ...r, sensitive: true } : r
+}
+const resolve = (b: Binding, scope: Scope): Resolved =>
   b.from === 'ref' ? resolvePath(b.path, scope) : b.value.k === 'ref' ? resolvePath(b.value.path, scope) : { state: 'ok', value: b.value, sensitive: false }
 
 /** 手順や値が使う共通データと環境別の値。その中の参照も、最後までたどる */
