@@ -36,6 +36,8 @@ class Pass {
   readonly changes: Change[] = []
   /** 始める前からあるケースと仕様。追加したもののIDは、反映のたびに変わる */
   readonly known = new Set<string>()
+  /** 始める前の仕様の版。取込の途中で上がるため、他の人の変更はこれで見分ける */
+  readonly specVersions = new Map<string, number>()
   /** 定義を変える前に機密だった列。機密を外す取込で、前の値を見せない */
   readonly secrets = new Map<string, ReadonlySet<string>>()
   stale = 0
@@ -147,7 +149,7 @@ async function run(ctx: Ctx, tx: Tx, projectId: string, b: Bundle): Promise<Pass
   const p = new Pass(ctx, tx, projectId)
   const versions = new Map((await tx.select({ id: testCase.id, version: testCase.version }).from(testCase).where(eq(testCase.projectId, projectId))).map((c) => [c.id, c.version]))
   for (const id of versions.keys()) p.known.add(id)
-  for (const s of await tx.select({ id: testSpec.id }).from(testSpec).where(eq(testSpec.projectId, projectId))) p.known.add(s.id)
+  for (const s of await tx.select({ id: testSpec.id, version: testSpec.version }).from(testSpec).where(eq(testSpec.projectId, projectId))) { p.known.add(s.id); p.specVersions.set(s.id, s.version) }
   const specs = await putSpecs(p, b.specs)
   await putShared(p, b)
   await putDefinitions(p, b, specs)
@@ -256,8 +258,9 @@ async function putDefinitions(p: Pass, b: Bundle, specs: ReadonlyMap<string, { i
   if (targets.length === 0) return
   const operations = new Map([...await operationRefs(p.tx, p.projectId)].map(([id, ref]) => [ref, id]))
   const procedures = new Map((await p.tx.select({ id: testSpec.id, code: testSpec.code }).from(testSpec).where(and(eq(testSpec.projectId, p.projectId), eq(testSpec.kind, 'procedure'), isNull(testSpec.archivedAt)))).map((s) => [s.code, s.id]))
-  // 同じ取込で追加した共通手順のIDは、反映のたびに変わる
-  const codes = new Map([...procedures].map(([code, id]) => [id, code]))
+  // 同じ取込で追加した共通手順のIDは、反映のたびに変わる。画面にも、IDでなく利用者の分かる名前で示す
+  const codes = new Map([...procedures, ...operations].map(([name, id]) => [id, name]))
+  const named = (d: Definition): Definition => ({ ...d, steps: d.steps.map((x) => mapRefs(x, (_, v) => codes.get(v) ?? v)) as StepDef[] })
   for (const s of inOrder(targets)) {
     const spec = specs.get(s.code)
     if (!spec) continue
@@ -277,7 +280,7 @@ async function putDefinitions(p: Pass, b: Bundle, specs: ReadonlyMap<string, { i
     })
     if (p.issues.length > failed) continue
     p.secrets.set(spec.id, new Set(now.columns.filter((c) => c.sensitive).map((c) => c.key)))
-    let next: { columns: ColumnDef[]; steps: StepDef[] } = { columns: b.partial ? keepOptions(now.columns, s.columns ?? now.columns) : s.columns ?? now.columns, steps }
+    let next: { columns: ColumnDef[]; steps: StepDef[] } = { columns: b.partial ? keepOptions(p, at, now.columns, s.columns ?? now.columns) : s.columns ?? now.columns, steps }
     if (b.partial) {
       const [columns, all] = [merge(now.columns, next.columns), merge(implicitAfter(now.steps, steps), steps)]
       if (columns.kept.length + all.kept.length > 0) p.notes.add(`仕様 ${s.code}: 書かれていない${[...(columns.kept.length ? [`列（${columns.kept.join('、')}）`] : []), ...(all.kept.length ? [`工程（${all.kept.join('、')}）`] : [])].join('と')}は、そのまま残します`)
@@ -288,17 +291,24 @@ async function putDefinitions(p: Pass, b: Bundle, specs: ReadonlyMap<string, { i
     const parsed = definitionSchema.safeParse(next)
     if (!parsed.success) { for (const i of parsed.error.issues) p.fail(where(i.path.join('.')) ?? at, `${i.path.slice(2).join('.')}: ${i.message}`.replace(/^: /, '')); continue }
     const after = parsed.data as Definition
-    const saved = { columns: after.columns, steps: normalizeSteps(after.steps) }
-    const fields = definitionFields(now, saved)
+    const [before, saved] = [named(now), named({ columns: after.columns, steps: normalizeSteps(after.steps) })]
+    const fields = definitionFields(before, saved)
     if (fields.length === 0) { p.count('definition', 'unchanged'); continue }
     const [{ version }] = (await p.tx.select({ version: testSpec.version, name: testSpec.name }).from(testSpec).where(eq(testSpec.id, spec.id))) as [{ version: number; name: string }]
-    if (await p.attempt(at, (ctx) => saveDefinition(ctx, p.projectId, spec.id, version, after), where)) p.change({ kind: 'definition', action: 'update', code: s.code, name: s.name ?? '', at: s.at, fields }, [now, mapRefs(saved, (_, v) => codes.get(v) ?? v), version])
+    if (await p.attempt(at, (ctx) => saveDefinition(ctx, p.projectId, spec.id, version, after), where)) p.change({ kind: 'definition', action: 'update', code: s.code, name: s.name ?? '', at: s.at, ...(s.version !== undefined && p.specVersions.has(spec.id) && s.version !== p.specVersions.get(spec.id) && { stale: true as const }), fields }, [before, saved, version])
   }
 }
 /** 選択肢の前後の空白と改行は、Excel では書き分けられない。見た目が同じなら、今の選択肢のままにする */
-function keepOptions<C extends { key: string; options?: string[] | undefined }>(now: readonly C[], next: readonly C[]): C[] {
-  const shown = (o: readonly string[] | undefined): string => (o ?? []).join('\n').split(/\r?\n/).filter((x) => x !== '').join('\n')
-  return next.map((c) => { const old = now.find((x) => x.key === c.key); return old?.options && shown(old.options) === shown(c.options) ? { ...c, options: old.options } : c })
+function keepOptions<C extends { key: string; options?: string[] | undefined }>(p: Pass, at: string, now: readonly C[], next: readonly C[]): C[] {
+  const shown = (o: readonly string[] | undefined): string => (o ?? []).join('\n').split(/\r?\n/).filter((x) => x.trim() !== '').join('\n')
+  return next.map((c) => {
+    const old = now.find((x) => x.key === c.key)
+    if (c.options?.length === 1 && c.options[0] === TOO_LONG) {
+      if (!old?.options) p.fail(at, `列 ${c.key} の選択肢は、長すぎるため Excel に書かれていません。JSON で移してください`)
+      return { ...c, options: old?.options }
+    }
+    return old?.options && shown(old.options) === shown(c.options) ? { ...c, options: old.options } : c
+  })
 }
 /** 前の工程を省いた工程は、並びが変わると意味が変わる。残す工程の前後関係を、明示した形にする */
 const implicitAfter = (now: readonly StepDef[], next: readonly StepDef[]): StepDef[] =>
@@ -439,7 +449,7 @@ async function putShared(p: Pass, b: Bundle): Promise<void> {
     if (!now && !s.name) { p.fail(at, `共通データ ${s.code} がありません。追加するときは、シート「共通データ」に名称を書いてください`); continue }
     if (now && now.code !== s.code) { p.fail(at, `共通データのコードは変えられません（${now.code} → ${s.code}）`); continue }
     if (now) p.secrets.set(now.id, new Set(now.columns.filter((x) => x.sensitive).map((x) => x.key)))
-    const columns = s.columns && (b.partial ? merge(now?.columns ?? [], keepOptions(now?.columns ?? [], s.columns as SharedColumn[])).list : s.columns as SharedColumn[])
+    const columns = s.columns && (b.partial ? merge(now?.columns ?? [], keepOptions(p, at, now?.columns ?? [], s.columns as SharedColumn[])).list : s.columns as SharedColumn[])
     const before = { name: now?.name ?? '', columns: now?.columns ?? [] }
     const { patch, keys } = differs(before, { name: s.name, columns })
     let current = now as { id: string; version: number } | undefined

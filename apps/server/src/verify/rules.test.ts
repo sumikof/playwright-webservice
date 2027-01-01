@@ -152,6 +152,7 @@ describe('レビューで見つかった誤り', () => {
   it('0件の明細を、否定や空の期待で合格・対象外にしない', () => {
     expect(run(each, data).verdict).toBe('FAIL')
     expect(run({ not: each }, data).verdict).toBe('ERROR')
+    expect(run({ not: { set: 'contains', actual: ref('steps.q.rows.*.code'), list: [val(text('A'))] } }, data).verdict).toBe('ERROR')
     expect(run({ not: { not: each } }, data).verdict).not.toBe('PASS')
     expect(run({ op: 'in', actual: ref('steps.q.v'), list: [ref('steps.q.rows.*.code')] }, { ...data, v: 'A' }).verdict).toBe('ERROR')
   })

@@ -107,8 +107,12 @@ describe('レビューで見つかった誤り', () => {
     const shown = names(make({ factors: [factor('a', 'Himitsu-1', 'Himitsu-2'), factor('b', 'X')] }))
     expect(shown).not.toContain('Himitsu')
     expect(shown).toContain('A=値2')
-    const g = generate({ method: 'state_transition', base: {}, expectations: [], ignored: [], length: 2, transitions: [{ from: 'Himitsu-1', event: 'x', to: 'B' }], columns: { from: 'f', event: 'e', next: 'n', to: 't' } } as unknown as StateGeneration, defs, 1)
+    const g0 = { method: 'state_transition', base: {}, expectations: [], ignored: [], length: 2, transitions: [{ from: 'Himitsu-1', event: 'x', to: 'B' }], columns: { from: 'f', event: 'e', next: 'n', to: 't' } } as unknown as StateGeneration
+    const g = generate(g0, defs, 1)
     expect(JSON.stringify([g.cases.map((c) => c.name), g.notes])).not.toContain('Himitsu')
+    const more = generate({ ...g0, transitions: [{ from: 'Himitsu-1', event: 'x', to: 'B' }, { from: 'Himitsu-2', event: 'y', to: 'C' }], length: 1 }, defs, 1)
+    expect(more.notes).toHaveLength(2)
+    expect(more.notes.join()).not.toContain('Himitsu')
     // 前後につながらない遷移があることを知らせる
     expect(g.notes.join()).toContain('1件')
   })

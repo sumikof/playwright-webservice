@@ -5,7 +5,7 @@
 | 0 基本設計・UX | 完了（利用者承認 2026-12-31） | `test` に統合 |
 | 1 結合テスト | 完了（統合の承認 2026-12-31） | `test` に統合 |
 | 2 業務シナリオ | 完了（統合の承認 2027-01-01。[完了報告](phase-2/report.md)） | `test` に統合 |
-| 3 設計・品質 | 進行中（[実装計画](phase-3/plan.md)） | `develop/phase-3` |
+| 3 設計・品質 | 実装・試験済み、利用者の確認待ち（[完了報告](phase-3/report.md)） | `develop/phase-3` |
 | 4 企業利用・外部連携 | 未着手 | – |
 | 5 総合検証 | 未着手 | – |
 
@@ -22,7 +22,7 @@
 | 3-5 網羅性 | 実装・試験済み | `coverage.test.ts` `coverage.db.test.ts` `quality.spec.ts` |
 | 3-6 スイートと計画 | 実装・試験済み | `progress.test.ts` `plan.db.test.ts` `scenario.spec.ts` |
 | 3-7 Excel・JSON・ZIP | 実装・試験済み | `xlsx.test.ts` `transfer.db.test.ts` `report.db.test.ts` `transfer.spec.ts`。LibreOffice で保存し直しても変化なし。実物の Excel は未確認（V-01） |
-| 3-8 仕上げ | 未着手 | |
+| 3-8 仕上げ | 実装・試験済み | `phone.spec.ts`。独立レビューの指摘27件と、再レビューの指摘6件を修正。性能目標を達成。実物との契約試験14項目 |
 
 ## Phase 1 の単位
 
@@ -68,3 +68,4 @@
 | 2027-01-01 | Q-05（期限を過ぎても待つ）、Q-08（Phase 2 の計画は対象と版の固定まで）を決定。Phase 2 の実装、独立レビューと修正、性能計測を終え、[完了報告](phase-2/report.md)を作成。`test` への統合は確認後 |
 | 2027-01-01 | 利用者の承認を受け、Phase 2 を `test` へ統合。応答消失の自動照合（R-01）、実環境での確認、Codex のレビューは残る。Phase 3 は未着手 |
 | 2027-01-01 | 利用者の承認を受けて Phase 3 を開始。Excel の方式を比較し（ADR-0008）、[実装計画](phase-3/plan.md)を作成 |
+| 2027-01-01 | Phase 3 の実装、独立レビューと修正、再レビューと修正、性能計測を終え、[完了報告](phase-3/report.md)を作成。`test` への統合は確認後 |

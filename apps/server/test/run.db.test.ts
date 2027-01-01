@@ -590,7 +590,7 @@ describe('レビューで見つかった誤り', () => {
     expect((await s.states()).get(a)).toMatchObject({ latest: 'FAIL', environment: 'ST', attempts: 2 })
   })
   it('結果の確定で、入力していない項目を空文字とみなさない。配列の中の項目も入力できる', async () => {
-    const s = await setup({ steps: (op) => [{ ...one(op), assertions: [{ name: 'a', enabled: true, rule: { op: 'isBlank', actual: ref('steps.order.message') } }, eq('明細', 'steps.order.items.0.code', { from: 'const', value: text('X1') })] }] })
+    const s = await setup({ steps: (op) => [{ ...one(op), assertions: [{ name: 'a', enabled: true, rule: { op: 'isBlank', actual: ref('steps.order.message') } }, { name: '候補', enabled: true, rule: { op: 'in', actual: ref('input.customer'), list: [ref('steps.order.message'), ref('steps.order.codes')] } }, eq('明細', 'steps.order.items.0.code', { from: 'const', value: text('X1') })] }] })
     const [a] = await s.addCases(ok('A')) as [string]
     api.behaviour.run = () => ({ status: 'interrupted' })
     await s.run([a])
@@ -600,7 +600,7 @@ describe('レビューで見つかった誤り', () => {
     const refused = await s.act(step.id, 'reconcile', { result: 'done', comment: '確認', output: { 'items.0.code': 'X1' } })
     expect(refused.body.error.issues).toEqual([{ path: 'output.message', message: expect.stringContaining('入力してください') }])
     expect((await s.act(step.id, 'reconcile', { result: 'done', comment: '確認', output: { message: '登録', 'items.0.code': 'X1' } })).status).toBe(204)
-    expect((await s.attempt(a)).steps[0].assertions.map((x: { verdict: string }) => x.verdict)).toEqual(['FAIL', 'PASS'])
+    expect((await s.attempt(a)).steps[0].assertions.map((x: { verdict: string }) => x.verdict)).toEqual(['FAIL', 'ERROR', 'PASS'])
   })
   it('途中で切れた文字を含む結果も保存し、接続先を占有し続けない', async () => {
     const s = await setup({ maxConcurrency: 1, steps: (op) => [one(op)] })

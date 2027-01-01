@@ -313,4 +313,35 @@ describe('レビューで見つかった誤り', () => {
     expect(JSON.stringify(r.body)).toContain('表が大きすぎます')
     expect(Date.now() - at).toBeLessThan(5000)
   })
+
+  it('同じ取込で追加する共通手順への差し替えを反映できる。内部のIDは見せない', async () => {
+    const { p, proc } = await setup()
+    const bundle = (await p.viewer.get(`${p.base}/export?format=json&sections=specs`)).body
+    const procCode = (await p.viewer.get(proc.base)).body.code
+    const old = bundle.specs.find((s: { code: string }) => s.code === procCode)
+    const main = bundle.specs.find((s: { code: string }) => s.code === 'SC-1')
+    main.steps.find((s: { key: string }) => s.key === 'call').procedureId = 'NEWP'
+    bundle.specs = [{ ...old, id: undefined, version: undefined, code: 'NEWP', name: '新しい手順' }, main]
+    const r = await p.designer.post(`${p.base}/imports`, bundle)
+    expect(r.status, JSON.stringify(r.body)).toBe(200)
+    expect(r.body.summary.changes.find((c: { code: string; kind: string }) => c.kind === 'definition' && c.code === 'SC-1').fields).toEqual([{ label: '工程 call procedureId', before: procCode, after: 'NEWP' }])
+    const done = await p.designer.post(`${p.base}/imports/${r.body.id}/apply`)
+    expect(done.status, JSON.stringify(done.body)).toBe(200)
+  })
+
+  it('古いファイルで他の人の手順を上書きするときは、印を付ける', async () => {
+    const { p, spec } = await setup()
+    const old = await bytesOf(p.viewer, `${p.base}/export`)
+    const now = (await p.viewer.get(spec.base)).body
+    const steps = now.steps.map((s: { key: string; assertions: object[] }) => (s.key === 'order' ? { ...s, assertions: [check('他の人の検証', { op: 'isNotNull', actual: ref('steps.order.orderId') }), ...s.assertions] } : s))
+    expect((await p.designer.put(`${spec.base}/definition`, { columns: now.columns, steps }, now.version)).status).toBe(200)
+    const r = await send(p.designer, p.base, old)
+    expect(r.body.summary).toMatchObject({ stale: 1, changes: [{ kind: 'definition', stale: true }] })
+  })
+
+  it('長すぎる選択肢と、空白だけの選択肢も、往復で変わらない', async () => {
+    const x = await setup()
+    await x.more('integration', [column('k', { type: 'select', options: Array.from({ length: 200 }, (_, i) => `${i}`.padEnd(190, 'x')) }), column('m', { type: 'select', options: ['A', ' '] })], [])
+    expect(await roundTrip(x.p)).toEqual([[], []])
+  })
 })

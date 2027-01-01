@@ -10,7 +10,7 @@ export default defineConfig({
   reporter: process.env.CI ? [['github'], ['html', { open: 'never' }]] : 'list',
   use: {
     baseURL: 'http://localhost:4173',
-    viewport: { width: 1920, height: 960 }, timezoneId: 'Asia/Tokyo',
+    viewport: { width: 1920, height: 960 }, deviceScaleFactor: process.env.SHOT ? 2 : 1, timezoneId: 'Asia/Tokyo',
     permissions: ['clipboard-read', 'clipboard-write'],
     trace: 'retain-on-failure', screenshot: 'only-on-failure',
     // 言語の設定がない端末では、ブラウザーが日本語のファイル名を download に替える

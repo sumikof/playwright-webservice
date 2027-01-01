@@ -1,4 +1,4 @@
-import { type AttemptStatus, conditionOf, type ControlIntent, type Definition, type Edge, edgesOf, type ProjectRole, type StepDef, type StepStatus, todayInTokyo, tokyoTime, type Values, type Verdict, waitMet } from '@pws/shared'
+import { type AttemptStatus, type Binding, conditionOf, type ControlIntent, type Definition, type Edge, edgesOf, type ProjectRole, type StepDef, type StepStatus, todayInTokyo, tokyoTime, type Values, type Verdict, waitMet } from '@pws/shared'
 import { and, asc, desc, eq, inArray, isNull, type SQL, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { appUser, artifact, assertionResult, assetRevision, attemptAsset, environment, execution, executionAttempt, operationContract, runBatch, runVariable, stepExecution, stepSubmission, testCase, testSpec, waitCondition } from '../db/schema/index.js'
@@ -292,8 +292,14 @@ export async function getAttempt({ db, actor }: Ctx, projectId: string, id: stri
 const neededOutputs = (def: Definition, key: string): string[] => {
   const found = [...JSON.stringify(def.steps).matchAll(/"path":"steps\.([\w/-]+)\.([^"]+)"/g)]
   // 明細は人が入力できないため求めない。使う検証は「取得できない」としてエラーになる
-  const tables = def.steps.flatMap(rulesOf).flatMap(rulesIn).flatMap((r) => ('each' in r ? [r.of] : 'rows' in r ? [r.actual, ...(r.expected.from === 'ref' ? [r.expected] : [])] : 'set' in r ? [r.actual, ...r.list] : 'op' in r ? r.list ?? [] : [])).map((b) => (b.from === 'ref' ? b.path : ''))
-  return [...new Set(found.filter((m) => m[1] === key && !m[2]!.includes('*') && !tables.includes(`steps.${m[1]}.${m[2]}`)).map((m) => m[2]!))]
+  const rules = def.steps.flatMap(rulesOf).flatMap(rulesIn)
+  const pathsOf = (list: readonly Binding[]): string[] => list.flatMap((b) => (b.from === 'ref' ? [b.path] : []))
+  const tables = pathsOf(rules.flatMap((r) => ('each' in r ? [r.of] : 'rows' in r ? [r.actual, ...(r.expected.from === 'ref' ? [r.expected] : [])] : 'set' in r ? [r.actual] : [])))
+  // 候補には、明細も1つの値も書ける。候補だけに使うものは求めず、ほかでも使うものは求める
+  const listed = pathsOf(rules.flatMap((r) => ('set' in r ? r.list : 'op' in r ? r.list ?? [] : [])))
+  const uses = (path: string): number => found.filter((m) => `steps.${m[1]}.${m[2]}` === path).length
+  const entered = (path: string): boolean => !path.includes('*') && !tables.includes(path) && uses(path) > listed.filter((x) => x === path).length
+  return [...new Set(found.filter((m) => m[1] === key && entered(`steps.${m[1]}.${m[2]}`)).map((m) => m[2]!))]
 }
 
 export interface ArtifactFile { name: string; contentType: string; sizeBytes: number; sha256: string; body: ReadableStream<Uint8Array> }

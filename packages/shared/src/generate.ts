@@ -266,10 +266,10 @@ function fromStates(g: StateGeneration, need: (key: string) => ColumnDef): Raw {
   if (g.undefined) for (const [s, e] of missing) cases.push({ name: `${hide(from, s)} → ${hide(event, e)} → ？（定義のない遷移）`, values: { [from]: cell(from, s), [event]: cell(event, e), [to]: UNDECIDED } })
   const reached = new Set([states[0]!])
   for (const s of reached) for (const t of g.transitions) if (t.from === s) reached.add(t.to)
-  const notes = states.some((s) => !reached.has(s)) ? [`最初の状態「${states[0]}」からたどり着けない状態があります: ${states.filter((s) => !reached.has(s)).join('、')}`] : []
+  const notes = states.some((s) => !reached.has(s)) ? [`最初の状態「${hide(from, states[0]!)}」からたどり着けない状態があります: ${states.filter((s) => !reached.has(s)).map((s) => hide(from, s)).join('、')}`] : []
   const alone = g.length === 2 ? g.transitions.filter((t) => !g.transitions.some((u) => u.from === t.to || u.to === t.from)) : []
   if (alone.length > 0) notes.push(`前後につながる遷移がないため、2回続けるケースに含まれない遷移が${alone.length.toLocaleString('en')}件あります: ${alone.slice(0, 10).map(path).join('、')}${alone.length > 10 ? ' ほか' : ''}。1回の遷移でも作ってください`)
-  if (!g.undefined && missing.length > 0) notes.push(`定義のない状態と操作の組が${missing.length.toLocaleString('en')}件あります（例: ${missing[0]!.join(' で ')}）`)
+  if (!g.undefined && missing.length > 0) notes.push(`定義のない状態と操作の組が${missing.length.toLocaleString('en')}件あります（例: ${hide(from, missing[0]![0])} で ${hide(event, missing[0]![1])}）`)
   return { cases, excluded: [], infeasible: [], notes }
 }
 

@@ -214,10 +214,12 @@ function rowsOf(r: Resolved, label: string): unknown[] | Outcome {
 
 const SHOWN = 20
 /** 集まりとして比べる。文字と数値の違いは、候補の型にそろえて吸収する */
-function evaluateSet(rule: SetRule, resolve: Resolve): Outcome {
+function evaluateSet(rule: SetRule, resolve: Resolve, negated: boolean): Outcome {
   const r = resolve(rule.actual)
   const actual = rowsOf(r, '実測値')
   if (!Array.isArray(actual)) return actual
+  // 明細の条件と同じく、0件を反転して合格にしない
+  if (negated && actual.length === 0) return { verdict: 'ERROR', reason: '明細が0件です。0件を確かめるときは、件数の検証を使ってください', actual: '0行' }
   const list = candidates(rule.list, resolve)
   if ('verdict' in list) return list
   if (list.values.length === 0) return { verdict: 'SKIP', reason: '期待値がすべて未設定のため、検証していません' }
@@ -364,7 +366,7 @@ export function evaluateRule(rule: Rule, resolve: Resolve, shared?: ReadShared, 
   if ('op' in rule) return evaluateCheck(rule, resolve)
   if ('rows' in rule) return evaluateRows(rule, resolve, shared)
   if ('each' in rule) return evaluateEach(rule, resolve, shared, negated)
-  if ('set' in rule) return evaluateSet(rule, resolve)
+  if ('set' in rule) return evaluateSet(rule, resolve, negated)
   if ('registered' in rule) return evaluateRegistered(rule, resolve)
   if ('not' in rule) {
     const r = evaluateRule(rule.not, resolve, shared, !negated)

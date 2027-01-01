@@ -93,6 +93,7 @@
 | GET | `…/specs/{id}/cases/export` | V | 全ケースのCSV。機密の列は伏せる。監査に残す |
 | POST | `…/specs/{id}/cases/import` | D | CSVを取り込むと変わる内容（追加・変更・注意・誤り）を返す。**保存はしない**。反映は `batchUpdate` で行う |
 | GET | `…/export` | V | 資産の出力。`format=xlsx\|json`、`sections`、`specIds` で絞る。機密の値は伏せる。監査に残す |
+| POST | `…/export` | V | 同じ出力を、本文の指定で行う。仕様を多く選ぶとURLに入りきらないため、画面はこちらを使う |
 | POST | `…/imports` | D | Excel か JSON を本文にして送ると、取り込むと変わる内容と取込のIDを返す。**反映はしない**。誤りは場所を付けてまとめて返す |
 | POST | `…/imports/{id}/apply` | D | 確かめた取込を反映する。本人だけ、24時間以内。確かめた内容と変わっていれば 409 で、何も反映しない。再送しても二重に反映しない |
 | GET POST PATCH | `…/shared-data` `…/shared-data/{id}` | V / D | 共通データの集合 |

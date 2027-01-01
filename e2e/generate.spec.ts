@@ -25,7 +25,7 @@ test('範囲から境界値のケースを作り、確かめて表に加え、1�
   await d.getByLabel('期待値1の期待メッセージ').fill('登録しました')
   await d.getByRole('button', { name: '件数を確かめる' }).click()
   await expect(preview(page)).toContainText('作るケース: 6件　期待値が未確定 6件')
-  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT })
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/generate.png` })
   await d.getByLabel('期待DB数量', { exact: true }).check()
   await d.getByRole('button', { name: '件数を確かめる' }).click()
   await expect(preview(page)).toContainText('期待値が未確定 5件')

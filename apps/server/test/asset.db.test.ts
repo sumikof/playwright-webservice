@@ -241,6 +241,13 @@ describe('CSV', () => {
     expect(saved.values).toMatchObject({ name1: text('東京'), pw: text('himitsu') })
     expect(await x.codes()).toBe('C1,C2,C3')
   })
+  it('機密を外した後に古いファイルを取り込んでも、伏せた印で値を上書きしない', async () => {
+    const x = await csvSetup()
+    const csv = (await x.exported()).body
+    const spec = (await x.p.viewer.get(x.base)).body
+    expect((await x.p.designer.put(`${x.base}/definition`, { columns: columns.map((c) => ({ ...c, sensitive: false })), steps: spec.steps }, spec.version)).status).toBe(200)
+    expect((await x.plan(csv)).body).toMatchObject({ unchanged: 2, updates: [] })
+  })
   it('編集していない入力エラーの値を、正しい値に変えない', async () => {
     const x = await csvSetup()
     for (const raw of ['1E5', '=1+1', '12:30', '-5x', '1/5', '十個']) {
