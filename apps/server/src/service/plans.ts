@@ -1,7 +1,8 @@
-import { type Definition, type Values, type Verdict } from '@pws/shared'
-import { and, eq, inArray, isNull, notInArray, sql } from 'drizzle-orm'
-import { assetRevision, planAsset, planItem, testPlan } from '../db/schema/index.js'
+import { type Definition, isBusinessDay, type Progress, spreadOver, summarizeProgress, todayInTokyo, type Values, type Verdict } from '@pws/shared'
+import { and, asc, eq, inArray, isNull, ne, notInArray, sql } from 'drizzle-orm'
+import { appUser, assetRevision, environment, planAsset, planItem, projectMember, testPlan, testSuite } from '../db/schema/index.js'
 import { referencedAssets } from '../verify/scope.js'
+import { loadCalendar } from './calendars.js'
 import { audit, type Ctx, type Queryable, requireRole, type Tx } from './context.js'
 import { type DatePlan, lastUsedDay, planDates, refreshBusinessDate } from './dates.js'
 import { requireEnvironment } from './environments.js'
@@ -12,6 +13,7 @@ import { freeze, lockRevisions } from './revisions.js'
 import { freezeAssets, type Planned, start, type StartResult } from './runs.js'
 import { definitionHash, loadExpanded, lockProcedures } from './specs.js'
 import { operationsIn } from './steps.js'
+import { suiteCases } from './suites.js'
 
 export type PlanStatus = 'draft' | 'active' | 'closed'
 export type PlanView = {
@@ -22,6 +24,8 @@ export type PlanView = {
 export type PlanItemView = {
   caseId: string; specId: string; specName: string; specKind: string; caseCode: string; caseName: string; frozen: boolean; outdated: boolean; deleted: boolean
   latest: Verdict; /** latest が手動判定によるもの */ manual: boolean; attemptId: string | null; status: string | null; finishedAt: Date | null
+  /** 計画で最初に出た自動の判定と、その日（日本時間） */ first: Verdict; judgedOn: string | null; /** 計画での試行の合計 */ attempts: number
+  assigneeId: string | null; assignee: string | null; /** 担当が、いまも実行できるか */ assigneeActive: boolean; plannedOn: string | null
 }
 export interface PlanInput { code: string; name: string; environmentId: string; targetBuild: string | null; startsOn: string | null; endsOn: string | null }
 
@@ -48,9 +52,12 @@ export async function listPlanItems(ctx: Ctx, projectId: string, id: string): Pr
   await getPlan(ctx, projectId, id)
   const { rows } = await ctx.db.execute<Omit<PlanItemView, 'finishedAt'> & { finishedAt: string | null }>(sql`
     select c.id as "caseId", s.id as "specId", s.name as "specName", s.kind as "specKind", c.code as "caseCode", c.name as "caseName", i.case_revision_id is not null as frozen, coalesce(${OUTDATED}, false) as outdated, c.deleted_at is not null as deleted,
-      coalesce(x.latest_verdict, 'PENDING') as latest, x.manual_verdict is not null as manual, x.attempt_id as "attemptId", x.status, x.finished_at as "finishedAt"
+      coalesce(x.latest_verdict, 'PENDING') as latest, x.manual_verdict is not null as manual, x.attempt_id as "attemptId", x.status, x.finished_at as "finishedAt", i.assignee_id as "assigneeId", u.display_name as assignee, u.disabled_at is null and m.role is not null and m.role <> 'viewer' as "assigneeActive", i.planned_on::text as "plannedOn",
+      coalesce(f.first_verdict, 'PENDING') as first, (f.first_judged_at at time zone 'Asia/Tokyo')::date::text as "judgedOn", coalesce((select sum(e.attempt_count)::int from execution e where e.plan_item_id = i.id), 0) as attempts
     from ${ITEMS} left join lateral (
       select e.latest_verdict, a.id as attempt_id, a.status, a.finished_at, a.manual_verdict from execution e join execution_attempt a on a.execution_id = e.id and a.attempt_no = e.attempt_count where e.plan_item_id = i.id order by e.created_at desc limit 1) x on true
+    left join lateral (select e.first_verdict, e.first_judged_at from execution e where e.plan_item_id = i.id and e.first_judged_at is not null order by e.first_judged_at limit 1) f on true
+    left join app_user u on u.id = i.assignee_id left join project_member m on m.project_id = i.project_id and m.user_id = i.assignee_id
     where i.plan_id = ${id} and i.removed_at is null order by s.code, c.position, c.id`)
   return rows.map((r) => ({ ...r, finishedAt: r.finishedAt ? new Date(r.finishedAt) : null }))
 }
@@ -94,22 +101,105 @@ export async function updatePlan({ db, actor }: Ctx, projectId: string, id: stri
 }
 
 /** 対象を変える。開始した計画に加えたケースは、次に版を固定するまで実行できない */
-export async function changePlanItems({ db, actor }: Ctx, projectId: string, id: string, input: { addSpecIds: string[]; addCaseIds: string[]; removeCaseIds: string[] }): Promise<{ added: number; removed: number }> {
+export async function changePlanItems({ db, actor }: Ctx, projectId: string, id: string, input: { addSpecIds: string[]; addCaseIds: string[]; addSuiteIds: string[]; removeCaseIds: string[] }): Promise<{ added: number; removed: number }> {
   await requireRole(db, actor, projectId, 'designer')
   return db.transaction(async (tx) => {
     const plan = await lockPlan(tx, projectId, id)
     if (plan.status === 'closed') throw new AppError('INVALID_STATE', '終了した計画は変更できません')
+    if (input.addSuiteIds.length > 0) {
+      const suites = await tx.select({ id: testSuite.id }).from(testSuite).where(and(eq(testSuite.projectId, projectId), inArray(testSuite.id, input.addSuiteIds), isNull(testSuite.archivedAt)))
+      if (suites.length < new Set(input.addSuiteIds).size) throw invalid('addSuiteIds', '追加できないスイートが含まれています')
+    }
     const { rows: found } = await tx.execute<{ id: string; spec_id: string }>(sql`
       select c.id, c.spec_id from test_case c join test_spec s on s.id = c.spec_id where c.project_id = ${projectId} and c.deleted_at is null and s.archived_at is null and s.kind <> 'procedure'
-        and (c.id = any(${sql.param(input.addCaseIds)}::uuid[]) or c.spec_id = any(${sql.param(input.addSpecIds)}::uuid[]))`)
+        and (c.id = any(${sql.param(input.addCaseIds)}::uuid[]) or c.spec_id = any(${sql.param(input.addSpecIds)}::uuid[]) or c.id in (select id from (${suiteCases(input.addSuiteIds)}) x))`)
     const ids = new Set(found.map((f) => f.id))
     if (input.addCaseIds.some((c) => !ids.has(c))) throw invalid('addCaseIds', '追加できないケースが含まれています。削除されたか、別のプロジェクトのものです')
     const add = await tx.execute<{ id: string }>(sql`
       insert into plan_item (project_id, plan_id, case_id) select ${projectId}, ${id}, x from unnest(${sql.param([...ids])}::uuid[]) x
       on conflict (plan_id, case_id) do update set removed_at = null, spec_revision_id = null, case_revision_id = null, version = plan_item.version + 1 where plan_item.removed_at is not null returning id`)
     const remove = input.removeCaseIds.length === 0 ? [] : await tx.update(planItem).set({ removedAt: new Date(), version: sql`${planItem.version} + 1` }).where(and(eq(planItem.planId, id), isNull(planItem.removedAt), inArray(planItem.caseId, input.removeCaseIds))).returning({ id: planItem.id })
-    await audit(tx, actor, { action: 'plan.change_items', projectId, targetType: 'plan', targetId: id, detail: { added: add.rows.length, removed: remove.length, specs: input.addSpecIds } })
+    await audit(tx, actor, { action: 'plan.change_items', projectId, targetType: 'plan', targetId: id, detail: { added: add.rows.length, removed: remove.length, specs: input.addSpecIds, suites: input.addSuiteIds } })
     return { added: add.rows.length, removed: remove.length }
+  })
+}
+
+/** 担当にできる人。実行できる役割の、有効な利用者 */
+export async function listAssignees({ db, actor }: Ctx, projectId: string): Promise<{ id: string; name: string }[]> {
+  await requireRole(db, actor, projectId, 'viewer')
+  return db.select({ id: appUser.id, name: appUser.displayName }).from(projectMember).innerJoin(appUser, eq(appUser.id, projectMember.userId))
+    .where(and(eq(projectMember.projectId, projectId), ne(projectMember.role, 'viewer'), isNull(appUser.disabledAt))).orderBy(asc(appUser.displayName), asc(appUser.id))
+}
+
+export interface ScheduleInput { caseIds: string[]; /** undefined は変えない。null は消す */ assigneeId?: string | null | undefined; plannedOn?: string | null | undefined; /** 期間の営業日に、表の順で均等に割り振る */ spread?: { from: string; to: string } | undefined }
+/** 担当と予定日を決める。固定した版には影響しないため、開始した後も変えられる */
+export async function schedulePlanItems({ db, actor }: Ctx, projectId: string, id: string, input: ScheduleInput): Promise<{ changed: number; days: number }> {
+  await requireRole(db, actor, projectId, 'designer')
+  return db.transaction(async (tx) => {
+    const plan = await lockPlan(tx, projectId, id)
+    if (plan.status === 'closed') throw new AppError('INVALID_STATE', '終了した計画は変更できません')
+    const ids = [...new Set(input.caseIds)]
+    const { rows } = await tx.execute<{ id: string }>(sql`
+      select i.id from plan_item i join test_case c on c.id = i.case_id join test_spec s on s.id = c.spec_id where i.plan_id = ${id} and i.removed_at is null and i.case_id = any(${sql.param(ids)}::uuid[]) order by s.code, c.position, c.id`)
+    if (rows.length !== ids.length) throw invalid('caseIds', '計画の対象でないケースが含まれています')
+    if (input.assigneeId) {
+      const [member] = await tx.select({ id: projectMember.userId }).from(projectMember).innerJoin(appUser, eq(appUser.id, projectMember.userId)).where(and(eq(projectMember.projectId, projectId), eq(projectMember.userId, input.assigneeId), ne(projectMember.role, 'viewer'), isNull(appUser.disabledAt))).for('share', { of: projectMember })
+      if (!member) throw invalid('assigneeId', '担当にできるのは、このプロジェクトで実行できる人だけです')
+    }
+    let days: string[] = []
+    if (input.spread) {
+      const [env] = await tx.select({ calendarId: environment.calendarId }).from(environment).where(eq(environment.id, plan.environmentId))
+      // カレンダーがない環境では、土日だけを休みとする
+      const calendar = env!.calendarId ? await loadCalendar(tx, env!.calendarId) : { closedWeekdays: [0, 6], exceptions: {} }
+      const [from, to] = [Date.parse(input.spread.from), Date.parse(input.spread.to)]
+      if (to < from) throw invalid('spread.to', '終わりの日は、始まりの日以降にしてください')
+      if (to - from > 366 * 86_400_000) throw invalid('spread.to', '割り振れる期間は1年までです')
+      for (let t = from; t <= to; t += 86_400_000) { const day = new Date(t).toISOString().slice(0, 10); if (isBusinessDay(calendar, day)) days.push(day) }
+      if (days.length === 0) throw invalid('spread.from', 'この期間に営業日がありません')
+    }
+    const planned = new Map(input.spread ? spreadOver(rows, days).map(([r, day]) => [r.id, day]) : [])
+    days = [...new Set(planned.values())]
+    const patch = rows.map((r) => ({ id: r.id, day: planned.get(r.id) ?? input.plannedOn ?? null }))
+    const dated = input.spread !== undefined || input.plannedOn !== undefined
+    const { rowCount } = await tx.execute(sql`
+      update plan_item i set version = i.version + 1 ${input.assigneeId !== undefined ? sql`, assignee_id = ${input.assigneeId}::uuid` : sql``} ${dated ? sql`, planned_on = x.day` : sql``}
+      from jsonb_to_recordset(${JSON.stringify(patch)}::jsonb) as x(id uuid, day date) where i.id = x.id`)
+    await audit(tx, actor, { action: 'plan.schedule', projectId, targetType: 'plan', targetId: id, detail: { cases: rows.length, assigneeId: input.assigneeId, plannedOn: input.plannedOn, spread: input.spread } })
+    return { changed: rowCount ?? 0, days: days.length }
+  })
+}
+
+/** シナリオの営業日ごとの進み具合。その日の工程がすべて終わったケースの数 */
+export type ScenarioDays = { specId: string; specName: string; days: { day: number; done: number; of: number }[] }
+export type PlanProgress = Omit<Progress, 'assignees' | 'specs'> & { today: string; assignees: (Progress['totals'] & { id: string | null; name: string })[]; specs: (Progress['totals'] & { id: string; name: string; kind: string })[]; scenarios: ScenarioDays[] }
+export async function getPlanProgress(ctx: Ctx, projectId: string, id: string): Promise<PlanProgress> {
+  const items = await listPlanItems(ctx, projectId, id)
+  const today = todayInTokyo()
+  const p = summarizeProgress(items.map((i) => ({ ...i, assignee: i.assigneeActive ? i.assigneeId : null, spec: i.specId, running: i.attemptId !== null && i.finishedAt === null })), today)
+  const names = new Map(items.map((i) => [i.assigneeId, i.assignee]))
+  const specs = new Map(items.map((i) => [i.specId, i]))
+  return {
+    today, totals: p.totals, days: p.days,
+    assignees: p.assignees.map(({ key, ...t }) => ({ id: key, name: key ? names.get(key)! : '', ...t })).sort((a, b) => (a.id === null ? 1 : b.id === null ? -1 : a.name.localeCompare(b.name, 'ja'))),
+    specs: p.specs.map(({ key, ...t }) => ({ id: key, name: specs.get(key)!.specName, kind: specs.get(key)!.specKind, ...t })),
+    scenarios: await scenarioDays(ctx.db, items.filter((i) => i.specKind === 'scenario')),
+  }
+}
+
+async function scenarioDays(db: Queryable, items: readonly PlanItemView[]): Promise<ScenarioDays[]> {
+  const attempts = items.flatMap((i) => i.attemptId ?? [])
+  const { rows } = attempts.length === 0 ? { rows: [] } : await db.execute<{ specId: string; id: string; revision: string; open: string[] }>(sql`
+    select c.spec_id as "specId", a.id, a.spec_revision_id as revision, coalesce(array_agg(x.step_path) filter (where x.status not in ('COMPLETED', 'SKIPPED')), '{}') as open
+    from execution_attempt a join execution e on e.id = a.execution_id join test_case c on c.id = e.case_id join step_execution x on x.attempt_id = a.id where a.id = any(${sql.param(attempts)}::uuid[]) group by 1, 2, 3`)
+  const revisions = [...new Set(rows.map((r) => r.revision))]
+  const defs = new Map(revisions.length === 0 ? [] : (await db.select({ id: assetRevision.id, content: assetRevision.content }).from(assetRevision).where(inArray(assetRevision.id, revisions))).map((r) => [r.id, r.content as Definition]))
+  return [...Map.groupBy(items, (i) => i.specId)].flatMap(([specId, list]) => {
+    const days = new Map<number, number>()
+    for (const r of rows.filter((x) => x.specId === specId)) {
+      const open = new Set(r.open)
+      for (const [day, steps] of Map.groupBy(defs.get(r.revision)!.steps, (s) => s.day ?? 0)) days.set(day, (days.get(day) ?? 0) + (steps.some((s) => open.has(s.key)) ? 0 : 1))
+    }
+    return days.size === 0 ? [] : [{ specId, specName: list[0]!.specName, days: [...days].sort(([a], [b]) => a - b).map(([day, done]) => ({ day, done, of: list.length })) }]
   })
 }
 

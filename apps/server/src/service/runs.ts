@@ -415,7 +415,7 @@ export async function cancel(ctx: Ctx, projectId: string, target: { batchId: str
       update execution_attempt a set intent = 'CANCEL', status = 'CANCELLED', finished_at = now(), version = a.version + 1,
         verdict = coalesce((select s.verdict from step_execution s where s.attempt_id = a.id and s.verdict in ('FAIL', 'ERROR', 'REVIEW') order by array_position(array['FAIL', 'ERROR', 'REVIEW'], s.verdict::text) limit 1), 'PENDING')
       where a.id = ${idle}`)
-    await tx.execute(sql`update execution e set latest_verdict = a.verdict, first_verdict = case when e.first_verdict = 'PENDING' then a.verdict else e.first_verdict end, version = e.version + 1 from execution_attempt a where a.execution_id = e.id and a.id = ${idle}`)
+    await tx.execute(sql`update execution e set latest_verdict = a.verdict, first_verdict = case when e.first_verdict = 'PENDING' then a.verdict else e.first_verdict end, first_judged_at = case when e.first_verdict = 'PENDING' and a.verdict <> 'PENDING' then now() else e.first_judged_at end, version = e.version + 1 from execution_attempt a where a.execution_id = e.id and a.id = ${idle}`)
     for (const id of external) {
       const a = (await Attempt.lock(tx, ctx.settings, id))!
       a.row.intent = 'CANCEL'

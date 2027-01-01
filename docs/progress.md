@@ -20,7 +20,7 @@
 | 3-3 ケース生成 | 実装・試験済み | `generate.test.ts` `generate.db.test.ts` `generate.spec.ts` |
 | 3-4 手動判定と失敗原因 | 実装・試験済み | `run.db.test.ts`（手動判定と失敗の原因） `run.spec.ts` |
 | 3-5 網羅性 | 実装・試験済み | `coverage.test.ts` `coverage.db.test.ts` `quality.spec.ts` |
-| 3-6 スイートと計画 | 未着手 | |
+| 3-6 スイートと計画 | 実装・試験済み | `progress.test.ts` `plan.db.test.ts` `scenario.spec.ts` |
 | 3-7 Excel・JSON・ZIP | 未着手 | |
 | 3-8 仕上げ | 未着手 | |
 

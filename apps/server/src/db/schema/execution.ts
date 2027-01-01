@@ -51,6 +51,8 @@ export const execution = pgTable(
     /** 初回と最新を分けて保存し、成功率を区別して集計する */
     firstVerdict: verdict('first_verdict').notNull().default('PENDING'),
     latestVerdict: verdict('latest_verdict').notNull().default('PENDING'),
+    /** 最初に判定が出た時刻。計画の日別の実績に使い、やり直しても変えない */
+    firstJudgedAt: at('first_judged_at'),
     attemptCount: integer('attempt_count').notNull().default(0),
     createdAt: createdAt(),
     version: version(),

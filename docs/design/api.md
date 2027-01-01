@@ -124,7 +124,11 @@
 | POST | `…/step-executions/{id}/accept-date` | E | 予定を過ぎた業務日付のまま続ける。理由が必須 |
 | GET | `…/attention` `…/open-scenarios` | V | 人の対応を待つ工程、終わっていないシナリオ |
 | GET POST PATCH | `…/plans` `…/plans/{id}` | V / D | 計画。環境は開始の前だけ変えられる |
-| GET POST | `…/plans/{id}/items` `/items/batchUpdate` | V / D | 対象の一覧と、追加・除外 |
+| GET POST | `…/plans/{id}/items` `/items/batchUpdate` | V / D | 対象の一覧と、追加・除外。`addSuiteIds` は、その時点のスイートの中身を写す |
+| POST | `…/plans/{id}/items/schedule` | D | 担当と予定日。省いた項目は変えず、null は消す。`spread` は期間の営業日に、表の順で均等に割り振る |
+| GET | `…/plans/{id}/progress` | V | 進捗。全体・担当別・仕様別・日別、シナリオの営業日ごと |
+| GET | `…/assignees` | V | 担当にできる人（実行者以上の有効な利用者） |
+| GET POST PATCH | `…/suites` `…/suites/{id}` `/items` `/items/batchUpdate` | V / D | スイート |
 | GET POST | `…/requirements` `…/conditions` `/batchUpdate` | V / D | 要求と観点。ケースの一括保存と同じ形式（版番号・再送キー） |
 | GET POST | `…/conditions/links` | V / D | 観点とケースの結び付け |
 | GET | `…/coverage?specId=&planId=` | V | 網羅性。率は `{ n, of }` の件数で返す。生成の条件は機密を含みうるため、件数だけを返す |
@@ -143,7 +147,6 @@
 
 | Phase | パス | 内容 |
 |---|---|---|
-| 3 | `…/suites` `…/plans/{id}/progress` | スイート、進捗 |
 | 3 | `…/imports` `…/exports` | Excel・JSON・ZIP。取込は作成→確認→適用 |
 | 4 | `…/group-mappings` `…/audit` | トークン、グループ連携、監査 |
 | 4 | `/api/v1/auth/ldap` `/auth/oidc/*` `/users/{id}/identities` | 企業認証、IDの紐付け |

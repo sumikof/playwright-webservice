@@ -5,6 +5,7 @@ import * as plans from '../../service/plans.js'
 import * as runs from '../../service/runs.js'
 import * as signals from '../../service/signals.js'
 import * as state from '../../service/state.js'
+import * as suites from '../../service/suites.js'
 import * as tokens from '../../service/tokens.js'
 import { type App, body, ctxOf, idempotencyKey, ifMatch, listOf, name, noContent, ok, projectParam, timestamp, uuid, versionOf } from '../kit.js'
 import { binding } from './assets.js'
@@ -45,9 +46,21 @@ function isDeep(v: unknown): boolean {
 }
 const planInput = z.object({ code: z.string().trim().regex(/^[\p{L}\p{N}_.-]{1,60}$/u, '文字、数字と _ . - を使い、60文字以内で入力してください'), name, environmentId: uuid, targetBuild: z.string().trim().max(200).nullable(), startsOn: day.nullable(), endsOn: day.nullable() })
 const plan = planInput.extend({ id: uuid, environmentName: z.string(), status: z.enum(['draft', 'active', 'closed']), version: z.number(), items: z.number(), unfrozen: z.number(), outdated: z.number() }).openapi('Plan')
+const verdict = z.enum(['PASS', 'FAIL', 'ERROR', 'SKIP', 'PENDING', 'REVIEW'])
+const ratio = z.object({ n: z.number(), of: z.number() })
+const totals = z.object({
+  total: z.number(), cases: z.object({ pass: z.number(), fail: z.number(), review: z.number(), skip: z.number(), none: z.number() }), running: z.number(), attempts: z.number(), manual: z.number(),
+  executed: ratio, passed: ratio, firstPassed: ratio, late: z.number(), unassigned: z.number(), unplanned: z.number(),
+})
+const planProgress = z.object({
+  today: z.string(), totals, days: z.array(z.object({ day: z.string(), planned: z.number(), actual: z.number(), plannedTotal: z.number(), actualTotal: z.number() })),
+  assignees: z.array(totals.extend({ id: uuid.nullable(), name: z.string() })), specs: z.array(totals.extend({ id: uuid, name: z.string(), kind: z.string() })),
+  scenarios: z.array(z.object({ specId: uuid, specName: z.string(), days: z.array(z.object({ day: z.number(), done: z.number(), of: z.number() })) })),
+}).openapi('PlanProgress')
 const planItem = z.object({
   caseId: uuid, specId: uuid, specName: z.string(), specKind: z.string(), caseCode: z.string(), caseName: z.string(), frozen: z.boolean(), outdated: z.boolean(), deleted: z.boolean(),
-  latest: z.enum(['PASS', 'FAIL', 'ERROR', 'SKIP', 'PENDING', 'REVIEW']), attemptId: uuid.nullable(), status: z.string().nullable(), finishedAt: timestamp.nullable(),
+  latest: z.enum(['PASS', 'FAIL', 'ERROR', 'SKIP', 'PENDING', 'REVIEW']), attemptId: uuid.nullable(), status: z.string().nullable(), finishedAt: timestamp.nullable(), manual: z.boolean(),
+  first: verdict, judgedOn: z.string().nullable(), attempts: z.number(), assigneeId: uuid.nullable(), assignee: z.string().nullable(), assigneeActive: z.boolean(), plannedOn: z.string().nullable(),
 }).openapi('PlanItem')
 const token = z.object({ id: uuid, name: z.string(), tokenPrefix: z.string(), role: z.enum(PROJECT_ROLES), owner: z.string(), expiresAt: timestamp, revokedAt: timestamp.nullable(), lastUsedAt: timestamp.nullable(), createdAt: timestamp }).openapi('ApiToken')
 
@@ -141,10 +154,47 @@ export function scenarioRoutes(app: App): void {
     return c.json({ items: await plans.listPlanItems(ctxOf(c), pid, id) }, 200)
   })
   const ids = z.array(uuid).max(20_000).default([])
-  app.openapi(createRoute({ method: 'post', path: `${P}/plans/{id}/items/batchUpdate`, summary: '対象の追加と除外。addSpecIds は、その仕様の全ケースを加える', request: { params: param, body: body(z.object({ addSpecIds: ids, addCaseIds: ids, removeCaseIds: ids })) }, responses: ok(z.object({ added: z.number(), removed: z.number() })) }), async (c) => {
+  app.openapi(createRoute({ method: 'post', path: `${P}/plans/{id}/items/batchUpdate`, summary: '対象の追加と除外。addSpecIds は、その仕様の全ケースを加える', request: { params: param, body: body(z.object({ addSpecIds: ids, addCaseIds: ids, addSuiteIds: ids, removeCaseIds: ids })) }, responses: ok(z.object({ added: z.number(), removed: z.number() })) }), async (c) => {
     const { pid, id } = c.req.valid('param')
     return c.json(await plans.changePlanItems(ctxOf(c), pid, id, c.req.valid('json')), 200)
   })
+  app.openapi(createRoute({ method: 'get', path: `${P}/assignees`, summary: '担当にできる人', request: { params: projectParam }, responses: ok(listOf(z.object({ id: uuid, name: z.string() }))) }), async (c) =>
+    c.json({ items: await plans.listAssignees(ctxOf(c), c.req.valid('param').pid) }, 200))
+  app.openapi(createRoute({
+    method: 'post', path: `${P}/plans/{id}/items/schedule`, summary: '担当と予定日を決める。省いた項目は変えず、null は消す。spread は期間の営業日に均等に割り振る',
+    request: { params: param, body: body(z.object({ caseIds: z.array(uuid).min(1).max(20_000), assigneeId: uuid.nullable().optional(), plannedOn: day.nullable().optional(), spread: z.object({ from: day, to: day }).optional() }).refine((v) => v.plannedOn === undefined || v.spread === undefined, { message: '予定日と割り振る期間は、どちらか一方を指定してください', path: ['plannedOn'] })) },
+    responses: ok(z.object({ changed: z.number(), days: z.number() })),
+  }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    return c.json(await plans.schedulePlanItems(ctxOf(c), pid, id, c.req.valid('json')), 200)
+  })
+  app.openapi(createRoute({ method: 'get', path: `${P}/plans/{id}/progress`, summary: '計画の進捗。担当・仕様・日別。何度実行しても1ケースは1件と数える', request: { params: param }, responses: ok(planProgress) }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    return c.json(await plans.getPlanProgress(ctxOf(c), pid, id), 200)
+  })
+
+  // ---- スイート ----
+  const suiteInput = z.object({ code: planInput.shape.code, name })
+  app.openapi(createRoute({ method: 'get', path: `${P}/suites`, summary: 'スイートの一覧', request: { params: projectParam }, responses: ok(listOf(suiteInput.extend({ id: uuid, version: z.number(), cases: z.number() }))) }), async (c) =>
+    c.json({ items: await suites.listSuites(ctxOf(c), c.req.valid('param').pid) }, 200))
+  app.openapi(createRoute({ method: 'post', path: `${P}/suites`, summary: 'スイートの作成', request: { params: projectParam, body: body(suiteInput) }, responses: ok(z.object({ id: uuid })) }), async (c) =>
+    c.json(await suites.createSuite(ctxOf(c), c.req.valid('param').pid, c.req.valid('json')), 200))
+  app.openapi(createRoute({ method: 'patch', path: `${P}/suites/{id}`, summary: 'スイートの変更と保管', request: { params: param, headers: ifMatch, body: body(suiteInput.extend({ archived: z.literal(true) }).partial()) }, responses: ok(z.object({ version: z.number() })) }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    return c.json(await suites.updateSuite(ctxOf(c), pid, id, versionOf(c.req.valid('header')), c.req.valid('json')), 200)
+  })
+  app.openapi(createRoute({
+    method: 'get', path: `${P}/suites/{id}/items`, summary: 'スイートに含むもの。caseId が null なら、その仕様の全ケース', request: { params: param },
+    responses: ok(listOf(z.object({ id: uuid, specId: uuid, specKind: z.string(), specCode: z.string(), specName: z.string(), archived: z.boolean(), caseId: uuid.nullable(), caseCode: z.string(), caseName: z.string(), cases: z.number() }))),
+  }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    return c.json({ items: await suites.listSuiteItems(ctxOf(c), pid, id) }, 200)
+  })
+  app.openapi(createRoute({ method: 'post', path: `${P}/suites/{id}/items/batchUpdate`, summary: '含むものの追加と除外', request: { params: param, body: body(z.object({ addSpecIds: ids, addCaseIds: ids, removeIds: ids })) }, responses: ok(z.object({ added: z.number(), removed: z.number() })) }), async (c) => {
+    const { pid, id } = c.req.valid('param')
+    return c.json(await suites.changeSuiteItems(ctxOf(c), pid, id, c.req.valid('json')), 200)
+  })
+
   app.openapi(createRoute({ method: 'post', path: `${P}/plans/{id}/freeze`, summary: '現在の内容を計画の版として固定する。最初の1回で計画を開始し、その後は改訂の取り込みになる', request: { params: param, headers: ifMatch }, responses: ok(z.object({ version: z.number(), changed: z.number() })) }), async (c) => {
     const { pid, id } = c.req.valid('param')
     return c.json(await plans.freezePlan(ctxOf(c), pid, id, versionOf(c.req.valid('header'))), 200)

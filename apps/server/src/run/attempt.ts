@@ -295,7 +295,7 @@ export class Attempt {
       startedAt: this.row.startedAt ?? (this.steps.some((s) => s.startedAt) ? new Date() : null),
     }).where(eq(executionAttempt.id, this.row.id))
     if (finished) {
-      await this.tx.execute(sql`update execution set latest_verdict = ${verdict}, first_verdict = case when first_verdict = 'PENDING' then ${verdict}::verdict else first_verdict end, version = version + 1 where id = ${this.row.executionId}`)
+      await this.tx.execute(sql`update execution set latest_verdict = ${verdict}, first_verdict = case when first_verdict = 'PENDING' then ${verdict}::verdict else first_verdict end, first_judged_at = case when first_verdict = 'PENDING' and ${verdict}::verdict <> 'PENDING' then now() else first_judged_at end, version = version + 1 where id = ${this.row.executionId}`)
     }
     if (this.due.size > 0) await rouse(this.tx, this.settings, sql`s.id = any(${sql.param([...this.due])}::uuid[]) and ${held}`)
     this.due.clear()

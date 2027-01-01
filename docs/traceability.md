@@ -22,7 +22,7 @@
 | F06 設計・網羅性 | 要求・観点・結び付け・ケース生成を実装。網羅性（要求・設計・実行・成功・検証済み・業務フロー・組合せ）も実装 | [database-tables](design/database-tables.md) | `generate.test.ts` `quality.db.test.ts` `generate.db.test.ts` | 3 |
 | F07 環境・日付 | カレンダー、業務日付・バッチの取得（照会・手動・通知）、日付の照合を実装。実際の業務システムでは未確認 | [execution](design/execution.md) 6・10章 | `wait.db.test.ts` `business-day.test.ts` `settings.spec.ts` | 1、2 |
 | F08 結果・証跡 | 結果・画像・Trace・試行履歴を実装。手動判定・失敗の原因・障害票を実装 | [screens](design/screens.md) 5章、[security](design/security.md) 4章 | 証跡の理由必須、手動判定の追記を試験 | 1、3 |
-| F09 計画・進捗 | 対象の選択・版の固定・実行を実装。担当・予定・進捗は Phase 3 | [api](design/api.md) 3章 | `plan.db.test.ts` `scenario.spec.ts` | 2、3 |
+| F09 計画・進捗 | 対象の選択・スイート・版の固定・実行・担当・日別の予定と実績・進捗を実装 | [api](design/api.md) 3章 | `progress.test.ts` `plan.db.test.ts` `scenario.spec.ts` | 2、3 |
 | F10 入出力 | ケースのCSVを実装。Excel・JSON・ZIPは Phase 3 | [api](design/api.md)、[security](design/security.md) 5章 | `import_job` | 1、3 |
 | F11 権限・認証 | ローカル認証・役割・監査の記録を実装。LDAP・OIDC・監査の画面は Phase 4 | [security](design/security.md) | `spikes/auth`、プロジェクト分離の試験 | 1、4 |
 | F12 REST・MCP | Phase 2 までのRESTとOpenAPI、通知用のAPIトークンを実装。MCPは Phase 4 | [api](design/api.md)、[mcp](design/mcp.md) | `spikes/mcp`、共通エラー形式 | 1〜4 |
@@ -49,7 +49,7 @@
 | AT-01 | サーバー接続で10,000件の表示・検索・スクロール | 利用者の端末、大量の資産 | 1、5 |
 | AT-02 | 貼り付け、エラー表示、元に戻す、保存、競合 | 実際の Excel と IME（V-01） | 1 |
 | AT-03 | 期待した業務エラーは PASS、取得できない値は ERROR、DB照会の検証（`run.db.test.ts` `evaluate.test.ts`）。応答は模擬の接続先 | 実際の業務システム | 1 |
-| AT-04 | 計画の開始後に手順・ケース・共通データ・共通手順を変えても、固定した版で動くこと（`plan.db.test.ts`） | 計画の進捗との連動 | 2、3 |
+| AT-04 | 計画の開始後に手順・ケース・共通データ・共通手順を変えても、固定した版で動くこと、やり直しで件数と実績が増えないこと（`plan.db.test.ts`） | — | 2、3 |
 | AT-05 | 製品コードで、時計を進めて3つの別の日に実行。週末と臨時休業をはさみ、前日のバッチを待ち、番号を引き継ぐ（`wait.db.test.ts`）。実物の playwright-api でも翌営業日まで確認 | 実際に日をまたぐ実行、実際の業務システム | 2 |
 | AT-06 | 製品コードで、待機中に Worker とジョブを失っても、理由・条件・変数を保って続けること。実物の playwright-api でも確認 | OpenShift での Pod の再起動 | 2、4 |
 | AT-07 | 製品コードと画面で、再送せず確認を求め、値を補って続けること | 自動照合（既存API改修）、複数日のシナリオ | 1、2 |

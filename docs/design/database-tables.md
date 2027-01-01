@@ -765,6 +765,7 @@ erDiagram
 | environment_id | uuid | ○ | → environment |
 | first_verdict | verdict（PASS / FAIL / ERROR / SKIP / PENDING / REVIEW） | ○ |  |
 | latest_verdict | verdict（PASS / FAIL / ERROR / SKIP / PENDING / REVIEW） | ○ |  |
+| first_judged_at | timestamp with time zone |  |  |
 | attempt_count | integer | ○ |  |
 | created_at | timestamp with time zone | ○ |  |
 | version | integer | ○ |  |
