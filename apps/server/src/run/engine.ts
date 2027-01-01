@@ -52,13 +52,13 @@ export class Engine {
   }
 
   /** 工程を1歩進める。重複して呼ばれても、状態を確かめてから動くため二度目は何もしない */
-  async handle(stepId: string): Promise<void> {
+  async handle(stepId: string, force = false): Promise<void> {
     const seen: Seen = new Map()
-    let work = await this.locked(stepId, (tx, a, step) => this.next(tx, a, step, seen))
+    let work = await this.locked(stepId, (tx, a, step) => this.next(tx, a, step, seen, force))
     if (work?.kind === 'ask') {
       // 調べた結果を持って、もう一度だけ判断する
       await Promise.all(work.needs.map(async (n) => seen.set(n.key, await n.run())))
-      work = await this.locked(stepId, (tx, a, step) => this.next(tx, a, step, seen))
+      work = await this.locked(stepId, (tx, a, step) => this.next(tx, a, step, seen, force))
     }
     if (!work || work.kind === 'ask') return
     // 通信の間は、DBの接続もロックも持たない
@@ -85,13 +85,13 @@ export class Engine {
     })
   }
 
-  private async next(tx: Tx, a: Attempt, step: StepRow, seen: Seen): Promise<Send | Poll | Ask | undefined> {
+  private async next(tx: Tx, a: Attempt, step: StepRow, seen: Seen, force: boolean): Promise<Send | Poll | Ask | undefined> {
     if (a.isBehind()) {
       await a.commit()
       if (step.status === 'BLOCKED') await tx.update(stepExecution).set({ nextCheckAt: null }).where(eq(stepExecution.id, step.id))
     }
     // 別の知らせで、すでに調べ終えた。次のジョブは登録済みなので、ここで登録し直すとジョブが増え続ける
-    if (seen.size === 0 && (step.status === 'WAITING' || gated(step)) && step.nextCheckAt && step.nextCheckAt > seconds(2)) return undefined
+    if (!force && seen.size === 0 && (step.status === 'WAITING' || gated(step)) && step.nextCheckAt && step.nextCheckAt > seconds(2)) return undefined
     if (step.kind !== 'operation') {
       if (step.status === 'WAITING') {
         const needs = await evaluateWait(tx, this.deps, a, step, seen, this.timing)

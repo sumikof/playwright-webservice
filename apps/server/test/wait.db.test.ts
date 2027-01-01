@@ -121,6 +121,28 @@ describe('複数営業日のシナリオ', () => {
     expect((await s.act(step.id, 'accept-date', { comment: 'もう一度' })).status).toBe(409)
   })
 
+  it('Worker が条件を調べている最中に届いた出来事も、次の確認時刻を待たずに反映する', async () => {
+    const s = await w.setup()
+    const spec = await s.spec('scenario', [], [wait('sig', { kind: 'signal', key: constant(text('race')) })])
+    const c = await spec.addCase({})
+    await spec.run([c])
+    await w.drain()
+    const [step] = (await spec.attempt(c)).steps
+    expect(step.status).toBe('WAITING')
+    const worker = await w.t.pool.connect()
+    try {
+      // 別の Worker が、通知の前の状態で調べ、60秒後にもう一度と記録する
+      await worker.query('begin')
+      await worker.query('select 1 from execution_attempt where id = $1 for update', [(await spec.attempt(c)).id])
+      await worker.query(`update step_execution set next_check_at = now() + interval '60 seconds' where id = $1`, [step.id])
+      expect((await s.p.executor.post(`${s.p.base}/environments/${s.envId}/signals/race`, { dedupeKey: '1' })).status).toBeLessThan(300)
+      await worker.query('commit')
+    } finally {
+      worker.release()
+    }
+    await w.drain()
+    expect(await spec.statuses(c)).toEqual({ sig: 'COMPLETED' })
+  })
   it('日付を待つ工程が、同じ接続先のほかの工程を止めない', async () => {
     const s = await w.setup({ maxConcurrency: 1 })
     await s.withDates()

@@ -38,7 +38,7 @@ const drain = async (max = 500, using = engine): Promise<void> => {
     jobs.sort((a, b) => a.at - b.at)
     const job = jobs.shift()!
     await new Promise((ok) => setTimeout(ok, Math.max(0, job.at - Date.now())))
-    await using.handle(job.id)
+    await using.handle(job.id, job.force)
   }
 }
 const sql = async (text: string, values: unknown[] = []): Promise<any[]> => (await t.pool.query(text, values)).rows // eslint-disable-line @typescript-eslint/no-explicit-any

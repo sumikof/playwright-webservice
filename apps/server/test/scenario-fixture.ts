@@ -30,7 +30,7 @@ export async function createScenarioWorld() {
       if (jobs[0]!.at - Date.now() > 2000) return
       const job = jobs.shift()!
       await new Promise((ok) => setTimeout(ok, Math.max(0, job.at - Date.now())))
-      await engine.handle(job.id)
+      await engine.handle(job.id, job.force)
     }
   }
   /** 次の確認時刻が来たことにする */

@@ -63,7 +63,7 @@ test('業務日付とバッチを待ち、分岐した工程だけを動かし�
   await record(page, 'バッチ ACC010', '2026-10-01')
   await page.goto('/#scenario')
   await watch(page, 'S-01')
-  await expect(row(page, '夜間バッチの完了待ち')).toContainText('完了')
+  await expect(row(page, '夜間バッチの完了待ち')).toContainText(/完了(?!待ち)/, { timeout: 15_000 })
   // バッチが終わっても、業務日付が進むまでは翌日の工程を送らない
   await expect(row(page, '一括出荷 / 出荷入力')).toContainText('業務日付')
   await expect(row(page, '分割出荷 / 出荷入力')).toContainText('対象外')
