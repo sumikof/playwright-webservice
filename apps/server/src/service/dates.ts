@@ -5,7 +5,7 @@ import { loadCalendar, spread } from './calendars.js'
 import type { Ctx, Queryable } from './context.js'
 import { referencedAssets } from '../verify/scope.js'
 import type { Assets, Finding } from './preflight.js'
-import { freshState, readState } from './state.js'
+import { freshState, settledState } from './state.js'
 
 /** D0 から順に並べた業務日付と、予定の実日付 */
 export interface DatePlan { businessDays: string[]; plannedDays: string[] }
@@ -46,11 +46,13 @@ export async function planDates(db: Queryable, environmentId: string, def: Defin
   const last = lastUsedDay(def, values, assets)
   if (last === undefined) return { findings }
   const [env] = await db.select({ calendarId: environment.calendarId }).from(environment).where(eq(environment.id, environmentId))
-  // 直前に取得し直しているため、古さは問わない
-  const now = requested ? undefined : await readState(db, environmentId, { kind: 'business_date', key: '' }, 600)
-  const from = requested ? parseBusinessDate(requested) : now?.state === 'known' ? now.value.date : undefined
+  // 直前に取得し直している。閲覧だけの人のように取得しなかった場合に、古い値を現在の業務日付とみなさない
+  const now = requested ? undefined : await settledState(db, environmentId, { kind: 'business_date', key: '' })
+  const old = now?.state === 'known' && ['query', 'screen'].includes(now.source) && Date.now() - now.observedAt.getTime() > 600_000
+  const from = requested ? parseBusinessDate(requested) : now?.state === 'known' && !old ? now.value.date : undefined
   if (!from) {
-    error('', `開始日（D0）の業務日付が決まりません。${now?.state === 'unknown' ? now.reason : ''}「環境」で業務日付を登録するか、開始日の業務日付を指定してください`)
+    if (now?.state === 'pending') error('', `${now.reason}。少し待ってからもう一度試すか、開始日の業務日付を指定してください`)
+    else error('', `開始日（D0）の業務日付が決まりません。${now?.state === 'unknown' ? now.reason : ''}「環境」で業務日付を登録するか、開始日の業務日付を指定してください`)
     return { findings }
   }
   const calendar = env!.calendarId ? await loadCalendar(db, env!.calendarId) : undefined

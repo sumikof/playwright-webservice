@@ -1,5 +1,5 @@
 import { type Binding, hasRole, type ProjectRole } from '@pws/shared'
-import { type ReactNode, useCallback, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import { BindingField, type Source } from '../cases/BindingField'
 import { columnType, inputsOf, type Operation, outputsOf, useContracts } from '../cases/contracts'
@@ -11,12 +11,13 @@ interface Environment { id: string; name: string; calendarId: string | null; ver
 interface Calendar { id: string; name: string; closedWeekdays: number[]; exceptions: { day: string; isBusinessDay: boolean; note: string }[]; version: number }
 type Kind = 'business_date' | 'batch'
 interface StateSource { kind: Kind; key: string; operationId: string | null; inputs: Record<string, Binding>; valuePath: string; successValue: string; version: number }
-interface Observation { kind: Kind; key: string; value: { date: string; status?: string; done?: boolean } | null; error: string | null; source: string; observedAt: string; recordedBy: string | null }
+interface Observation { kind: Kind; key: string; value: { date: string; status?: string; done?: boolean } | null; error: string | null; source: string; observedAt: string; recordedBy: string | null; outdated: boolean }
 interface Signal { id: string; key: string; dedupeKey: string; payload: unknown; receivedAt: string }
 
 const WEEK = ['日', '月', '火', '水', '木', '金', '土']
 const time = (v: string): string => new Date(v).toLocaleString('ja-JP', { dateStyle: 'short', timeStyle: 'short' })
-const HOW: Record<string, string> = { manual: '手動登録', notification: '通知', query: 'DB照会', api: 'API', screen: '画面' }
+const METHOD = { query: 'DB照会', scenario: '画面操作' }
+const HOW: Record<string, string> = { manual: '手動登録', notification: '通知', query: 'DB照会', api: 'API', screen: '画面操作' }
 
 /** 業務シナリオで使う、営業日カレンダーと環境の状態 */
 export function ScenarioSettings({ projectId, role }: { projectId: string; role: ProjectRole }): ReactNode {
@@ -33,16 +34,16 @@ export function ScenarioSettings({ projectId, role }: { projectId: string; role:
     {env && (
       <section aria-label="業務日付とバッチ">
         <h2>業務日付とバッチ</h2>
-        <p className="muted">業務シナリオは、環境の業務日付とバッチの終了を確かめてから次の工程へ進みます。対象システムのDBへは直接つながず、playwright-api に登録した照会で調べるか、手動登録・通知で知ります。</p>
+        <p className="muted">業務シナリオは、環境の業務日付とバッチの終了を確かめてから次の工程へ進みます。対象システムのDBへは直接つながず、playwright-api に登録した照会か画面操作で調べるか、手動登録・通知で知ります。</p>
         <div className="line"><label>環境 <select aria-label="状態を表示する環境" value={env.id} onChange={(e) => setChosen(e.target.value)}>{data.environments.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}</select></label></div>
-        <EnvironmentState key={env.id} {...{ projectId, env, role }} calendars={data.calendars} queries={data.operations.filter((o) => o.kind === 'query' && o.enabled)} onChanged={reload} />
+        <EnvironmentState key={env.id} {...{ projectId, env, role }} calendars={data.calendars} operations={data.operations} onChanged={reload} />
       </section>
     )}
     <Calendars base={base} calendars={data.calendars} admin={admin} onChanged={reload} />
   </>
 }
 
-function EnvironmentState({ projectId, env, calendars, queries, role, onChanged }: { projectId: string; env: Environment; calendars: Calendar[]; queries: Operation[]; role: ProjectRole; onChanged: () => void }): ReactNode {
+function EnvironmentState({ projectId, env, calendars, operations, role, onChanged }: { projectId: string; env: Environment; calendars: Calendar[]; operations: Operation[]; role: ProjectRole; onChanged: () => void }): ReactNode {
   const path = `/projects/${projectId}/environments/${env.id}`
   const admin = hasRole(role, 'admin')
   const canRun = hasRole(role, 'executor')
@@ -53,11 +54,31 @@ function EnvironmentState({ projectId, env, calendars, queries, role, onChanged 
   const [editing, setEditing] = useState<StateSource>()
   const [failure, setFailure] = useState<unknown>()
   const act = (work: () => Promise<unknown>): void => { setFailure(undefined); work().then(reload, setFailure) }
+  const [checking, setChecking] = useState<{ name: string; reason?: string | undefined }>()
+  /** 確認するたびに増やす。画面を離れるか、やめると、続きを確かめない */
+  const turn = useRef(0)
+  useEffect(() => () => { turn.current++ }, [])
+  /** 画面操作は時間がかかるため、結果が出るまで続けて確かめる */
+  const check = async (s: StateSource, name: string, date: string | undefined): Promise<void> => {
+    const mine = ++turn.current
+    setChecking({ name })
+    try {
+      while (turn.current === mine) {
+        const r = await api<{ state: string; reason?: string }>('POST', `${path}/state/refresh`, { body: { kind: s.kind, key: s.key, ...(s.kind === 'batch' && { date }) } })
+        if (r.state !== 'pending' || turn.current !== mine) return
+        setChecking({ name, reason: r.reason })
+        await new Promise((ok) => setTimeout(ok, 2000))
+      }
+    } finally {
+      if (turn.current === mine) setChecking(undefined)
+    }
+  }
   if (!data) return error ? <ErrorNote error={error} /> : <p className="empty">読み込んでいます…</p>
   const business: StateSource = data.sources.find((s) => s.kind === 'business_date') ?? { kind: 'business_date', key: '', operationId: null, inputs: {}, valuePath: '', successValue: '', version: 0 }
   const rows = [business, ...data.sources.filter((s) => s.kind === 'batch')]
   const latest = (s: StateSource): Observation | undefined => data.observations.find((o) => o.kind === s.kind && o.key === s.key)
-  const now = latest(business)?.value?.date
+  const day = latest(business)
+  const now = day?.outdated ? undefined : day?.value?.date
   const manual = rows.filter((s) => !s.operationId)
   return <>
     <ErrorNote error={failure ?? error} />
@@ -72,11 +93,11 @@ function EnvironmentState({ projectId, env, calendars, queries, role, onChanged 
         return (
           <tr key={`${s.kind}/${s.key}`}>
             <td>{s.kind === 'batch' ? <>バッチ <code>{s.key}</code></> : '業務日付'}</td>
-            <td>{s.operationId ? <>DB照会 <small className="muted">{queries.find((q) => q.id === s.operationId)?.summary ?? '（使えない照会）'}</small></> : '手動登録・通知'}</td>
-            <td>{!o ? <span className="muted">まだありません</span> : o.error ? <span className="bad">取得できません: {o.error}</span> : o.value && (s.kind === 'batch' ? <span className={o.value.done ? 'good' : ''}>{o.value.date} 分: {o.value.done ? '正常終了' : '終わっていない'}{o.value.status && `（${o.value.status}）`}</span> : <b>{dayText(o.value.date)}</b>)}</td>
+            <td>{s.operationId ? ((op) => <>{op ? METHOD[op.kind] : '操作'} <small className="muted">{op ? op.summary || op.externalId : '（使えない操作）'}</small></>)(operations.find((q) => q.id === s.operationId)) : '手動登録・通知'}</td>
+            <td>{o?.outdated ? <span className="muted">まだありません（設定や接続先を変える前の値: {o.value?.date ?? '取得できません'}）</span> : !o ? <span className="muted">まだありません</span> : o.error ? <span className="bad">取得できません: {o.error}</span> : o.value && (s.kind === 'batch' ? <span className={o.value.done ? 'good' : ''}>{o.value.date} 分: {o.value.done ? '正常終了' : '終わっていない'}{o.value.status && `（${o.value.status}）`}</span> : <b>{dayText(o.value.date)}</b>)}</td>
             <td>{o && <>{time(o.observedAt)} <small className="muted">{HOW[o.source]}{o.recordedBy && ` ${o.recordedBy}`}</small></>}</td>
             <td className="actions">
-              {s.operationId && canRun && <button aria-label={`${name}を今すぐ確認`} disabled={s.kind === 'batch' && !now} title={s.kind === 'batch' ? '現在の業務日付の分を調べます' : undefined} onClick={() => act(() => api('POST', `${path}/state/refresh`, { body: { kind: s.kind, key: s.key, ...(s.kind === 'batch' && { date: now }) } }))}>今すぐ確認</button>}
+              {s.operationId && canRun && <button aria-label={`${name}を今すぐ確認`} disabled={!!checking || (s.kind === 'batch' && !now)} title={s.kind === 'batch' ? '現在の業務日付の分を調べます' : undefined} onClick={() => act(() => check(s, name, now))}>{checking?.name === name ? '確認中…' : '今すぐ確認'}</button>}
               {admin && <button aria-label={`${name}の知る方法を設定`} onClick={() => setEditing(s)}>設定</button>}
               {admin && s.kind === 'batch' && <button aria-label={`${name}を削除`} onClick={() => confirm(`バッチ「${s.key}」を削除しますか？ 待っているシナリオは進まなくなります`) && act(() => api('DELETE', `${path}/state/source?kind=batch&key=${encodeURIComponent(s.key)}`, { version: s.version }))}>削除</button>}
             </td>
@@ -84,8 +105,9 @@ function EnvironmentState({ projectId, env, calendars, queries, role, onChanged 
         )
       })}</tbody>
     </table>
+    {checking?.reason && <p role="status" className="line">{checking.reason} <button onClick={() => { turn.current++; setChecking(undefined) }}>待つのをやめる</button></p>}
     {admin && !editing && <button onClick={() => setEditing({ kind: 'batch', key: '', operationId: null, inputs: {}, valuePath: '', successValue: '', version: 0 })}>＋ バッチ</button>}
-    {editing && <SourceForm key={`${editing.kind}/${editing.key}`} {...{ projectId, path, queries }} source={editing} onClose={() => setEditing(undefined)} onDone={() => { setEditing(undefined); reload() }} />}
+    {editing && <SourceForm key={`${editing.kind}/${editing.key}`} {...{ projectId, path, operations }} source={editing} onClose={() => setEditing(undefined)} onDone={() => { setEditing(undefined); reload() }} />}
     {canRun && manual.length > 0 && <>
       <h3>状態の登録</h3>
       <Form className="form line" submit="登録する" onSubmit={async (v, form) => {
@@ -108,8 +130,8 @@ function EnvironmentState({ projectId, env, calendars, queries, role, onChanged 
   </>
 }
 
-/** 状態を照会で知る設定。照会の結果の、どこに値があるかを選ぶ */
-function SourceForm({ projectId, path, queries, source, onDone, onClose }: { projectId: string; path: string; queries: Operation[]; source: StateSource; onDone: () => void; onClose: () => void }): ReactNode {
+/** 状態を、照会か画面操作で知る設定。結果のどこに値があるかを選ぶ */
+function SourceForm({ projectId, path, operations, source, onDone, onClose }: { projectId: string; path: string; operations: Operation[]; source: StateSource; onDone: () => void; onClose: () => void }): ReactNode {
   const batch = source.kind === 'batch'
   const [operationId, setOperation] = useState(source.operationId ?? '')
   const [inputs, setInputs] = useState(source.inputs)
@@ -117,7 +139,10 @@ function SourceForm({ projectId, path, queries, source, onDone, onClose }: { pro
   const { data: contracts } = useContracts(projectId, operationId ? [{ kind: 'operation', key: '', name: '', operationId, inputs: {}, assertions: [] }] : [])
   const contract = contracts?.get(operationId) ?? []
   const sources: Source[] = batch ? [{ group: '調べる業務日付', path: 'target.date', label: '業務日付（YYYY-MM-DD）', type: 'date' }, { group: '調べる業務日付', path: 'target.ymd', label: '業務日付（YYYYMMDD）', type: 'text' }] : []
-  const outputs = outputsOf('query', contract)
+  const operation = operations.find((o) => o.id === operationId)
+  const usable = (o: Operation): boolean => o.enabled && (o.kind === 'query' || o.sideEffect === 'read')
+  const word = operation?.kind === 'scenario' ? '操作' : '照会'
+  const outputs = outputsOf(operation?.kind ?? 'query', contract)
   return (
     <div className="sync" role="region" aria-label="知る方法の設定">
       <h3>{batch ? (source.version ? `バッチ「${source.key}」` : 'バッチの追加') : '業務日付'}を知る方法</h3>
@@ -128,9 +153,10 @@ function SourceForm({ projectId, path, queries, source, onDone, onClose }: { pro
       }}>
         {(issue) => <>
           {batch && !source.version && <Field label="バッチの名前" hint="シナリオの待機で、この名前を指定します" issue={issue('key')}>{(p) => <input {...p} name="key" required />}</Field>}
-          <Field label="方法" issue={issue('operationId')}>{(p) => <select {...p} value={operationId} onChange={(e) => { setOperation(e.target.value); setInputs({}); setValuePath('') }}><option value="">手動で登録するか、通知を受ける</option>{queries.map((q) => <option key={q.id} value={q.id}>DB照会: {q.summary || q.externalId}</option>)}</select>}</Field>
+          <Field label="方法" hint="画面操作は、「参照だけ」に分類したものを選べます。DB照会より時間がかかります" issue={issue('operationId')}>{(p) => <select {...p} value={operationId} onChange={(e) => { setOperation(e.target.value); setInputs({}); setValuePath('') }}><option value="">手動で登録するか、通知を受ける</option>{(['query', 'scenario'] as const).map((kind) => <optgroup key={kind} label={METHOD[kind]}>{operations.filter((o) => o.kind === kind && (usable(o) || o.id === source.operationId)).map((o) => <option key={o.id} value={o.id}>{METHOD[kind]}: {o.summary || o.externalId}{!usable(o) && '（いまは使えません）'}</option>)}</optgroup>)}</select>}</Field>
           {operationId && <>
-            {inputsOf(contract).map((f) => <div key={f.path} className="line"><span>照会の入力 {f.label}{f.required && <em>*</em>}</span><BindingField projectId={projectId} label={`照会の入力 ${f.label}`} sources={sources} optional type={columnType(f).type} value={inputs[f.path]} onChange={(b) => { const { [f.path]: _, ...rest } = inputs; setInputs(b ? { ...rest, [f.path]: b } : rest) }} /></div>)}
+            {operation?.kind === 'scenario' && <p className="muted">シナリオが待っている間、約3分おきに実行します。接続先の同時実行数を1つ使います。{inputsOf(contract).some((f) => f.secret) && 'パスワードは「参照…」から、秘密値として登録した環境別の値を選んでください。'}</p>}
+            {inputsOf(contract).map((f) => <div key={f.path} className="line"><span>{word}の入力 {f.label}{f.required && <em>*</em>}</span><BindingField projectId={projectId} label={`${word}の入力 ${f.label}`} sources={sources} optional type={columnType(f).type} value={inputs[f.path]} onChange={(b) => { const { [f.path]: _, ...rest } = inputs; setInputs(b ? { ...rest, [f.path]: b } : rest) }} /></div>)}
             {issue('inputs') && <p className="bad">{issue('inputs')}</p>}
             <Field label={batch ? '状態のある項目' : '業務日付のある項目'} issue={issue('valuePath')}>{(p) => <select {...p} value={valuePath} required onChange={(e) => setValuePath(e.target.value)}><option value="">（選んでください）</option>{valuePath && !outputs.some((o) => o.path === valuePath) && <option value={valuePath}>{valuePath}</option>}{outputs.map((o) => <option key={o.path} value={o.path}>{o.label}</option>)}</select>}</Field>
             {batch && <Field label="正常終了とみなす値" issue={issue('successValue')}>{(p) => <input {...p} name="successValue" defaultValue={source.successValue} required />}</Field>}

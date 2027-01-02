@@ -13,6 +13,13 @@ export async function startWorker(boss: PgBoss, engine: Engine, logger: Logger, 
       .catch((err: unknown) => logger.error({ err }, 'collecting artifacts failed'))
       .finally(() => { collecting = undefined })
   }
+  // 画面の操作の続きの確認。接続先の応答が遅くても、掃引を待たせない
+  let following: Promise<unknown> | undefined
+  const follow = (): void => {
+    following ??= engine.follow()
+      .catch((err: unknown) => logger.error({ err }, 'following state checks failed'))
+      .finally(() => { following = undefined })
+  }
   let stopped = false
   await boss.work<{ id: string; force?: boolean }>(STEP_QUEUE, { pollingIntervalSeconds: 0.5, localConcurrency: opts.concurrency, burstWhenBatchFull: true }, async ([job]) => {
     const stepId = job!.data.id
@@ -30,6 +37,7 @@ export async function startWorker(boss: PgBoss, engine: Engine, logger: Logger, 
     running = engine.sweep()
       .then((n) => { if (n > 0) logger.warn({ steps: n }, 'recovered overdue steps') }, (err: unknown) => logger.error({ err }, 'sweep failed'))
       .then(collect)
+      .then(follow)
       .then(() => { if (!stopped) timer = setTimeout(sweep, opts.sweepMs ?? 5000) })
   }
   sweep()
@@ -40,5 +48,6 @@ export async function startWorker(boss: PgBoss, engine: Engine, logger: Logger, 
     await boss.offWork(STEP_QUEUE, { wait: false })
     await running
     await collecting
+    await following
   }
 }

@@ -85,6 +85,22 @@ const waiting = (await attempt((await attempts(flow))[0])).steps.find((s) => s.k
 await call('POST', `${P}/wait-conditions/${waiting.waits[0].id}/confirm`, { result: 'ok' })
 check('業務シナリオが、人の確認をはさんで最後まで進む', (await finish(flow)).verdicts.PASS === 1)
 
+// 業務日付を画面の操作で知る。デモには日付を返す操作がないため、最後まで動いて結果を読むところまでを確かめる
+const operation = async (name) => (await call('GET', `${P}/operations`)).items.find((o) => o.externalId === name)
+const byScreen = async (name, inputs, valuePath) => {
+  const o = await operation(name)
+  await call('PATCH', `${P}/operations/${o.id}`, { sideEffect: 'read' }, version(o.version))
+  await call('PUT', `${P}/environments/${env.id}/state/source?kind=business_date&key=`, { operationId: o.id, inputs, valuePath, successValue: '' }, version(0))
+  let r
+  const seen = new Set()
+  await until('画面の操作', async () => { r = await call('POST', `${P}/environments/${env.id}/state/refresh`, { kind: 'business_date' }); seen.add(r.state); return r.state !== 'pending' })
+  await call('DELETE', `${P}/environments/${env.id}/state/source?kind=business_date&key=`, undefined, version(1))
+  await call('PATCH', `${P}/operations/${o.id}`, { sideEffect: 'unclassified' }, version(o.version + 1))
+  return { ...r, waited: seen.has('pending') }
+}
+const look = await byScreen('login', { email: { from: 'const', value: good.email }, password: ref('env.pw') }, 'userName')
+check('画面の操作で状態を調べ、結果を読む。日付でなければ、そう示す', look.waited && look.state === 'unknown' && look.reason.includes('日付として読めません'), look.reason)
+
 // Worker を実行中に異常終了させる。自動で起動し直し、送った実行を二重に送らずに引き継ぐ
 const runs = () => Number(docker('exec', `${project}-engine-demo-api-1`, 'sh', '-c', 'ls -d /app/runs/*/ | wc -l'))
 const kill = (name) => { const pid = docker('inspect', '-f', '{{.State.Pid}}', name).trim(); try { process.kill(Number(pid), 'SIGKILL') } catch { execFileSync('sudo', ['-n', 'kill', '-9', pid]) } }

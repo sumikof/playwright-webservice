@@ -164,6 +164,7 @@ erDiagram
   environment ||--o{ environment_state_source : environment_id
   environment ||--o{ environment_value : environment_id
   environment ||--o{ system_endpoint : environment_id
+  environment_state_source ||--o{ environment_state_check : source_id
   operation |o--o{ environment_state_source : operation_id
   operation ||--o{ endpoint_operation : operation_id
   operation ||--o{ operation_contract : operation_id
@@ -175,6 +176,7 @@ erDiagram
   secret |o--o{ environment_value : secret_id
   secret |o--o{ system_endpoint : auth_secret_id
   system_endpoint ||--o{ endpoint_operation : endpoint_id
+  system_endpoint ||--o{ environment_state_check : endpoint_id
   target_system |o--o{ environment_observation : system_id
   target_system ||--o{ operation : system_id
   target_system ||--o{ system_endpoint : system_id
@@ -241,6 +243,24 @@ erDiagram
 | observed_at | timestamp with time zone | ○ |  |
 | recorded_by | uuid |  | → app_user |
 
+### environment_state_check
+
+| 列 | 型 | 必須 | キー・参照 |
+|---|---|---|---|
+| id | uuid | ○ | PK |
+| source_id | uuid | ○ | → environment_state_source |
+| date | text | ○ |  |
+| endpoint_id | uuid | ○ | → system_endpoint |
+| api_base_url | text | ○ |  |
+| auth_secret_id | uuid |  |  |
+| started_at | timestamp with time zone | ○ |  |
+| submitted_at | timestamp with time zone |  |  |
+| run_id | text |  |  |
+| turn | boolean | ○ |  |
+| touched_at | timestamp with time zone | ○ |  |
+
+一意: `source_id, date`
+
 ### environment_state_source
 
 | 列 | 型 | 必須 | キー・参照 |
@@ -254,6 +274,7 @@ erDiagram
 | inputs | jsonb | ○ |  |
 | value_path | text | ○ |  |
 | success_value | text | ○ |  |
+| configured_at | timestamp with time zone |  |  |
 | version | integer | ○ |  |
 
 一意: `environment_id, kind, key`
@@ -331,6 +352,7 @@ erDiagram
 | allow_sensitive | boolean | ○ |  |
 | enabled | boolean | ○ |  |
 | capabilities | text[] | ○ |  |
+| state_checked_at | timestamp with time zone |  |  |
 | health_ok | boolean |  |  |
 | health_message | text |  |  |
 | health_checked_at | timestamp with time zone |  |  |

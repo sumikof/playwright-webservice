@@ -37,6 +37,12 @@ export const ISSUE_TEXT: Record<CellIssue, string> = {
 }
 const MAX_PASTE_ROWS = 20_000
 
+/** 業務日付を画面の操作で確かめるときは、開始の前の検査に時間がかかる。待っている理由を示す */
+export async function explainWait<T>(work: Promise<T>, notify: (n: Notice) => void): Promise<T> {
+  const timer = setTimeout(() => notify({ text: '実行の前に、環境の業務日付を確かめています。画面操作で調べるときは、1分ほどかかることがあります', tone: 'info' }), 1500)
+  return work.finally(() => clearTimeout(timer))
+}
+
 export interface Notice { text: string; tone: 'info' | 'warn'; errors?: { id: string; col: string }[] }
 export interface TableActions {
   /** 操作対象: チェックがあればチェック行、なければセル選択中の行 */

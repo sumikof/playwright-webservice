@@ -63,6 +63,8 @@
 
 ## 4. 改修案（Issue の下書き）
 
+**2027-01-02 の方針: playwright-api の修正が必要なものは、今は対応しない。** 課題と対応内容は Issue 9〜13 に書いた。
+
 優先順位は、本システムのどのPhaseで必要かによる。いずれも**既存の呼び出し方を変えない追加**とする。
 
 ### 改修案1: クライアント要求IDと照会 【必須・Phase 1 で必要】（[起票済み](https://github.com/sumikof/playwright-api/issues/9)）
@@ -82,10 +84,15 @@
 - **条件**: 失敗時に `runs/<id>/` の全ファイルを検索して、入力した値が見つからないこと。エラーメッセージとスタックも対象。
 - **制約**: 画面に表示された機密の画像は対象外。
 
-### 改修案3: 証跡取得の指定 【推奨・Phase 1】
+### 改修案3: 証跡取得の指定 【推奨】（[起票済み](https://github.com/sumikof/playwright-api/issues/13)）
 
 - **変更**: 実行要求のヘッダーか予約項目で `trace: off | on_failure`、`screenshot: off | on_failure | always` を受け付ける。既定は現状どおり。
 - **対象**: `src/core/run/runner.ts`
+
+### 改修案9: 実行ログを返す 【推奨】（[起票済み](https://github.com/sumikof/playwright-api/issues/12)）
+
+- **変更**: 実行ごとのログを証跡（`kind: log`）として返す。
+- **本システム側**: 証跡の種類を `screenshot` と `trace` だけで検査しているため、先に `log` を受け取れるようにする。先に API 側が返し始めると、実行結果を読めなくなる。
 
 ### 改修案4: 版と副作用の公開 【推奨・Phase 1〜2】
 

@@ -29,6 +29,9 @@ function walk(v: unknown, text: (s: string) => string, number: (n: number) => un
   return v
 }
 
+// eslint-disable-next-line no-control-regex
+export const plainText = (s: string): string => s.replaceAll(/\u001b\[[0-9;]*m/g, '')
+
 /** ケースの値のうち、文字として現れうるもの */
 export const plainOf = (v: unknown): string[] => (typeof v === 'object' && v !== null && 'v' in v && typeof v.v !== 'object' ? [String(v.v)] : [])
 

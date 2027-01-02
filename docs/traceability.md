@@ -20,7 +20,7 @@
 | F04 検証 | ◎ | 業務固有の検証関数は、組み込みの2種。増やすときは、製品のコードに加える | [value-rules](design/value-rules.md) 4〜6章 | `evaluate.test.ts` `rules.test.ts` `steps.db.test.ts` `steps.spec.ts` |
 | F05 資産と版 | ◎ | – | [database](design/database.md) 2章 | `plan.db.test.ts` `settings.spec.ts` |
 | F06 設計・網羅性 | ◎ | 画面項目と業務ルールは、要求・観点の題名で区別する（専用の種類はない） | [database-tables](design/database-tables.md) | `generate.test.ts` `quality.db.test.ts` `coverage.db.test.ts` |
-| F07 環境・日付 | △ | 状態の取得元のうち、**画面の操作**から取る方法。DB照会・手動・通知（API）は動く。実行の予定は日付までで、時刻は持たない。実際の業務システム（E-05） | [execution](design/execution.md) 6・10章 | `wait.db.test.ts` `business-day.test.ts` `settings.spec.ts` |
+| F07 環境・日付 | ○ | 実行の予定は日付までで、時刻は持たない。実際の業務システム（E-05） | [execution](design/execution.md) 6・10章 | `wait.db.test.ts` `state-screen.db.test.ts` `business-day.test.ts` `settings.spec.ts` |
 | F08 結果・証跡 | △ | **実行ログの保存**と、画像・Trace を取る条件の**画面からの指定**。playwright-api が返さず、受け付けないため（失敗時の画像と Trace は必ず取る） | [screens](design/screens.md) 5章、[security](design/security.md) 4章 | `run.db.test.ts` `governance.db.test.ts` `run.spec.ts` |
 | F09 計画・進捗 | ◎ | – | [api](design/api.md) 3章 | `progress.test.ts` `plan.db.test.ts` `scenario.spec.ts` |
 | F10 入出力 | ○ | 実際の Excel（V-01。LibreOffice で確認） | [api](design/api.md)、[security](design/security.md) 5章 | `xlsx.test.ts` `transfer.db.test.ts` `report.db.test.ts` `transfer.spec.ts` |

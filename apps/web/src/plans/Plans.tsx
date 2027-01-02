@@ -7,7 +7,7 @@ import { useRunEvents } from '../cases/runEvents'
 import { type Dates, type Preset, StartDate, useStartCheck } from '../cases/startCheck'
 import { ErrorNote, Field, Form, type Values } from '../form'
 import { type TableRow, TableStore } from '../table/store'
-import { type TableActions, type TableColumn, TableEditor } from '../table/TableEditor'
+import { explainWait, type TableActions, type TableColumn, TableEditor } from '../table/TableEditor'
 import { useLoad } from '../useLoad'
 import { PlanFiles } from './PlanFiles'
 import { VerdictBadge } from '../Verdict'
@@ -173,7 +173,7 @@ function PlanActions({ projectId, base, plan, role, canEdit, rows, actions: { ta
   const ask = async (ids: string[]): Promise<void> => {
     setBusy(true)
     try {
-      setStarting({ ids, check: await inspect(ids) })
+      setStarting({ ids, check: await explainWait(inspect(ids), notify) })
     } catch (err) {
       notify({ text: messageOf(err), tone: 'warn' })
     } finally {
