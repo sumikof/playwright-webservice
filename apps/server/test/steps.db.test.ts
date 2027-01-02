@@ -99,7 +99,7 @@ describe('実行前検査', () => {
     const { save, addCase, check } = await setup()
     await save({}, 1)
     const id = await addCase({ customer: text('001'), qty: { k: 'number', v: '10' } })
-    expect(await check(id)).toEqual({ total: 1, runnable: 1, setup: [], dates: null, restored: 0, cases: [], writes: [{ name: '受注を登録する', unclassified: true }] })
+    expect(await check(id)).toEqual({ total: 1, runnable: 1, setup: [], dates: null, presets: [], restored: 0, cases: [], writes: [{ name: '受注を登録する', unclassified: true }] })
   })
   it('値の問題を、ケースごとに項目を示して返す', async () => {
     const { save, addCase, check } = await setup()

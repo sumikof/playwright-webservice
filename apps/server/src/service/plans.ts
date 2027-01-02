@@ -4,7 +4,8 @@ import { appUser, assetRevision, environment, planAsset, planItem, projectMember
 import { referencedAssets } from '../verify/scope.js'
 import { loadCalendar } from './calendars.js'
 import { audit, type Ctx, type Queryable, requireRole, type Tx } from './context.js'
-import { type DatePlan, lastUsedDay, planDates, refreshBusinessDate } from './dates.js'
+import { wakePlan } from '../run/attempt.js'
+import { type DatePlan, type DatePreset, datePresets, lastUsedDay, planDates, refreshBusinessDate } from './dates.js'
 import { requireEnvironment } from './environments.js'
 import { AppError, conflict, invalid, notFound, uniqueOr } from './errors.js'
 import { once } from './idempotency.js'
@@ -17,7 +18,7 @@ import { suiteCases } from './suites.js'
 
 export type PlanStatus = 'draft' | 'active' | 'closed'
 export type PlanView = {
-  id: string; code: string; name: string; environmentId: string; environmentName: string; targetBuild: string | null; status: PlanStatus; startsOn: string | null; endsOn: string | null; version: number
+  id: string; code: string; name: string; environmentId: string; environmentName: string; targetBuild: string | null; /** 同時に動かす操作の数の上限 */ maxConcurrency: number | null; status: PlanStatus; startsOn: string | null; endsOn: string | null; version: number
   /** 対象の数と、まだ版を固定していない数、固定した後に内容が変わった数 */
   items: number; unfrozen: number; outdated: number
 }
@@ -27,7 +28,7 @@ export type PlanItemView = {
   /** 計画で最初に出た自動の判定と、その日（日本時間） */ first: Verdict; judgedOn: string | null; /** 計画での試行の合計 */ attempts: number
   assigneeId: string | null; assignee: string | null; /** 担当が、いまも実行できるか */ assigneeActive: boolean; plannedOn: string | null
 }
-export interface PlanInput { code: string; name: string; environmentId: string; targetBuild: string | null; startsOn: string | null; endsOn: string | null }
+export interface PlanInput { code: string; name: string; environmentId: string; targetBuild: string | null; maxConcurrency?: number | null | undefined; startsOn: string | null; endsOn: string | null }
 
 const OUTDATED = sql`(cr.content_hash <> c.content_hash or sr.content_hash <> s.content_hash or c.deleted_at is not null)`
 const ITEMS = sql`plan_item i join test_case c on c.id = i.case_id join test_spec s on s.id = c.spec_id left join asset_revision cr on cr.id = i.case_revision_id left join asset_revision sr on sr.id = i.spec_revision_id`
@@ -35,7 +36,7 @@ const ITEMS = sql`plan_item i join test_case c on c.id = i.case_id join test_spe
 export async function listPlans({ db, actor }: Ctx, projectId: string, id?: string): Promise<PlanView[]> {
   await requireRole(db, actor, projectId, 'viewer')
   const { rows } = await db.execute<PlanView>(sql`
-    select p.id, p.code, p.name, p.environment_id as "environmentId", e.name as "environmentName", p.target_build as "targetBuild", p.status, p.starts_on::text as "startsOn", p.ends_on::text as "endsOn", p.version, n.*
+    select p.id, p.code, p.name, p.environment_id as "environmentId", e.name as "environmentName", p.target_build as "targetBuild", p.max_concurrency as "maxConcurrency", p.status, p.starts_on::text as "startsOn", p.ends_on::text as "endsOn", p.version, n.*
     from test_plan p join environment e on e.id = p.environment_id cross join lateral (
       select count(*)::int as items, count(*) filter (where i.case_revision_id is null)::int as unfrozen, count(*) filter (where ${OUTDATED})::int as outdated
       from ${ITEMS} where i.plan_id = p.id and i.removed_at is null) n
@@ -66,6 +67,22 @@ export async function listPlanItems(ctx: Ctx, projectId: string, id: string): Pr
   return rows.map((r) => ({ ...r, finishedAt: r.finishedAt ? new Date(r.finishedAt) : null }))
 }
 
+export type ScheduledItem = { planId: string; planName: string; environmentName: string; caseId: string; caseCode: string; caseName: string; specName: string; specKind: string; plannedOn: string; assignee: string | null; mine: boolean; running: boolean }
+/** 進行中の計画で、今日までに予定していて、まだ判定の出ていない対象 */
+export async function listScheduled({ db, actor }: Ctx, projectId: string, q: { mine?: boolean | undefined; limit: number }): Promise<{ items: ScheduledItem[]; total: number; mine: number }> {
+  await requireRole(db, actor, projectId, 'viewer')
+  const { rows } = await db.execute<ScheduledItem & { total: number; all: number; own: number }>(sql`
+    with due as (
+      select p.id as "planId", p.name as "planName", n.name as "environmentName", c.id as "caseId", c.code as "caseCode", c.name as "caseName", s.name as "specName", s.kind as "specKind", i.planned_on::text as "plannedOn", u.display_name as assignee, i.assignee_id is not distinct from ${actor.userId}::uuid as mine,
+        exists (select 1 from execution e join execution_attempt a on a.execution_id = e.id where e.plan_item_id = i.id and a.finished_at is null) as running
+      from test_plan p join plan_item i on i.plan_id = p.id and i.removed_at is null join test_case c on c.id = i.case_id and c.deleted_at is null join test_spec s on s.id = c.spec_id join environment n on n.id = p.environment_id left join app_user u on u.id = i.assignee_id
+      where p.project_id = ${projectId} and p.status = 'active' and i.planned_on <= ${todayInTokyo()}::date and not exists (select 1 from execution e where e.plan_item_id = i.id and e.first_judged_at is not null))
+    select d.*, (select count(*)::int from due) as "all", (select count(*)::int from due where mine) as own from due d ${q.mine ? sql`where d.mine` : sql``} order by d.mine desc, d."plannedOn", d."planName", d."specName", d."caseCode" limit ${q.limit}`)
+  const [counts] = rows.length > 0 ? rows : (await db.execute<{ all: number; own: number }>(sql`select count(*)::int as "all", 0 as own from test_plan p join plan_item i on i.plan_id = p.id and i.removed_at is null join test_case c on c.id = i.case_id and c.deleted_at is null
+    where p.project_id = ${projectId} and p.status = 'active' and i.planned_on <= ${todayInTokyo()}::date and not exists (select 1 from execution e where e.plan_item_id = i.id and e.first_judged_at is not null)`)).rows
+  return { items: rows.map(({ all: _, own: _o, total: _t, ...r }) => r), total: counts!.all, mine: counts!.own }
+}
+
 const checkPeriod = (p: Partial<PlanInput>): void => { if (p.startsOn && p.endsOn && p.endsOn < p.startsOn) throw invalid('endsOn', '終了日は、開始日以降にしてください') }
 
 export async function createPlan({ db, actor }: Ctx, projectId: string, input: PlanInput): Promise<{ id: string }> {
@@ -85,7 +102,7 @@ async function lockPlan(tx: Tx, projectId: string, id: string): Promise<typeof t
   return plan
 }
 
-export async function updatePlan({ db, actor }: Ctx, projectId: string, id: string, version: number, patch: Partial<PlanInput> & { closed?: boolean | undefined }): Promise<{ version: number }> {
+export async function updatePlan({ db, actor, settings }: Ctx, projectId: string, id: string, version: number, patch: Partial<PlanInput> & { closed?: boolean | undefined }): Promise<{ version: number }> {
   await requireRole(db, actor, projectId, 'designer')
   return uniqueOr(db.transaction(async (tx) => {
     const plan = await lockPlan(tx, projectId, id)
@@ -99,6 +116,7 @@ export async function updatePlan({ db, actor }: Ctx, projectId: string, id: stri
     if (closed === true && plan.status !== 'active') throw new AppError('INVALID_STATE', '終了できるのは、開始した計画だけです')
     const status = closed === undefined ? plan.status : closed ? 'closed' : plan.status === 'closed' ? 'active' : plan.status
     await tx.update(testPlan).set({ ...fields, status, version: version + 1 }).where(eq(testPlan.id, id))
+    if (fields.maxConcurrency !== undefined && fields.maxConcurrency !== plan.maxConcurrency) await wakePlan(tx, settings, id)
     await audit(tx, actor, { action: 'plan.update', projectId, targetType: 'plan', targetId: id, detail: patch })
     return { version: version + 1 }
   }), 'code', '同じ計画IDがすでに使われています')
@@ -174,7 +192,7 @@ export async function schedulePlanItems({ db, actor }: Ctx, projectId: string, i
 }
 
 /** シナリオの営業日ごとの進み具合。その日の工程がすべて終わったケースの数 */
-export type ScenarioDays = { specId: string; specName: string; days: { day: number; done: number; of: number }[] }
+export type ScenarioDays = { specId: string; specName: string; days: { day: number; done: number; of: number }[]; /** 工程ごとの、終わった・止まっているケースの数 */ steps: { key: string; name: string; day: number; done: number; open: number; of: number }[] }
 export type PlanProgress = Omit<Progress, 'assignees' | 'specs'> & { today: string; assignees: (Progress['totals'] & { id: string | null; name: string })[]; specs: (Progress['totals'] & { id: string; name: string; kind: string })[]; scenarios: ScenarioDays[] }
 export async function getPlanProgress(ctx: Ctx, projectId: string, id: string): Promise<PlanProgress> {
   const items = await listPlanItems(ctx, projectId, id)
@@ -203,7 +221,14 @@ async function scenarioDays(db: Queryable, items: readonly PlanItemView[]): Prom
       const open = new Set(r.open)
       for (const [day, steps] of Map.groupBy(defs.get(r.revision)!.steps, (s) => s.day ?? 0)) days.set(day, (days.get(day) ?? 0) + (steps.some((s) => open.has(s.key)) ? 0 : 1))
     }
-    return days.size === 0 ? [] : [{ specId, specName: list[0]!.specName, days: [...days].sort(([a], [b]) => a - b).map(([day, done]) => ({ day, done, of: list.length })) }]
+    // 工程は、最後に実行した版の並びで数える。前の版にしかない工程は含めない
+    const latest = rows.filter((x) => x.specId === specId)
+    const steps = (defs.get(latest.at(-1)?.revision ?? '')?.steps ?? []).map((s) => {
+      const ran = latest.filter((r) => defs.get(r.revision)!.steps.some((x) => x.key === s.key))
+      const open = ran.filter((r) => r.open.includes(s.key)).length
+      return { key: s.key, name: s.name, day: s.day ?? 0, done: ran.length - open, open, of: list.length }
+    })
+    return days.size === 0 ? [] : [{ specId, specName: list[0]!.specName, days: [...days].sort(([a], [b]) => a - b).map(([day, done]) => ({ day, done, of: list.length })), steps }]
   })
 }
 
@@ -273,14 +298,14 @@ async function loadPlanned(db: Queryable, planId: string, caseIds: readonly stri
 export interface PlanCheck {
   /** いま固定している版で実行できるケースの数 */ total: number; executed: number
   writes: { name: string; unclassified: boolean }[]; setup: { specId: string; level: 'error' | 'warning'; message: string }[]
-  /** 仕様ごとの、D0 からの日付。最も長いものを返す */ dates: DatePlan | null; dated: boolean; /** バックアップから復元した後、まだ確かめていない件数 */ restored: number
+  /** 仕様ごとの、D0 からの日付。最も長いものを返す */ dates: DatePlan | null; /** 開始日として選びやすい日 */ presets: DatePreset[]; dated: boolean; /** バックアップから復元した後、まだ確かめていない件数 */ restored: number
 }
 /** 実行の前に、固定した版と環境を調べる */
 export async function checkPlan(ctx: Ctx, projectId: string, id: string, input: { caseIds?: string[] | undefined; businessDate?: string | undefined }): Promise<PlanCheck> {
   const { db } = ctx
   await requireRole(db, ctx.actor, projectId, 'executor')
   const plan = await getPlan(ctx, projectId, id)
-  const out: PlanCheck = { total: 0, executed: 0, writes: [], setup: [], dates: null, dated: false, restored: 0 }
+  const out: PlanCheck = { total: 0, executed: 0, writes: [], setup: [], dates: null, presets: [], dated: false, restored: 0 }
   const writes = new Map<string, PlanCheck['writes'][number]>()
   for (const g of await loadPlanned(db, id, input.caseIds)) {
     const values = g.cases.map((c) => c.values)
@@ -295,6 +320,7 @@ export async function checkPlan(ctx: Ctx, projectId: string, id: string, input: 
     if ((dates.plan?.businessDays.length ?? 0) > (out.dates?.businessDays.length ?? 0)) out.dates = dates.plan!
   }
   const { rows } = await db.execute<{ n: number }>(sql`select count(distinct i.id)::int as n from plan_item i join execution e on e.plan_item_id = i.id where i.plan_id = ${id} and i.removed_at is null ${input.caseIds ? sql`and i.case_id = any(${sql.param(input.caseIds)}::uuid[])` : sql``}`)
+  if (out.dated) out.presets = await datePresets(db, plan.environmentId, out.dates?.businessDays[0] ?? todayInTokyo())
   return { ...out, executed: rows[0]!.n, writes: [...writes.values()] }
 }
 

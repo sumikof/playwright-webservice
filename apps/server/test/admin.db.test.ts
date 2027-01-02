@@ -115,6 +115,12 @@ describe('プロジェクトと所属', () => {
     expect((await admin.get('/api/v1/me')).body.projects).toMatchObject([{ code, role: 'admin' }])
     expect((await admin.post('/api/v1/projects', { code, name: '販売' })).body.error.issues[0].path).toBe('code')
   })
+  it('DBのディスクが満杯なら、理由を示して断る', async () => {
+    const admin = await h.user({ systemAdmin: true })
+    await t.pool.query(`create function full_disk() returns trigger language plpgsql as $$ begin raise exception 'No space left on device' using errcode = '53100'; end $$; create trigger full_disk before insert on project for each row when (new.name = '満杯') execute function full_disk()`)
+    const r = await admin.post('/api/v1/projects', { code: 'FULL', name: '満杯' })
+    expect([r.status, r.body.error]).toEqual([503, expect.objectContaining({ code: 'UNAVAILABLE', message: expect.stringContaining('ディスクに空きがない') })])
+  })
   it('検索の % や _ を文字として扱う', async () => {
     const p = await h.project()
     expect((await p.admin.get(`${p.base}/member-candidates?q=%25`)).body.items).toEqual([])

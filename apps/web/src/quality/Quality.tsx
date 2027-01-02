@@ -72,7 +72,7 @@ function Requirements({ projectId, canEdit, rowHeight }: Common): ReactNode {
     const keys = { code: 'code', title: 'title', body: 'body', parentId: 'parent', excludedReason: 'excludedReason' } as const
     return send(path, p, key, (c) => ({ code: read(c, 'code'), title: read(c, 'title'), body: read(c, 'body'), parentId: parent(read(c, 'parent')), excludedReason: read(c, 'excludedReason') || null }), (c, f) => only(f, c, keys))
   }
-  return <Panes center={<TableEditor {...{ rowHeight, canEdit, columns, copyCells }} store={data} name="要求" settingsKey="columns.requirements" onSave={save} onActive={() => {}}
+  return <Panes center={<TableEditor {...{ rowHeight, canEdit, columns, copyCells }} store={data} name="要求" csv={{ keys: ['code'] }} settingsKey="columns.requirements" onSave={save} onActive={() => {}}
     readConflicts={(current) => conflicts<Requirement>(current, (r) => requirementCells(r, new Map(data.getSnapshot().rows.map((x) => [x.id, read(x.cells, 'code')]))))}
     empty={`「行追加」か、Excelからの貼り付けで追加できます。上位の要求は、コードで指定します。${NOTE}`} />} />
 }
@@ -107,7 +107,7 @@ function Conditions({ projectId, canEdit, rowHeight }: Common): ReactNode {
     }), (c, f) => only(f, c, keys))
   }
   return <Panes
-    center={<TableEditor {...{ store, rowHeight, canEdit, columns, copyCells }} name="観点" settingsKey="columns.conditions" onSave={save} onActive={setActiveId}
+    center={<TableEditor {...{ store, rowHeight, canEdit, columns, copyCells }} name="観点" csv={{ keys: ['code'] }} settingsKey="columns.conditions" onSave={save} onActive={setActiveId}
       filters={[{ key: 'none', label: 'ケースなし', match: (r: TableRow<{ cases: number }>) => r.state.cases === 0 && read(r.cells, 'excludedReason') === '' }, { key: 'excluded', label: '対象外', match: (r) => read(r.cells, 'excludedReason') !== '' }]}
       readConflicts={(current) => conflicts<Condition>(current, (r) => conditionCells(r, codes))}
       empty={`「行追加」か、Excelからの貼り付けで追加できます。ケースとは、ケース表の「観点…」で結び付けます。${NOTE}`} />}
@@ -127,7 +127,7 @@ function LinkedCases({ projectId, conditionId, canEdit, specs, onChanged }: { pr
     <section className="result" aria-label="結び付いたケース">
       <ErrorNote error={error ?? failure} />
       {data?.length === 0 && <p className="empty">結び付いたケースがありません。ケース表でケースを選び、「観点…」で結び付けます</p>}
-      {data && data.length > 0 && <table className="list"><thead><tr><th>テスト仕様</th><th>ケース</th><th>名称</th><th>最新結果</th><th /></tr></thead>
+      {data && data.length > 0 && <table className="list"><thead><tr><th>テスト仕様</th><th>ケース</th><th>名称</th><th>最新結果</th><th><span className="sr-only">操作</span></th></tr></thead>
         <tbody>{data.map((l) => { const spec = byId.get(l.specId); return (
           <tr key={l.caseId}><td>{spec ? <a href={`#${spec.kind}/${spec.id}`}>{spec.code} {spec.name}</a> : '（保管済み）'}</td><td>{l.code || '（ID未設定）'}</td><td>{l.name}</td><td><VerdictBadge verdict={l.latest} /></td>
             <td>{canEdit && <button aria-label={`${l.code}を観点から外す`} onClick={() => { setLinks(projectId, [conditionId], [l.caseId], false).then(() => { onChanged(data.length - 1); reload() }, setFailure) }}>外す</button>}</td></tr>

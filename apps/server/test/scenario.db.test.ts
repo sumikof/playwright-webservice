@@ -174,6 +174,17 @@ describe('共通手順', () => {
     const r = await spec.run([c])
     expect([r.status, errors(r)]).toEqual([400, expect.stringContaining('割り当てられていません')])
   })
+  it('入力を後から機密に変えるとき、固定値を渡している仕様があれば断る', async () => {
+    const s = await w.setup()
+    const steps = [s.order('entry', ref('input.pw'))]
+    const proc = await s.spec('procedure', [column('pw')], steps)
+    const user = await s.spec('scenario', [column('mine', { sensitive: true })], [{ key: 'one', name: 'one', kind: 'procedure', procedureId: proc.id, inputs: { pw: constant(text('himitsu-888')) }, assertions: [] }])
+    const secret = { columns: [column('pw', { sensitive: true })], steps }
+    const refused = await proc.save(secret)
+    expect([refused.status, refused.body.error.message]).toEqual([400, expect.stringContaining('固定値')])
+    expect((await user.save({ steps: [{ key: 'one', name: 'one', kind: 'procedure', procedureId: proc.id, inputs: { pw: ref('input.mine') }, assertions: [] }] })).status).toBe(200)
+    expect((await proc.save(secret)).status).toBe(200)
+  })
   it('機密の入力に渡した値を、結果に残さない', async () => {
     const s = await w.setup()
     const proc = await s.spec('procedure', [column('pw', { sensitive: true })], [s.order('entry', constant(text('A')), { inputs: { customer: constant(text('CRASH')), password: ref('input.pw') } })])

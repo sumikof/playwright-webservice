@@ -129,7 +129,7 @@ export function BranchEditor({ projectId, step, sources, onChange, onRename }: {
     <h3>分岐</h3>
     <p className="muted">上から順に調べ、最初に成り立った枝へ進みます。続く工程の「始める条件」で、枝を選んでください。</p>
     <table className="list">
-      <thead><tr><th>枝の名前</th><th>値</th><th>条件</th><th>比べる値</th><th>比べ方</th><th /></tr></thead>
+      <thead><tr><th>枝の名前</th><th>値</th><th>条件</th><th>比べる値</th><th>比べ方</th><th><span className="sr-only">操作</span></th></tr></thead>
       <tbody>
         {step.cases.map((c, k) => (
           <tr key={k}>

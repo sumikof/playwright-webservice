@@ -32,7 +32,7 @@ function Users(): ReactNode {
       <h2>利用者</h2>
       <ErrorNote error={failure ?? error} />
       <table className="list">
-        <thead><tr><th>名前</th><th>利用者名</th>{external && <th>社内アカウント</th>}<th>システム管理者</th><th>状態</th><th /></tr></thead>
+        <thead><tr><th>名前</th><th>利用者名</th>{external && <th>社内アカウント</th>}<th>システム管理者</th><th>状態</th><th><span className="sr-only">操作</span></th></tr></thead>
         <tbody>
           {data?.items.map((u) => (
             <tr key={u.id} className={u.disabledAt ? 'muted' : undefined}>
@@ -89,7 +89,7 @@ function Projects({ onChanged }: { onChanged: () => void }): ReactNode {
       <h2>プロジェクト</h2>
       <ErrorNote error={failure ?? error} />
       <table className="list">
-        <thead><tr><th>コード</th><th>名称</th><th>状態</th><th /></tr></thead>
+        <thead><tr><th>コード</th><th>名称</th><th>状態</th><th><span className="sr-only">操作</span></th></tr></thead>
         <tbody>
           {data?.items.map((p) => (
             <tr key={p.id} className={p.archivedAt ? 'muted' : undefined}>
@@ -113,6 +113,7 @@ function Projects({ onChanged }: { onChanged: () => void }): ReactNode {
             <Field label="コード" issue={issue('code')} hint="英数字と _ -">{(p) => <input {...p} name="code" autoComplete="off" required />}</Field>
             <Field label="名称" issue={issue('name')}>{(p) => <input {...p} name="name" autoComplete="off" required />}</Field>
             <label className="check"><input type="checkbox" name="joinAsAdmin" defaultChecked />自分をプロジェクト管理者にする</label>
+            <p className="muted">画像と Trace は、14日で消えます。日数は、作った後に「環境・設定」で変えられます。結果と判定は消えません。</p>
           </>
         )}
       </Form>

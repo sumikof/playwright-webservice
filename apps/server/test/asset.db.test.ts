@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { gunzipSync } from 'node:zlib'
 import { eq } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import * as s from '../src/db/schema/index.js'
@@ -372,4 +373,19 @@ describe('権限と分離', () => {
     const [row] = await t.db.select().from(s.testCase).where(eq(s.testCase.id, victim))
     expect(row).toMatchObject({ code: '秘', specId: b.id })
   })
+})
+
+it('全件の結果は縮めて返し、縮められない相手にも同じ内容を返す。権限のない人には返さない', async () => {
+  const p = await h.project()
+  const id = (await p.designer.post(`${p.base}/specs`, { kind: 'integration', folderId: null, code: 'GZ', name: 'n' })).body.id as string
+  await p.designer.batch(`${p.base}/specs/${id}/cases/batchUpdate`, { creates: [{ id: randomUUID(), afterId: null, code: 'A', values: {} }], updates: [], deletes: [] })
+  const ask = (c: typeof p.viewer, headers = {}) => h.app.request(`${p.base}/specs/${id}/cases/query`, { method: 'POST', headers: { cookie: c.cookie, 'x-csrf-token': c.csrf, 'content-type': 'application/json', ...headers }, body: '{}' })
+  const packed = await ask(p.viewer, { 'accept-encoding': 'br, gzip' })
+  expect(packed.headers.get('content-encoding')).toBe('gzip')
+  const plain = await ask(p.viewer)
+  expect(plain.headers.get('content-encoding')).toBeNull()
+  const body = await plain.json() as { items: unknown[] }
+  expect(body.items).toHaveLength(1)
+  expect(JSON.parse(gunzipSync(Buffer.from(await packed.arrayBuffer())).toString())).toEqual(body)
+  expect((await ask(p.outsider, { 'accept-encoding': 'gzip' })).status).toBe(404)
 })

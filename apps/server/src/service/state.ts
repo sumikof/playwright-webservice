@@ -10,6 +10,7 @@ import { audit, type Ctx, type Queryable, requireRole, type Tx } from './context
 import { type Access, endpointClient, openSecret, requireEnvironment } from './environments.js'
 import { AppError, conflict, invalid, notFound } from './errors.js'
 import { loadTargets } from './preflight.js'
+import { limitInbound } from './signals.js'
 
 export type StateKind = 'business_date' | 'batch'
 export interface Wanted { kind: StateKind; /** バッチの名前。業務日付では空 */ key: string; /** どの業務日付のバッチか */ date?: string | undefined }
@@ -202,6 +203,7 @@ export async function recordState(ctx: Ctx, projectId: string, environmentId: st
   const { db, actor } = ctx
   await requireRole(db, actor, projectId, 'executor')
   if ((input.kind === 'batch') !== (input.key !== '')) throw invalid('key', 'バッチの名前を指定してください')
+  if (actor.channel === 'api') await limitInbound(db, projectId)
   await db.transaction(async (tx) => {
     await requireEnvironment(tx, projectId, environmentId)
     const s = environmentStateSource

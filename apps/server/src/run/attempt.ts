@@ -1,6 +1,6 @@
-import { aggregateVerdict, type Binding, type ColumnDef, decide, type Definition, deriveAttemptStatus, type Edge, edgesOf, type Rule, type StepDef, type StepEvent, type StepStatus, todayInTokyo, transition, type Values, type Verdict } from '@pws/shared'
+import { aggregateVerdict, type Binding, type ColumnDef, decide, type Definition, deriveAttemptStatus, type Edge, edgesOf, type Rule, type StepDef, type StepEvent, type StepStatus, todayInTokyo, transition, type Values, type Verdict, CALENDAR_FNS } from '@pws/shared'
 import { eq, inArray, sql } from 'drizzle-orm'
-import { assertionResult, assetRevision, attemptAsset, environment, execution, executionAttempt, runVariable, stepExecution, stepSubmission, systemEndpoint } from '../db/schema/index.js'
+import { assertionResult, assetRevision, attemptAsset, environment, execution, executionAttempt, runBatch, runVariable, stepExecution, stepSubmission, systemEndpoint } from '../db/schema/index.js'
 import type { Settings, Tx } from '../service/context.js'
 import { AppError } from '../service/errors.js'
 import { type Access, openSecret } from '../service/environments.js'
@@ -16,7 +16,7 @@ import { held, rouse } from './wake.js'
 
 export type StepRow = typeof stepExecution.$inferSelect
 export type AttemptRow = typeof executionAttempt.$inferSelect
-type Patch = Partial<Pick<StepRow, 'reason' | 'nextCheckAt' | 'input' | 'output' | 'error' | 'verdict'>>
+type Patch = Partial<Pick<StepRow, 'reason' | 'nextCheckAt' | 'builds' | 'input' | 'output' | 'error' | 'verdict'>>
 
 /** 結果に残す行数と大きさの上限。検証は切り詰める前の結果で行う */
 const MAX_ROWS = 1000
@@ -44,6 +44,8 @@ export class Attempt {
     readonly settings: Settings,
     readonly row: AttemptRow,
     readonly environmentId: string,
+    /** 計画からの実行 */
+    readonly planId: string | undefined,
     readonly def: Definition,
     private readonly values: Values,
     /** 手順の順に並んだ工程 */
@@ -58,11 +60,12 @@ export class Attempt {
     const [exec] = await tx.select({ environmentId: execution.environmentId }).from(execution).where(eq(execution.id, row.executionId))
     const [spec] = await tx.select({ content: assetRevision.content }).from(assetRevision).where(eq(assetRevision.id, row.specRevisionId))
     const [testCase] = await tx.select({ content: assetRevision.content }).from(assetRevision).where(eq(assetRevision.id, row.caseRevisionId))
+    const [batch] = await tx.select({ planId: runBatch.planId }).from(runBatch).where(eq(runBatch.id, row.batchId))
     const def = spec!.content as Definition
     const order = new Map(def.steps.map((s, i) => [s.key, i]))
     const steps = await tx.select().from(stepExecution).where(eq(stepExecution.attemptId, attemptId)).for('update')
     steps.sort((a, b) => order.get(a.stepPath)! - order.get(b.stepPath)!)
-    return new Attempt(tx, settings, row, exec!.environmentId, def, (testCase!.content as { values: Values }).values, steps)
+    return new Attempt(tx, settings, row, exec!.environmentId, batch?.planId ?? undefined, def, (testCase!.content as { values: Values }).values, steps)
   }
 
   definition(step: StepRow): StepDef {
@@ -103,7 +106,7 @@ export class Attempt {
       const token = await openSecret(this.access(), this.row.projectId, id).catch((err: unknown) => { if (err instanceof AppError) return undefined; throw err })
       if (token) tokens.push(token)
     }
-    const calendar = JSON.stringify(this.def.steps).includes('"fn":"addBusinessDays"') ? await this.calendar() : null
+    const calendar = CALENDAR_FNS.some((f) => JSON.stringify(this.def.steps).includes(`"fn":"${f}"`)) ? await this.calendar() : null
     const variables = await this.tx.select().from(runVariable).where(eq(runVariable.attemptId, this.row.id))
     const scope: Scope = {
       columns: this.def.columns, values: this.values, shared, env, secrets,
@@ -301,6 +304,7 @@ export class Attempt {
     }
     if (this.due.size > 0) await rouse(this.tx, this.settings, sql`s.id = any(${sql.param([...this.due])}::uuid[]) and ${held}`)
     this.due.clear()
+    if (this.planId && this.touched.size > 0) for (const id of await planEndpoints(this.tx, this.planId)) this.touched.add(id)
     for (const id of this.touched) await wake(this.tx, this.settings, id)
     this.touched.clear()
     await notify(this.tx, this.row.projectId)
@@ -354,16 +358,52 @@ export function limit(output: unknown): unknown {
   return rows.length < o.rows.length ? { ...o, rows, truncated: true } : output
 }
 
+/** 計画の上限まで、あといくつ動かせるか。lock は、別の接続先へ同時に送る処理と、数え終わるまで並ばせる */
+export async function planSlots(tx: Tx, planId: string, lock: boolean): Promise<number> {
+  // 計画の行は、実行を始める処理が先にロックする。行で並ばせると、互いに待ち合う
+  const limit = async (): Promise<number | null> => (await tx.execute<{ n: number | null }>(sql`select max_concurrency as n from test_plan where id = ${planId}`)).rows[0]!.n
+  if ((await limit()) === null) return Infinity
+  if (lock) await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`plan:${planId}`}, 0))`)
+  const { rows } = await tx.execute<{ n: number }>(sql`
+    select count(*)::int as n from step_execution f join execution_attempt a on a.id = f.attempt_id join run_batch b on b.id = a.batch_id where b.plan_id = ${planId} and f.status in ('SUBMITTING', 'RUNNING')`)
+  return Math.max(0, (await limit() ?? Infinity) - rows[0]!.n)
+}
+/** 上限のある計画で、空きを待っている工程の接続先。1つが終わると、別の接続先の工程も動けるようになる */
+async function planEndpoints(tx: Tx, planId: string): Promise<string[]> {
+  const { rows } = await tx.execute<{ id: string }>(sql`
+    select distinct s.endpoint_id as id from test_plan p join run_batch b on b.plan_id = p.id join execution_attempt a on a.batch_id = b.id and a.finished_at is null join step_execution s on s.attempt_id = a.id
+    where p.id = ${planId} and p.max_concurrency is not null and s.status = 'READY' and s.endpoint_id is not null`)
+  return rows.map((r) => r.id)
+}
+
+/** 計画の上限を変えた後に、空いた分を始める */
+export async function wakePlan(tx: Tx, settings: Pick<Settings, 'enqueue'>, planId: string): Promise<void> {
+  const { rows } = await tx.execute<{ id: string }>(sql`
+    select distinct s.endpoint_id as id from run_batch b join execution_attempt a on a.batch_id = b.id and a.finished_at is null join step_execution s on s.attempt_id = a.id where b.plan_id = ${planId} and s.status = 'READY' and s.endpoint_id is not null`)
+  for (const r of rows) await wake(tx, settings, r.id)
+}
+
 /**
  * 接続先の空きの数だけ、待っている工程を順番にWorkerへ渡す。
  * 接続先が受け付けられず間隔を空けている間は、ほかの工程も送らない。
  */
 export async function wake(tx: Tx, settings: Pick<Settings, 'enqueue'>, endpointId: string): Promise<void> {
+  // 上限のある計画の工程は、空きの数だけを候補にする。残りの枠は、ほかの計画の工程が使える
+  const { rows: capped } = await tx.execute<{ id: string }>(sql`select p.id from test_plan p join system_endpoint e on e.project_id = p.project_id where e.id = ${endpointId} and p.max_concurrency is not null`)
+  const skip: string[] = []
+  for (const { id } of capped) {
+    const { rows } = await tx.execute<{ id: string }>(sql`
+      select s.id from step_execution s join execution_attempt a on a.id = s.attempt_id join run_batch b on b.id = a.batch_id
+      where s.endpoint_id = ${endpointId} and s.status = 'READY' and a.intent = 'RUN' and b.plan_id = ${id} and s.observed_business_date is not distinct from s.expected_business_date
+      order by a.queue_no offset ${await planSlots(tx, id, false)}`)
+    skip.push(...rows.map((r) => r.id))
+  }
   const { rows } = await tx.execute<{ id: string }>(sql`
     select s.id from step_execution s join execution_attempt a on a.id = s.attempt_id
     where s.endpoint_id = ${endpointId} and s.status = 'READY' and a.intent = 'RUN'
       and s.observed_business_date is not distinct from s.expected_business_date
       and not exists (select 1 from step_execution d where d.endpoint_id = ${endpointId} and d.status = 'READY' and d.next_check_at > now() and d.observed_business_date is not distinct from d.expected_business_date)
+      ${skip.length > 0 ? sql`and s.id <> all(${sql.param(skip)}::uuid[])` : sql``}
     order by a.queue_no
     limit greatest(0, (select e.max_concurrency from system_endpoint e where e.id = ${endpointId})
       - (select count(*) from step_execution f where f.endpoint_id = ${endpointId} and f.status in ('SUBMITTING', 'RUNNING')))`)

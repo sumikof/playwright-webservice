@@ -1,7 +1,7 @@
 import { hasRole, type ProjectRole } from '@pws/shared'
 import { type ReactNode, useState } from 'react'
 import { api } from '../api'
-import { type Attempt, ErrorBox, ReconcileBox, show, type Step, STATUS, time } from '../cases/ResultPanel'
+import { type Attempt, buildLines, ErrorBox, ReconcileBox, show, type Step, STATUS, time } from '../cases/ResultPanel'
 import { Form } from '../form'
 import { dayText } from '../format'
 import { VerdictBadge } from '../Verdict'
@@ -51,6 +51,7 @@ export function StepDetail({ projectId, attempt, step, role, onChanged }: { proj
         {attempt.businessDays && <div className="kv"><span>業務日付</span><b>{dayText(step.observedBusinessDate ?? step.expectedBusinessDate ?? attempt.businessDays[step.day] ?? '')}</b></div>}
         {attempt.plannedDays?.[step.day] && <div className="kv"><span>実施の予定</span><b>{dayText(attempt.plannedDays[step.day]!)}</b></div>}
         <div className="kv"><span>開始</span><b>{time(step.startedAt)}</b></div><div className="kv"><span>終了</span><b>{time(step.finishedAt)}</b></div>
+        {buildLines(step.builds).map(([k, v]) => <div key={k} className="kv"><span>{k}の版</span><b>{v}</b></div>)}
       </fieldset>
       {Object.keys((step.input ?? {}) as object).length > 0 && <fieldset><legend className="tone-input">送った値</legend>{Object.entries(step.input as object).map(([k, v]) => <div key={k} className="kv"><span>{k}</span><b>{show(v)}</b></div>)}</fieldset>}
       {Object.keys(output).length > 0 && <fieldset><legend className="tone-expected">後の工程へ渡せる値</legend>{Object.entries(output).map(([k, v]) => <div key={k} className="kv"><span>{k}</span><b>{show(v)}</b></div>)}</fieldset>}

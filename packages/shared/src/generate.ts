@@ -275,9 +275,14 @@ function fromStates(g: StateGeneration, need: (key: string) => ColumnDef): Raw {
 
 // ---- 値の候補 ----
 
-export interface Range { min?: string | undefined; max?: string | undefined; /** 数値の刻み */ step?: string | undefined }
+export interface Range { min?: string | undefined; max?: string | undefined; /** 数値の刻み */ step?: string | undefined
+  /** NULL と空文字。受け付ける値として試すか、受け付けない値として試すか */ blanks?: 'valid' | 'invalid' | undefined
+  /** 文字の列で、受け付ける文字種。指定すると、ほかの文字種を受け付けない値にする */ kinds?: readonly CharKind[] | undefined
+}
+export const CHAR_KINDS = { digit: ['半角数字', '0123456789'], alpha: ['半角英字', 'ABCabcXYZxyz'], symbol: ['半角記号', '!"#$%&\'()<>'], kana: ['半角カナ', 'ｱｲｳｴｵｶﾞｷﾞﾊﾟ'], wide: ['全角（漢字・かな）', '漢字かなカナ長音ー'], wideAlnum: ['全角英数字', 'ＡＢＣａｂｃ１２３'], space: ['空白を含む', 'A　B C'], extended: ['環境依存文字・絵文字', '①㈱髙﨑𠮷😀'] } as const
+export type CharKind = keyof typeof CHAR_KINDS
 /** 列の型と範囲から、試す値の候補を出す。文字の列では、範囲は桁数を表す */
-export function candidates(method: GenerationMethod, column: ColumnDef, { min, max, step }: Range = {}): Level[] {
+export function candidates(method: GenerationMethod, column: ColumnDef, { min, max, step, blanks, kinds }: Range = {}): Level[] {
   const out: Level[] = []
   const add = (value: CellValue | undefined, label?: string, invalid?: boolean): void => {
     if (value && !out.some((l) => keyOf(l.value) === keyOf(value))) out.push({ value, ...(label && { label }), ...(invalid && { invalid }) })
@@ -318,8 +323,19 @@ export function candidates(method: GenerationMethod, column: ColumnDef, { min, m
       const edge = { min: lo, max: hi }
       const fill = (n: number): CellValue | undefined => (n < 0 || n > 10_000 ? undefined : { k: 'text', v: 'あ'.repeat(n) })
       edges((e, d) => fill(edge[e]! + d), () => (lo !== undefined || hi !== undefined ? fill(Math.floor(((lo ?? 0) + (hi ?? lo! * 2)) / 2)) : undefined), (v) => { const n = (v as { v: string }).v.length; return (lo !== undefined && n < lo) || (hi !== undefined && n > hi) }, '文字')
+      // 文字種の誤りだけを確かめられるよう、長さは範囲の中に収める
+      const size = Math.min(hi ?? 10_000, Math.max(lo ?? 1, 10)) || 1
+      if (kinds) for (const [kind, [label, sample]] of Object.entries(CHAR_KINDS)) {
+        let v = ''
+        for (const ch of [...sample.repeat(Math.ceil(size / sample.length) + 1)]) { if (v.length + ch.length > size) break; v += ch }
+        if (v !== '') add({ k: 'text', v }, label, !kinds.includes(kind as CharKind))
+      }
       break
     }
+  }
+  if (blanks) {
+    add({ k: 'null' }, 'NULL', blanks === 'invalid')
+    if (column.type === 'text') add({ k: 'text', v: '' }, '空文字', blanks === 'invalid')
   }
   if (column.required) add(UNSET, '未設定', true)
   return out

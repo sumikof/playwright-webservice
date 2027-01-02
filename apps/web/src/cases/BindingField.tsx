@@ -1,4 +1,4 @@
-import { type Binding, CALC_ARGS, type CalcFn, type CellValue, type ColumnType, formatCell, parseCell } from '@pws/shared'
+import { type Binding, CALC_ARGS, CALC_TEXT, type CalcFn, type CellValue, type ColumnType, formatCell, parseCell } from '@pws/shared'
 import type { ReactNode } from 'react'
 import { RefPicker } from '../table/RefPicker'
 
@@ -11,7 +11,6 @@ export interface Source {
 }
 export type Want = 'value' | 'table' | 'list'
 const kindOf = (s: Source): Want => (s.columns ? 'table' : s.list ? 'list' : 'value')
-const FN: Record<CalcFn, string> = { add: '＋ 足す', sub: '− 引く', mul: '× 掛ける', div: '÷ 割る', sum: '合計', min: '最小', max: '最大', length: '件数・文字数', addBusinessDays: '営業日を加える' }
 
 export const EMPTY: Binding = { from: 'const', value: { k: 'text', v: '' } }
 
@@ -64,14 +63,16 @@ function CalcFields({ projectId, label, value, sources, onChange }: { projectId:
   const many = CALC_ARGS[value.fn] === undefined
   const want: readonly Want[] = value.fn === 'length' ? ['table', 'list', 'value'] : many ? ['list', 'value'] : ['value']
   const number: Binding = { from: 'const', value: { k: 'number', v: '1' } }
+  // 0 は、その月・その年度
+  const zero: Binding = { from: 'const', value: { k: 'number', v: '0' } }
   const change = (fn: CalcFn): void => {
     const count = CALC_ARGS[fn] ?? value.args.length
-    onChange({ ...value, fn, args: Array.from({ length: count }, (_, i) => value.args[i] ?? number) })
+    onChange({ ...value, fn, args: Array.from({ length: count }, (_, i) => value.args[i] ?? (/End/.test(fn) ? zero : number)) })
   }
   const set = (i: number, b: Binding | undefined): void => onChange({ ...value, args: value.args.flatMap((a, k) => (k !== i ? [a] : b ? [b] : [])) })
   return (
     <span className="calc-args">
-      <select aria-label={`${label}の計算`} value={value.fn} onChange={(e) => change(e.target.value as CalcFn)}>{Object.entries(FN).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+      <select aria-label={`${label}の計算`} value={value.fn} onChange={(e) => change(e.target.value as CalcFn)}>{Object.entries(CALC_TEXT).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
       {value.args.map((a, i) => (
         <span key={i}>
           <BindingField {...{ projectId, sources, want }} label={`${label}の計算の値${i + 1}`} guess value={a} onChange={(b) => b && set(i, b)} />

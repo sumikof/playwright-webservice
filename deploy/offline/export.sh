@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 外部へ接続できる場所で、閉域へ持ち込む一式を作る
 #   deploy/offline/export.sh <版> <出力先の空のディレクトリ>
-# 環境変数: DOCKER_BUILD_ARGS(--secret など docker build へ渡す引数)、POSTGRES_IMAGE(同梱するPostgreSQL。空なら含めない)
+# 環境変数: DOCKER_BUILD_ARGS(--secret など docker build へ渡す引数)、FOR_DOCKER(no なら、Docker だけで動かすための PostgreSQL と nginx を含めない)
 set -euo pipefail
 version=${1:?版を指定してください} out=${2:?出力先を指定してください}
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -29,9 +29,13 @@ docker save "$image" | gzip > "$out/images/playwright-webservice.tar.gz"
 docker pull -q "$node_image" >/dev/null
 docker tag "$node_image" pws-base/node:24
 docker save pws-base/node:24 | gzip > "$out/images/node-base.tar.gz"
-if [ -n "${POSTGRES_IMAGE:-}" ]; then docker pull -q "$POSTGRES_IMAGE" >/dev/null; docker save "$POSTGRES_IMAGE" | gzip > "$out/images/postgres.tar.gz"; fi
+if [ "${FOR_DOCKER:-yes}" = yes ]; then
+  for pair in postgres=postgres:16-alpine proxy=nginxinc/nginx-unprivileged:1.28-alpine; do
+    docker pull -q "${pair#*=}" >/dev/null; docker save "${pair#*=}" | gzip > "$out/images/${pair%%=*}.tar.gz"
+  done
+fi
 cp -r deploy "$out/deploy"
-cp docs/operations/*.md "$out/"
+mkdir "$out/docs"; cp -r docs/operations docs/manual "$out/docs/"; mkdir "$out/docs/design"; cp docs/design/security.md "$out/docs/design/"
 cat > "$out/VERSION" <<V
 version=$version
 commit=$commit

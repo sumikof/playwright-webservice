@@ -20,6 +20,18 @@ describe('候補の値', () => {
     expect(candidates('boundary', col('t'), { min: '0', max: '3' }).map((l) => (l.value.k === 'text' ? l.value.v.length : -1))).toEqual([0, 1, 2, 3, 4])
     expect(shown('pairwise', col('s', { type: 'select', options: ['甲', '乙'] }))).toEqual(['甲', '乙'])
   })
+  it('NULL・空文字と、受け付けない文字種を、長さの範囲の中で出す', () => {
+    const levels = candidates('equivalence', col('t'), { min: '1', max: '4', blanks: 'invalid', kinds: ['digit'] })
+    const of = (label: string) => levels.find((l) => l.label === label)
+    expect(of('半角数字')).toEqual({ value: text('0123'), label: '半角数字' })
+    expect(of('半角カナ')).toMatchObject({ value: text('ｱｲｳｴ'), invalid: true })
+    expect(of('NULL')).toMatchObject({ value: { k: 'null' }, invalid: true })
+    expect(levels.filter((l) => l.value.k === 'text' && l.value.v === '')).toMatchObject([{ invalid: true }])
+    for (const l of levels) if (l.label && l.label !== 'NULL' && l.value.k === 'text') expect(l.value.v.length).toBeLessThanOrEqual(5)
+    // 絵文字を途中で切らない
+    for (const max of ['5', '6', '7', '8', '9']) expect(JSON.stringify(candidates('equivalence', col('t'), { min: '1', max, kinds: ['digit'] }))).not.toMatch(/\\ud[89a-f]/)
+    expect(candidates('equivalence', col('n', { type: 'number' }), { min: '1', max: '9', blanks: 'valid' }).filter((l) => l.value.k === 'null')).toHaveLength(1)
+  })
 })
 
 describe('生成', () => {

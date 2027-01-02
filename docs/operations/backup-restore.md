@@ -31,7 +31,7 @@ pg_dump -U pws_owner -d pws -Fc -f pws-$(date +%Y%m%d%H%M).dump
    oc -n pws scale deployment/pws-web deployment/pws-worker --replicas 0
    ```
 
-2. 新しい空のDBを作り、`deploy/sql/roles.sql` の権限を付けて、戻す（利用者が残っていれば `create role` の行は除く）。元のDBは、確認が終わるまで残す。
+2. 新しい空のDBを作り、`deploy/sql/roles.sql` の権限を付けて、戻す。元のDBは、確認が終わるまで残す。
 
    ```bash
    pg_restore -U pws_owner -d pws_restored --exit-on-error --single-transaction pws-202701010300.dump
@@ -83,4 +83,4 @@ pg_dump -U pws_owner -d pws -Fc -f pws-$(date +%Y%m%d%H%M).dump
 
 ## 練習
 
-`deploy/smoke.sh` は、バックアップ、別のDBへの復元、後始末、起動までを、小さなDBで毎回確かめる。本番と同じ量での所要時間は測っていない。配備した後に、実際の環境で1回行い、かかった時間を記録する。
+`deploy/smoke.sh` は、バックアップ、別のDBへの復元、後始末、起動までを、小さなDBで毎回確かめる。Docker の構成で、ケース10万件・実行30万件（DB 1.5 GB、バックアップ 147 MB）のとき、バックアップ18秒、復元39秒だった。本番のサーバーと証跡の量では測っていない。配備した後に、実際の環境で1回行い、かかった時間を記録する。

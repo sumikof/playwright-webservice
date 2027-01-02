@@ -11,6 +11,9 @@ import { MASK } from '../verify/evaluate.js'
 
 const MAX_BYTES = 200 * 1024 * 1024
 const ATTEMPTS = 3
+/** 保存先の満杯・容量の上限・故障・書き込みの禁止 */
+const STORAGE = new Set(['ENOSPC', 'EDQUOT', 'EIO', 'EROFS', 'EACCES', 'ESTALE'])
+const STORAGE_WAIT = 24 * 60 * 60 * 1000
 /** 取り込み中に止まったとき、別のWorkerが引き継ぐまでの時間(秒)。取得の制限時間より長くする */
 const LEASE = 180
 
@@ -59,14 +62,16 @@ async function fetchNext({ db, settings }: EngineDeps, logger: Logger): Promise<
     patch = { status: 'available', statusReason: null, storageKey: key, sizeBytes: saved.sizeBytes, sha256: saved.sha256, contentType, restricted: row.restricted || !contentType.startsWith('image/'), fetchAfter: null }
   } catch (err) {
     logger.warn({ err, artifactId: row.id, attempt: row.fetchAttempts }, 'artifact was not saved')
-    const final = err instanceof TooLargeError || row.fetchAttempts >= ATTEMPTS
-    patch = final
+    // 保存先の満杯などは、証跡の側の失敗として数えない。空きができたら取り込む
+    const store = (err as NodeJS.ErrnoException).syscall !== undefined && STORAGE.has((err as NodeJS.ErrnoException).code ?? '') && Date.now() - row.createdAt.getTime() < STORAGE_WAIT
+    const final = !store && (err instanceof TooLargeError || row.fetchAttempts >= ATTEMPTS)
+    patch = store ? { statusReason: '証跡の保存先に書き込めないため、待っています。管理者に連絡してください', fetchAttempts: row.fetchAttempts - 1, fetchAfter: new Date(Date.now() + 60_000) } : final
       ? { status: 'unavailable', statusReason: err instanceof TooLargeError ? `大きすぎるため保存していません（上限 ${MAX_BYTES / 1024 / 1024} MB）` : '接続先から取り込めませんでした', fetchAfter: null }
       : { fetchAfter: new Date(Date.now() + 5000 * row.fetchAttempts) }
   }
   await db.transaction(async (tx) => {
     await tx.update(artifact).set(patch).where(and(eq(artifact.id, row.id), eq(artifact.status, 'pending')))
-    if (patch.status) await notify(tx, row.projectId)
+    if (patch.status || patch.statusReason) await notify(tx, row.projectId)
   })
   return true
 }

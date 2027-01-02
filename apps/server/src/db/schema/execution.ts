@@ -152,6 +152,8 @@ export const stepExecution = pgTable(
     input: json('input'),
     output: json('output'),
     error: json('error'),
+    /** 送った時点の、対象システム・DB構成・playwright-api の版 */
+    builds: json('builds'),
     /** 次に照会・評価する時刻。ジョブが失われても掃引で拾う */
     nextCheckAt: at('next_check_at'),
     startedAt: at('started_at'),
@@ -184,7 +186,6 @@ export const stepSubmission = pgTable(
     apiBaseUrl: text('api_base_url').notNull(),
     /** 送ったときの認証。接続先の設定が変わった後も、送った先へ別の認証を渡さない */
     authSecretId: uuid('auth_secret_id'),
-    apiBuild: text('api_build'),
     externalRunId: text('external_run_id'),
     /** 既存APIが返した、シナリオ内の手順ごとの結果 */
     externalSteps: json('external_steps'),
@@ -251,6 +252,7 @@ export const externalSignal = pgTable(
     receivedAt: at('received_at').notNull().defaultNow(),
   },
   (t) => [
+    index().on(t.projectId, t.receivedAt),
     unique().on(t.environmentId, t.key, t.dedupeKey),
     foreignKey({ columns: [t.projectId, t.environmentId], foreignColumns: [environment.projectId, environment.id] }),
   ],

@@ -1,5 +1,5 @@
 import { type AttemptStatus, type CellValue, hasRole, type ProjectRole, UNSET, type Verdict, VERDICT_TEXT } from '@pws/shared'
-import { type ReactNode, useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { type ReactNode, useCallback, useDeferredValue, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { api } from '../api'
 import { AttemptResult } from '../cases/ResultPanel'
 import { RecordSelected } from '../cases/Records'
@@ -16,6 +16,7 @@ interface Item { id: string; caseId: string; caseCode: string; caseName: string;
 type State = Pick<Item, 'status' | 'verdict' | 'manualVerdict' | 'startedAt' | 'finishedAt'>
 const EMPTY: State = { status: 'READY', verdict: 'PENDING', manualVerdict: null, startedAt: null, finishedAt: null }
 const PAGE = 50
+interface Filter { q?: string; environmentId?: string; from?: string; to?: string; failed?: boolean; mine?: boolean }
 
 const plain = { type: 'text', plain: true } as const
 const seconds = (s: State): string => (s.startedAt && s.finishedAt ? ((Date.parse(s.finishedAt) - Date.parse(s.startedAt)) / 1000).toFixed(1) : '')
@@ -36,14 +37,58 @@ const FILTERS = [
 
 /** 実行操作ごとの一覧と、その結果。仕様をまたいで進み具合と失敗を追う */
 export function Results({ projectId, role, rowHeight, batchId, onSelect }: { projectId: string; role: ProjectRole; rowHeight: number; batchId: string | undefined; onSelect: (id: string | undefined, replace?: boolean) => void }): ReactNode {
-  const [limit, setLimit] = useState(PAGE)
-  const list = useLoad(useCallback((signal: AbortSignal) => api<{ items: Batch[] }>('GET', `/projects/${projectId}/batches?limit=${limit}`, { signal }), [projectId, limit]))
+  const [filter, setFilter] = useState<Filter>({})
+  const query = useDeferredValue(new URLSearchParams(Object.entries(filter).flatMap(([k, v]) => (v ? [[k, String(v)]] : []))).toString())
+  const current = useRef(query)
+  useEffect(() => { current.current = query }, [query])
+  const path = `/projects/${projectId}/batches`
+  const { data: environments } = useLoad(useCallback((signal: AbortSignal) => api<{ items: { id: string; name: string }[] }>('GET', `/projects/${projectId}/environments`, { signal }), [projectId]))
+  // 読んだものを持ち続ける。最初のページを取り直しても、その間に増えた分で続きとの間が抜けない
+  const [seen, setSeen] = useState<{ query: string; items: ReadonlyMap<string, Batch>; end: boolean }>({ query, items: new Map(), end: false })
+  const latest = useRef(seen)
+  useEffect(() => { latest.current = seen }, [seen])
+  const keep = useCallback((found: readonly Batch[], end?: boolean, gone?: ReadonlySet<string>) => setSeen((s) => ({ query, items: new Map([...(s.query === query ? [...s.items].filter(([id]) => !gone?.has(id)) : []), ...found.map((b) => [b.id, b] as const)]), end: end ?? (s.query === query && s.end) })), [query])
+  const list = useLoad(useCallback(async (signal: AbortSignal) => {
+    const { items } = await api<{ items: Batch[] }>('GET', `${path}?limit=${PAGE}&${query}`, { signal })
+    // 51件目より後の、終わっていない実行も取り直す
+    const fresh = new Set(items.map((b) => b.id))
+    const shown = latest.current.query === query ? [...latest.current.items.values()] : []
+    const rest = shown.filter((b) => !fresh.has(b.id) && (b.finished < b.total || b.needsAttention > 0)).slice(0, 20)
+    const found = (await Promise.all(rest.map((b) => api<{ items: Batch[] }>('GET', `${path}?id=${b.id}&${query}`, { signal })))).flatMap((r) => r.items)
+    // 条件から外れた実行は、一覧からも外す
+    const last = items.length < PAGE ? '' : items.at(-1)!.createdAt
+    const gone = new Set([...rest.filter((b) => !found.some((f) => f.id === b.id)), ...shown.filter((b) => !fresh.has(b.id) && b.createdAt > last)].map((b) => b.id))
+    keep([...items, ...found], items.length < PAGE ? true : undefined, gone)
+    return items.length
+  }, [path, query, keep]))
   const { refresh } = list
+  const [more, setMore] = useState<{ busy: boolean; error?: unknown }>({ busy: false })
+  const filtered = query !== ''
   const tick = useRunEvents(projectId, refresh)
-  const items = list.data?.items ?? []
+  const items = seen.query === query ? [...seen.items.values()].sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.id < b.id ? 1 : -1)) : []
   const selected = batchId ?? items[0]?.id
+  const next = async (): Promise<void> => {
+    setMore({ busy: true })
+    try {
+      const { items: older } = await api<{ items: Batch[] }>('GET', `${path}?limit=${PAGE}&before=${items.at(-1)!.id}&${query}`)
+      // 待つ間に条件が変わっていれば、前の条件の続きは使わない
+      if (current.current === query) keep(older, older.length < PAGE)
+      setMore({ busy: false })
+    } catch (error) { setMore({ busy: false, error }) }
+  }
+  // 一覧にない実行を、リンクから開いたとき
+  const absent = batchId && !seen.items.has(batchId) ? batchId : undefined
+  const { data: linked, reload: reloadLinked } = useLoad(useCallback((signal: AbortSignal) => (absent ? api<{ items: Batch[] }>('GET', `${path}?id=${absent}`, { signal }) : Promise.resolve({ items: [] })), [path, absent]))
+  useEffect(() => { if (tick > 0) reloadLinked() }, [tick, reloadLinked])
+  const set = (patch: Filter): void => setFilter({ ...filter, ...patch })
   const left = (
     <nav className="tree" aria-label="実行の一覧">
+      <div className="filters">
+        <input type="search" aria-label="仕様で絞り込む" placeholder="仕様を検索" value={filter.q ?? ''} onChange={(e) => set({ q: e.target.value })} />
+        <select aria-label="環境で絞り込む" value={filter.environmentId ?? ''} onChange={(e) => set({ environmentId: e.target.value })}><option value="">すべての環境</option>{environments?.items.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}</select>
+        <div className="line"><input type="date" aria-label="この日から" value={filter.from ?? ''} onChange={(e) => set({ from: e.target.value })} />〜<input type="date" aria-label="この日まで" value={filter.to ?? ''} onChange={(e) => set({ to: e.target.value })} /></div>
+        <div className="line"><label className="check"><input type="checkbox" checked={!!filter.failed} onChange={(e) => set({ failed: e.target.checked })} />失敗あり</label><label className="check"><input type="checkbox" checked={!!filter.mine} onChange={(e) => set({ mine: e.target.checked })} />自分の実行</label>{filtered && <button onClick={() => setFilter({})}>解除</button>}</div>
+      </div>
       {items.map((b) => (
         <button key={b.id} className={`batch${b.id === selected ? ' on' : ''}`} aria-current={b.id === selected} onClick={() => onSelect(b.id)}>
           <b>{b.specName}</b>
@@ -56,12 +101,13 @@ export function Results({ projectId, role, rowHeight, batchId, onSelect }: { pro
           </span>
         </button>
       ))}
-      {items.length === limit && limit < 100 && <button onClick={() => setLimit(100)}>さらに表示</button>}
-      {list.data && items.length === 0 && <p className="empty">まだ実行していません。「結合テスト」でケースを選んで実行してください</p>}
+      {items.length > 0 && !seen.end && <button disabled={more.busy} onClick={() => void next()}>さらに表示</button>}
+      <ErrorNote error={more.error} />
+      {list.data !== undefined && items.length === 0 && <p className="empty">{filtered ? '条件に合う実行がありません' : 'まだ実行していません。「結合テスト」でケースを選んで実行してください'}</p>}
       <ErrorNote error={list.error} />
     </nav>
   )
-  const batch = items.find((b) => b.id === selected)
+  const batch = seen.items.get(selected ?? '') ?? linked?.items.find((b) => b.id === selected)
   return <Workspace storageKey="results" left={left}>{selected ? <BatchResult key={selected} {...{ projectId, role, rowHeight, tick, batch }} batchId={selected} /> : <Panes center={<p className="empty">実行の結果がここに表示されます</p>} />}</Workspace>
 }
 

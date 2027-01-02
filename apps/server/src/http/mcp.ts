@@ -246,7 +246,7 @@ const TOOLS: Tool[] = [
   tool({
     name: 'upsert_plan', role: 'designer', write: true, title: 'テスト計画の作成と対象の追加', description: 'コードで探し、あれば指定した項目を変え、なければ作る。続けて対象を加える。freeze=true で、現在の内容を計画の版として固定する（開始か、改訂の取り込み）。',
     input: {
-      dryRun, code: z.string().min(1).max(60), name: z.string().min(1).optional(), environmentId: id.optional(), targetBuild: z.string().nullable().optional(), startsOn: z.iso.date().nullable().optional(), endsOn: z.iso.date().nullable().optional(),
+      dryRun, code: z.string().min(1).max(60), name: z.string().min(1).optional(), environmentId: id.optional(), targetBuild: z.string().nullable().optional(), maxConcurrency: z.number().int().min(1).max(100).nullable().optional(), startsOn: z.iso.date().nullable().optional(), endsOn: z.iso.date().nullable().optional(),
       addSpecIds: z.array(id).max(500).default([]), addSuiteIds: z.array(id).max(500).default([]), addCaseIds: z.array(id).max(10_000).default([]), freeze: z.boolean().default(false),
     },
     run: async (call, a) => {

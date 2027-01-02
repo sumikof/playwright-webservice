@@ -1,5 +1,5 @@
 import {
-  candidates, type CellValue, type ColumnDef, type Expectation, type Factor, formatCell, type Generated, generate, type Generation, GENERATION_VERSION, GenerationError, type GenerationMethod, type Level, parseCell, type Range, ruleOf, UNSET, type Values, type When,
+  candidates, CHAR_KINDS, type CharKind, type CellValue, type ColumnDef, type Expectation, type Factor, formatCell, type Generated, generate, type Generation, GENERATION_VERSION, GenerationError, type GenerationMethod, type Level, parseCell, type Range, ruleOf, UNSET, type Values, type When,
 } from '@pws/shared'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api'
@@ -190,7 +190,12 @@ function Levels({ column, method, levels, onChange }: { column: ColumnDef; metho
   const area = (key: keyof typeof text, label: string): ReactNode => <textarea aria-label={`${column.title}の${label}`} rows={Math.min(8, Math.max(2, text[key].split('\n').length))} value={text[key]} onChange={(e) => edit({ ...text, [key]: e.target.value })} />
   return <tr>
     <td>{column.title}{column.required && <em>*</em>}</td>
-    <td>{ranged ? <div className="range">{field('min', names[0]!)}{field('max', names[1]!)}{column.type === 'number' && field('step', '刻み')}<button disabled={!range.min && !range.max} onClick={suggest}>候補を出す</button></div> : <button onClick={suggest}>候補を出す</button>}</td>
+    <td>{ranged ? <div className="range">{field('min', names[0]!)}{field('max', names[1]!)}{column.type === 'number' && field('step', '刻み')}</div> : null}
+      <details className="options"><summary>NULL・空文字{column.type === 'text' && '・文字種'}</summary><div>
+        <label>NULL{column.type === 'text' && 'と空文字'} <select aria-label={`${column.title}のNULLの扱い`} value={range.blanks ?? ''} onChange={(e) => setRange({ ...range, blanks: (e.target.value || undefined) as Range['blanks'] })}><option value="">候補に入れない</option><option value="valid">受け付ける</option><option value="invalid">受け付けない</option></select></label>
+        {column.type === 'text' && <fieldset><legend>受け付ける文字種（選ぶと、ほかの文字種を受け付けない値にします）</legend>{Object.entries(CHAR_KINDS).map(([k, [label]]) => <label key={k} className="check"><input type="checkbox" checked={range.kinds?.includes(k as CharKind) ?? false} onChange={(e) => { const kinds = [...(range.kinds ?? []).filter((x) => x !== k), ...(e.target.checked ? [k as CharKind] : [])]; setRange({ ...range, kinds: kinds.length > 0 ? kinds : undefined }) }} />{label}</label>)}</fieldset>}
+      </div></details>
+      <button disabled={ranged && !range.min && !range.max && !range.blanks && !range.kinds} onClick={suggest}>候補を出す</button></td>
     <td>{area('valid', '受け付ける値')}{bad && <small className="bad">列の型に合わない値があります。わざと入れるときは、先頭に ' を付けます</small>}</td><td>{area('invalid', '受け付けない値')}</td>
   </tr>
 }
@@ -212,7 +217,7 @@ function Base({ columns, base, onChange }: { columns: ColumnDef[]; base: Values;
 /** 変える列の値を条件とする表。条件を選ばない列は、どの値でもよい */
 function Rules<R extends { when: When[] }>({ label, factors, rows, heads, column, add, onChange, fields }: { label: string; factors: Factor[]; rows: R[]; heads: string[]; column: (key: string) => ColumnDef; add: () => void; onChange: (rows: R[]) => void; fields: (row: R, update: (row: R) => void, no: number) => ReactNode }): ReactNode {
   return <>
-    {rows.length > 0 && <table className="list"><thead><tr><th />{factors.map((f) => <th key={f.column}>{column(f.column).title}</th>)}{heads.map((h) => <th key={h}>{h}</th>)}<th /></tr></thead>
+    {rows.length > 0 && <table className="list"><thead><tr><th><span className="sr-only">行</span></th>{factors.map((f) => <th key={f.column}>{column(f.column).title}</th>)}{heads.map((h) => <th key={h}>{h}</th>)}<th><span className="sr-only">操作</span></th></tr></thead>
       <tbody>{rows.map((r, i) => { const update = (next: R): void => onChange(rows.map((x, k) => (k === i ? next : x))); return <tr key={i}><td className="num">{i + 1}</td>
         {factors.map((f) => <td key={f.column}><Pick label={`${label}${i + 1}の${column(f.column).title}`} levels={f.levels} column={column(f.column)} value={r.when.find((w) => w.column === f.column)?.values ?? []} onChange={(values) => { const rest = r.when.filter((w) => w.column !== f.column); update({ ...r, when: values.length > 0 ? [...rest, { column: f.column, values }] : rest }) }} /></td>)}
         {fields(r, update, i + 1)}<td><button aria-label={`${label}${i + 1}を削除`} onClick={() => onChange(rows.filter((_, k) => k !== i))}>削除</button></td></tr> })}</tbody></table>}

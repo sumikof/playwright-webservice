@@ -32,7 +32,7 @@ test('操作を選ぶだけで、列・割当・検証ができ、条件を変�
   await expect(page.getByLabel('検証1の名前')).toHaveValue('1行目のqty')
   await page.getByLabel('検証1の比べ方', { exact: true }).click()
   await page.getByLabel('検証1の丸め', { exact: true }).selectOption('四捨五入')
-  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT })
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/steps.png` })
   // 前の工程の出力を使う工程は、その工程より前へ動かせない
   await page.getByRole('button', { name: '受注を照会するを上へ' }).click()
   await page.getByRole('button', { name: '手順と列を保存' }).click()
@@ -70,7 +70,7 @@ test('明細の比較・計算・組合せを、画面で組み立てて保存�
   await field('検証2の組合せ方').selectOption('どれかを満たす')
   await field('検証2の2番目の条件').selectOption('候補のどれか')
   await field('検証2の2番目の候補1の固定値').fill('1')
-  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT, fullPage: true })
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/steps2.png`, fullPage: true })
   await page.getByRole('button', { name: '手順と列を保存' }).click()
   await expect(page.getByRole('button', { name: '手順と列を保存' })).toBeDisabled()
   await page.reload()

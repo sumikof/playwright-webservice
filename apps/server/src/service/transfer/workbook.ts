@@ -77,7 +77,7 @@ const HEADS = {
   観点のケース: ['観点ID', '仕様ID', 'ケースID'],
   スイート: ['スイートID', '名称', ID, VERSION],
   スイートのケース: ['スイートID', '仕様ID', 'ケースID'],
-  計画: ['計画ID', '名称', '環境', '対象のビルド', '開始日', '終了日', ID, VERSION],
+  計画: ['計画ID', '名称', '環境', '対象のビルド', '開始日', '終了日', ID, VERSION, '同時に動かす操作の数'],
   計画のケース: ['計画ID', '仕様ID', 'ケースID', '担当', '予定日', VERSION],
 } as const
 type Fixed = keyof typeof HEADS
@@ -141,7 +141,7 @@ export function toSheets(b: BundleInput): Sheet[] {
   add('観点のケース', (b.conditions ?? []).flatMap((c) => (c.cases ?? []).map((k) => [c.code, k.spec, k.case])), '観点を確かめるケース')
   add('スイート', (b.suites ?? []).map((s) => [s.code, s.name, ...same(s)]), '繰り返し使うケースのまとまり')
   add('スイートのケース', (b.suites ?? []).flatMap((s) => (s.items ?? []).map((i) => [s.code, i.spec, i.case])), 'ケースIDが空の行は、その仕様の全ケース')
-  add('計画', (b.plans ?? []).map((p) => [p.code, p.name, p.environment, p.targetBuild, p.startsOn, p.endsOn, ...same(p)]), 'テスト計画')
+  add('計画', (b.plans ?? []).map((p) => [p.code, p.name, p.environment, p.targetBuild, p.startsOn, p.endsOn, ...same(p), p.maxConcurrency == null ? null : String(p.maxConcurrency)]), 'テスト計画')
   add('計画のケース', (b.plans ?? []).flatMap((p) => (p.items ?? []).map((i) => [p.code, i.spec, i.case, i.assignee, i.plannedOn, i.version === undefined ? null : String(i.version)])), '計画の対象と、担当・予定日')
 
   const table = (name: string, about: string, columns: readonly Omit<ColumnDef, 'role'>[], lead: string[], tail: string[], rows: { values?: Record<string, CellValue> | undefined; keep?: string[] | undefined; lead: Cell[]; tail: Cell[] }[]): void => {
@@ -330,7 +330,8 @@ export function fromSheets(sheets: readonly ReadSheet[]): { raw: unknown; notes:
   const suites = owners('スイート', 'スイートID', (r) => ({ name: given(r, '名称') }))
   const suiteItems = children('スイートのケース', 'スイートID', suites, (r) => ({ ...caseRef(r), case: word(r, 'ケースID') || null }))
   const date = (r: Row, t: string): string | null | undefined => orNull(r, t)?.replaceAll('/', '-').replace(/-(\d)(?=-|$)/g, '-0$1') ?? orNull(r, t)
-  const plans = owners('計画', '計画ID', (r) => ({ name: given(r, '名称'), environment: word(r, '環境') || undefined, targetBuild: orNull(r, '対象のビルド'), startsOn: date(r, '開始日'), endsOn: date(r, '終了日') }))
+  const count = (r: Row, t: string): number | null | undefined => { const v = orNull(r, t); return v == null ? v : Number(v) }
+  const plans = owners('計画', '計画ID', (r) => ({ name: given(r, '名称'), environment: word(r, '環境') || undefined, targetBuild: orNull(r, '対象のビルド'), startsOn: date(r, '開始日'), endsOn: date(r, '終了日'), maxConcurrency: count(r, '同時に動かす操作の数') }))
   const planItems = children('計画のケース', '計画ID', plans, (r) => ({ ...caseRef(r), assignee: orNull(r, '担当'), plannedOn: date(r, '予定日'), ...(/^\d{1,9}$/.test(word(r, VERSION)) && { version: Number(word(r, VERSION)) }) }))
 
   if (issues.length > 0) throw new AppError('VALIDATION_FAILED', `取り込めない箇所が${issues.length.toLocaleString()}件あります。何も変更していません`, { issues: issues.slice(0, 100) })

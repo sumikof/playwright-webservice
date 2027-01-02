@@ -10,7 +10,7 @@ const paste = (page: Page, text: string): Promise<void> => page.evaluate((t) => 
 
 test('要求と観点をExcelから貼り付け、ケースと結び付ける', async ({ page }) => {
   await page.goto('/#asset/quality')
-  await page.getByRole('option', { name: '要求', exact: true }).click()
+  await page.getByRole('listbox', { name: '要求・観点' }).getByRole('option', { name: '要求', exact: true }).click()
   await page.getByRole('button', { name: '行追加', exact: true }).click()
   await cell(page, 1, 'code').click()
   await paste(page, 'R-1\t受注を登録できる\t\nR-1-1\t数量の上限を確かめる\tR-1')
@@ -19,7 +19,7 @@ test('要求と観点をExcelから貼り付け、ケースと結び付ける', 
   // 保存中もボタンは押せないため、終わったことを文言で確かめる
   await expect(page.getByText('2件を保存しました')).toBeVisible()
 
-  await page.getByRole('option', { name: '観点', exact: true }).click()
+  await page.getByRole('listbox', { name: '要求・観点' }).getByRole('option', { name: '観点', exact: true }).click()
   await page.getByRole('button', { name: '行追加', exact: true }).click()
   await cell(page, 1, 'code').click()
   await paste(page, 'V-1\t数量が上限のとき登録できる\nV-2\t数量が上限を超えるとき登録できない')

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -207,6 +207,27 @@ describe('機密', () => {
     }
     for (const id of ids) expect(JSON.stringify(await attempt(id))).not.toContain(secret)
     expect((await attempt(ids[0]!)).steps[0].output).toEqual({ message: '入力 ＊＊＊', orderId: '＊＊＊' })
+  })
+  it('実行した後に列を機密に変えると、設計者より下の役割には、過去の結果の値も見せない', async () => {
+    const shown = (op: (id: string) => string) => [{ key: 'order', name: '登録', kind: 'operation', operationId: op('order-create'), inputs: { customer: ref('input.customer'), qty: ref('input.qty') }, assertions: [eq('文言', 'steps.order.message', ref('input.customer'))] }]
+    const s = await setup({ steps: shown })
+    api.behaviour.run = (_id, p) => ({ status: 'passed', data: { message: `受付 ${p.customer}`, orderId: 'O-1' } })
+    const [a] = await s.addCases({ customer: text('himitsu-777'), qty: { k: 'number', v: '3' } }) as [string]
+    await s.run([a])
+    await drain()
+    const id = (await s.attempt(a)).id as string
+    const see = async (who: typeof s.p.viewer) => (await who.get(`${s.p.base}/attempts/${id}`)).body
+    expect(JSON.stringify(await see(s.p.viewer))).toContain('himitsu-777')
+    const spec = (await s.p.designer.get(`${s.p.base}/specs/${s.specId}`)).body
+    const next = [column('customer', { sensitive: true }), column('qty', { type: 'number', sensitive: true }), ...columns.slice(2)]
+    expect((await s.p.designer.put(`${s.p.base}/specs/${s.specId}/definition`, { columns: next, steps: shown((x) => spec.steps.length && x === 'order-create' ? spec.steps[0].operationId : x) }, spec.version)).status).toBe(200)
+    for (const who of [s.p.viewer, s.p.executor]) {
+      const body = await see(who)
+      expect(JSON.stringify(body)).not.toContain('himitsu-777')
+      // 短い値も、項目の単位で伏せる
+      expect(body).toMatchObject({ values: { qty: { v: '＊＊＊' } }, steps: [{ input: { customer: '＊＊＊', qty: '＊＊＊' }, output: { message: '受付 ＊＊＊', orderId: 'O-1' } }] })
+    }
+    expect(JSON.stringify(await see(s.p.designer))).toContain('himitsu-777')
   })
   it('環境の秘密値も送る直前に復号し、伏せて残す。許可のない接続先へは送らない', async () => {
     const steps = (op: (id: string) => string) => [{ key: 'order', name: '登録', kind: 'operation', operationId: op('order-create'), inputs: { customer: ref('input.customer'), password: ref('env.pw') }, assertions: [] }]
@@ -518,6 +539,25 @@ describe('証跡', () => {
     await collect()
     expect(await s.artifacts()).toMatchObject([{ status: 'available' }, { status: 'withheld', statusReason: expect.stringContaining('機密') }])
     expect(api.received.some((r) => r.path.endsWith('trace.zip'))).toBe(false)
+  })
+  it('保存先が満杯のあいだは待ち、空きができたら取り込む。24時間だめなら理由を残す', async () => {
+    api.files.set('failure.png', PNG).set('trace.zip', ZIP)
+    const s = await setupCrash()
+    const put = vi.spyOn(FileArtifactStore.prototype, 'put').mockRejectedValue(Object.assign(new Error('ENOSPC'), { code: 'ENOSPC', syscall: 'write' }))
+    onTestFinished(() => void put.mockRestore())
+    const retry = async () => { await sql(`update artifact set fetch_after = now() where fetch_after is not null and project_id = $1`, [s.p.id]); await collect() }
+    for (let i = 0; i < 5; i++) await retry()
+    expect(await s.artifacts()).toMatchObject(Array(2).fill({ status: 'pending', statusReason: expect.stringContaining('保存先に書き込めない') }))
+    put.mockRestore()
+    await retry()
+    expect(await s.artifacts()).toMatchObject(Array(2).fill({ status: 'available', statusReason: null }))
+
+    const late = await setupCrash()
+    await sql(`update artifact set created_at = now() - interval '25 hours', fetch_attempts = 2 where project_id = $1`, [late.p.id])
+    vi.spyOn(FileArtifactStore.prototype, 'put').mockRejectedValue(Object.assign(new Error('ENOSPC'), { code: 'ENOSPC', syscall: 'write' }))
+    onTestFinished(() => void vi.restoreAllMocks())
+    await collect()
+    expect((await late.artifacts())[0]!.status).toBe('unavailable')
   })
   it('取り込めなければ間隔を空けて試し、3回だめなら理由を残す。途中のファイルは残さない', async () => {
     api.files.set('trace.zip', Buffer.from('<script>alert(1)</script>'))

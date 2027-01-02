@@ -132,7 +132,7 @@ export const MAX_DEPTH = 5
 /** 展開した後の工程の数の上限 */
 export const MAX_STEPS = 500
 /** 展開できない理由。key は呼び出し元の工程 */
-export interface ExpandIssue { key: string; message: string }
+export interface ExpandIssue { key: string; message: string; /** 機密の値が、手順を見る人に見えている */ exposed?: true }
 
 /**
  * 共通手順を、呼び出した場所に展開する。中の工程は ship/confirm のように表す。
@@ -182,7 +182,7 @@ export function expand(def: Definition, procedures: ReadonlyMap<string, Procedur
   const steps = visit(def.steps, [])
   // 途中で打ち切った手順は使わせない。打ち切りが原因のほかの誤りも出さない
   if (count > MAX_STEPS) return { definition: def, issues: [{ key: '', message: tooMany }], tooLarge: true }
-  for (const key of exposed) issues.push({ key, message: '機密の入力に、固定値は使えません。手順を見る人に値が見えるためです。機密の列か、環境別の値に登録した秘密値を参照してください' })
+  for (const key of exposed) issues.push({ key, exposed: true, message: '機密の入力に、固定値は使えません。手順を見る人に値が見えるためです。機密の列か、環境別の値に登録した秘密値を参照してください' })
   return { definition: { ...def, steps }, issues }
 }
 

@@ -1,0 +1,121 @@
+# 本番を Docker だけで動かす構成。pws.sh から使う(直接 docker compose を実行しない)
+#
+#   利用者 --HTTPS--> proxy --> web --> db <-- worker --> playwright-api --> 対象システム
+#
+# web と worker は、外へ出られるネットワークにつながない。届くのは、本システムのDBと playwright-api だけ。
+# AD・IdP・別のサーバーの playwright-api を使うときだけ、ALLOW_OUTSIDE=yes で compose.outside.yaml を加える
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 512
+  logging: { driver: json-file, options: { max-size: 20m, max-file: '10' } }
+x-once: &once
+  <<: *hardened
+  restart: 'no'
+x-app: &app
+  <<: *hardened
+  image: ${PWS_IMAGE:?}
+  pull_policy: never
+  tmpfs: [/tmp]
+  mem_limit: ${APP_MEMORY:-1g}
+  # SHUTDOWN_TIMEOUT_MS(20秒)より長くする
+  stop_grace_period: 40s
+  env_file:
+    - { path: ./pws.env, format: raw }
+    - { path: ./secret/app.env, format: raw }
+  environment: &app-env
+    ARTIFACT_DIR: /var/lib/pws/artifacts
+    NODE_EXTRA_CA_CERTS: /etc/pws/ca/ca.crt
+    PORT: '8080'
+  volumes: [artifacts:/var/lib/pws/artifacts, ./ca:/etc/pws/ca:ro]
+  networks: [data, engines, front]
+  depends_on:
+    db: { condition: service_healthy }
+    seal: { condition: service_completed_successfully }
+
+services:
+  proxy:
+    <<: *hardened
+    image: ${PROXY_IMAGE:-nginxinc/nginx-unprivileged:1.28-alpine}
+    environment: { PUBLIC_URL: '${PUBLIC_URL:?}', NGINX_ENVSUBST_FILTER: ^PUBLIC_URL$$ }
+    ports:
+      - ${BIND_ADDRESS:-0.0.0.0}:${HTTP_PORT:-80}:8080
+      - ${BIND_ADDRESS:-0.0.0.0}:${HTTPS_PORT:-443}:8443
+    tmpfs: [/tmp, '/etc/nginx/conf.d:uid=101,mode=0755']
+    volumes: [./system/nginx.conf:/etc/nginx/templates/default.conf.template:ro, ./system/unavailable.html:/usr/share/nginx/html/unavailable.html:ro, tls:/etc/nginx/tls:ro]
+    networks: [public, front]
+    healthcheck: { test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8081/'], interval: 15s, timeout: 5s, retries: 3, start_period: 20s, start_interval: 1s }
+
+  web:
+    <<: *app
+    command: [node, --enable-source-maps, apps/server/dist/web.js]
+    # 1つが異常終了しても、もう1つで続ける。大勢で使うときは増やす
+    deploy: { replicas: '${WEB_REPLICAS:-2}' }
+    healthcheck: { test: [CMD, node, -e, "fetch('http://127.0.0.1:8080/readyz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"], interval: 15s, timeout: 10s, retries: 3, start_period: 60s, start_interval: 1s }
+
+  worker:
+    <<: *app
+    command: [node, --enable-source-maps, apps/server/dist/worker.js]
+    environment: { <<: *app-env, WORKER_HEALTH_PORT: '8081' }
+    networks: [data, engines]
+    healthcheck: { test: [CMD, node, -e, "fetch('http://127.0.0.1:8081/').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"], interval: 15s, timeout: 10s, retries: 3, start_period: 60s, start_interval: 1s }
+
+  # 本システム自身のDB。ホストにも外部にも公開しない
+  db:
+    <<: *hardened
+    image: ${DB_IMAGE:-postgres:16-alpine}
+    user: '70:70'
+    command: [postgres, -c, 'shared_buffers=${DB_SHARED_BUFFERS:-512MB}', -c, 'effective_cache_size=${DB_CACHE_SIZE:-1536MB}', -c, random_page_cost=1.1, -c, log_min_duration_statement=5000]
+    environment: { POSTGRES_DB: pws, POSTGRES_INITDB_ARGS: --data-checksums }
+    env_file: [{ path: ./secret/db.env, format: raw }]
+    tmpfs: ['/tmp:uid=70', '/var/run/postgresql:uid=70']
+    volumes: [db:/var/lib/postgresql/data]
+    networks: [data]
+    shm_size: 256m
+    mem_limit: ${DB_MEMORY:-3g}
+    # 書き込みを終えてから止まるのを待つ
+    stop_grace_period: 120s
+    healthcheck: { test: [CMD, pg_isready, -q, -h, 127.0.0.1, -U, postgres, -d, pws], interval: 10s, timeout: 5s, retries: 5, start_period: 60s, start_interval: 1s }
+
+  # 起動のたびに、利用者と権限 → 表の移行 → 監査の保護 の順に1回ずつ動いて終わる。何度動いても同じ結果になる
+  roles:
+    <<: *once
+    image: ${DB_IMAGE:-postgres:16-alpine}
+    user: '70:70'
+    entrypoint: [sh, -eu, /system/roles.sh]
+    env_file: [{ path: ./secret/db.env, format: raw }]
+    volumes: [./system:/system:ro]
+    networks: [data]
+    depends_on: { db: { condition: service_healthy } }
+  migrate:
+    <<: *once
+    image: ${PWS_IMAGE:?}
+    pull_policy: never
+    command: [node, apps/server/dist/migrate.js]
+    env_file: [{ path: ./secret/migrate.env, format: raw }]
+    tmpfs: [/tmp]
+    networks: [data]
+    depends_on: { roles: { condition: service_completed_successfully } }
+  seal:
+    <<: *once
+    image: ${DB_IMAGE:-postgres:16-alpine}
+    user: '70:70'
+    entrypoint: [sh, -eu, -c, 'PGPASSWORD=$$PWS_OWNER_PASSWORD exec psql -q -v ON_ERROR_STOP=1 -h db -U pws_owner -d pws -f /system/after-migrate.sql']
+    env_file: [{ path: ./secret/db.env, format: raw }]
+    volumes: [./system:/system:ro]
+    networks: [data]
+    depends_on: { migrate: { condition: service_completed_successfully } }
+
+volumes:
+  db:
+  artifacts:
+  tls:
+
+networks:
+  # proxy だけがつながる。ホストのポートを公開する
+  public:
+  front: { internal: true }
+  data: { internal: true }
+  engines: { name: '${ENGINE_NETWORK:-pws-engines}', external: true }

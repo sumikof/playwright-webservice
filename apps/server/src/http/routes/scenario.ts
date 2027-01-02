@@ -44,8 +44,8 @@ function isDeep(v: unknown): boolean {
   }
   return false
 }
-const planInput = z.object({ code: z.string().trim().regex(/^[\p{L}\p{N}_.-]{1,60}$/u, '文字、数字と _ . - を使い、60文字以内で入力してください'), name, environmentId: uuid, targetBuild: z.string().trim().max(200).nullable(), startsOn: day.nullable(), endsOn: day.nullable() })
-const plan = planInput.extend({ id: uuid, environmentName: z.string(), status: z.enum(['draft', 'active', 'closed']), version: z.number(), items: z.number(), unfrozen: z.number(), outdated: z.number() }).openapi('Plan')
+const planInput = z.object({ code: z.string().trim().regex(/^[\p{L}\p{N}_.-]{1,60}$/u, '文字、数字と _ . - を使い、60文字以内で入力してください'), name, environmentId: uuid, targetBuild: z.string().trim().max(200).nullable(), maxConcurrency: z.number().int().min(1).max(100).nullable().optional(), startsOn: day.nullable(), endsOn: day.nullable() })
+const plan = planInput.extend({ id: uuid, maxConcurrency: z.number().nullable(), environmentName: z.string(), status: z.enum(['draft', 'active', 'closed']), version: z.number(), items: z.number(), unfrozen: z.number(), outdated: z.number() }).openapi('Plan')
 const verdict = z.enum(['PASS', 'FAIL', 'ERROR', 'SKIP', 'PENDING', 'REVIEW'])
 const ratio = z.object({ n: z.number(), of: z.number() })
 const totals = z.object({
@@ -55,7 +55,7 @@ const totals = z.object({
 const planProgress = z.object({
   today: z.string(), totals, days: z.array(z.object({ day: z.string(), planned: z.number(), actual: z.number(), plannedTotal: z.number(), actualTotal: z.number() })),
   assignees: z.array(totals.extend({ id: uuid.nullable(), name: z.string() })), specs: z.array(totals.extend({ id: uuid, name: z.string(), kind: z.string() })),
-  scenarios: z.array(z.object({ specId: uuid, specName: z.string(), days: z.array(z.object({ day: z.number(), done: z.number(), of: z.number() })) })),
+  scenarios: z.array(z.object({ specId: uuid, specName: z.string(), days: z.array(z.object({ day: z.number(), done: z.number(), of: z.number() })), steps: z.array(z.object({ key: z.string(), name: z.string(), day: z.number(), done: z.number(), open: z.number(), of: z.number() })) })),
 }).openapi('PlanProgress')
 const planItem = z.object({
   caseId: uuid, specId: uuid, specCode: z.string(), specName: z.string(), version: z.number(), specKind: z.string(), caseCode: z.string(), caseName: z.string(), frozen: z.boolean(), outdated: z.boolean(), deleted: z.boolean(),
@@ -158,6 +158,10 @@ export function scenarioRoutes(app: App): void {
     const { pid, id } = c.req.valid('param')
     return c.json(await plans.changePlanItems(ctxOf(c), pid, id, c.req.valid('json')), 200)
   })
+  app.openapi(createRoute({
+    method: 'get', path: `${P}/schedule`, summary: '今日までの予定で、まだ判定の出ていない計画の対象', request: { params: projectParam, query: z.object({ mine: z.stringbool().optional().openapi({ type: 'boolean', description: 'true なら、自分の担当だけ' }), limit: z.coerce.number().int().min(1).max(1000).default(200) }) },
+    responses: ok(z.object({ items: z.array(z.object({ planId: uuid, planName: z.string(), environmentName: z.string(), caseId: uuid, caseCode: z.string(), caseName: z.string(), specName: z.string(), specKind: z.string(), plannedOn: z.string(), assignee: z.string().nullable(), mine: z.boolean(), running: z.boolean() })), total: z.number(), mine: z.number() })),
+  }), async (c) => c.json(await plans.listScheduled(ctxOf(c), c.req.valid('param').pid, c.req.valid('query')), 200))
   app.openapi(createRoute({ method: 'get', path: `${P}/assignees`, summary: '担当にできる人', request: { params: projectParam }, responses: ok(listOf(z.object({ id: uuid, name: z.string() }))) }), async (c) =>
     c.json({ items: await plans.listAssignees(ctxOf(c), c.req.valid('param').pid) }, 200))
   app.openapi(createRoute({
@@ -203,7 +207,7 @@ export function scenarioRoutes(app: App): void {
     method: 'post', path: `${P}/plans/{id}/check`, summary: '実行する前に、固定した版と環境を調べる', request: { params: param, body: body(z.object({ caseIds: z.array(uuid).min(1).max(20_000).optional(), businessDate: day.optional() })) },
     responses: ok(z.object({
       total: z.number(), executed: z.number().openapi({ description: 'この計画で、すでに実行したことのある件数' }), writes: z.array(z.object({ name: z.string(), unclassified: z.boolean() })), setup: z.array(z.object({ specId: uuid, level: z.enum(['error', 'warning']), message: z.string() })),
-      dates: z.object({ businessDays: z.array(z.string()), plannedDays: z.array(z.string()) }).nullable(), dated: z.boolean(), restored: z.number(),
+      dates: z.object({ businessDays: z.array(z.string()), plannedDays: z.array(z.string()) }).nullable(), presets: z.array(z.object({ label: z.string(), day: z.string() })), dated: z.boolean(), restored: z.number(),
     })),
   }), async (c) => {
     const { pid, id } = c.req.valid('param')

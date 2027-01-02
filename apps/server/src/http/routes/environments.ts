@@ -1,12 +1,16 @@
 import { createRoute, z } from '@hono/zod-openapi'
 import { cellValue } from '../schemas.js'
 import * as service from '../../service/environments.js'
+import * as health from '../../service/target-health.js'
 import { type App, body, ctxOf, idParam, ifMatch, listOf, name, noContent, ok, projectParam, timestamp, uuid, versionOf } from '../kit.js'
 
 const code = z.string().regex(/^[A-Za-z0-9_-]{1,40}$/, '英数字と _ - を使い、40文字以内で入力してください')
 const system = z.object({ id: uuid, code: z.string(), name: z.string(), version: z.number() }).openapi('System')
 const endpointFields = { apiBaseUrl: z.string().max(500), maxConcurrency: z.number().int().min(1).max(100), allowSensitive: z.boolean(), enabled: z.boolean() }
-const endpoint = z.object({ systemId: uuid, ...endpointFields, authSecret: z.string().nullable(), version: z.number(), lastSyncedAt: timestamp.nullable() })
+const endpoint = z.object({ systemId: uuid, ...endpointFields, authSecret: z.string().nullable(), version: z.number(), lastSyncedAt: timestamp.nullable(),
+  health: z.object({ ok: z.boolean(), message: z.string().nullable(), checkedAt: timestamp }).nullable(), builds: z.partialRecord(z.enum(health.BUILD_KINDS), z.object({ value: z.string(), observedAt: timestamp })),
+})
+const buildText = z.string().trim().max(200).optional()
 const environment = z.object({ id: uuid, name: z.string(), calendarId: uuid.nullable(), version: z.number(), endpoints: z.array(endpoint) }).openapi('Environment')
 const operationRef = z.object({ kind: z.enum(['scenario', 'query']), externalId: z.string(), summary: z.string() })
 const syncResult = z
@@ -40,6 +44,18 @@ export function environmentRoutes(app: App): void {
     async (c) => c.json(await service.createSystem(ctxOf(c), c.req.valid('param').pid, c.req.valid('json')), 200),
   )
 
+  app.openapi(
+    createRoute({
+      method: 'patch', path: `${P}/systems/{id}`, summary: '対象システムの名称の変更・保管',
+      request: { params: envParam, headers: ifMatch, body: body(z.object({ name, archived: z.boolean() }).partial()) }, responses: noContent,
+    }),
+    async (c) => {
+      const { pid, id } = c.req.valid('param')
+      await service.updateSystem(ctxOf(c), pid, id, versionOf(c.req.valid('header')), c.req.valid('json'))
+      return c.body(null, 204)
+    },
+  )
+
   app.openapi(createRoute({ method: 'get', path: `${P}/environments`, summary: '環境と接続先の一覧', request: { params: projectParam }, responses: ok(listOf(environment)) }), async (c) =>
     c.json({ items: await service.listEnvironments(ctxOf(c), c.req.valid('param').pid) }, 200),
   )
@@ -67,6 +83,27 @@ export function environmentRoutes(app: App): void {
     async (c) => {
       const { pid, id, systemId } = c.req.valid('param')
       return c.json(await service.putEndpoint(ctxOf(c), pid, id, systemId, versionOf(c.req.valid('header')), c.req.valid('json')), 200)
+    },
+  )
+  app.openapi(
+    createRoute({
+      method: 'get', path: `${P}/environments/{id}/endpoints/{systemId}/builds`, summary: '入っている版の履歴', request: { params: endpointParam },
+      responses: ok(listOf(z.object({ kind: z.enum(health.BUILD_KINDS), value: z.string(), source: z.string(), observedAt: timestamp, recordedBy: z.string().nullable() }))),
+    }),
+    async (c) => {
+      const { pid, id, systemId } = c.req.valid('param')
+      return c.json({ items: await health.listBuilds(ctxOf(c), pid, id, systemId) }, 200)
+    },
+  )
+  app.openapi(
+    createRoute({
+      method: 'put', path: `${P}/environments/{id}/endpoints/{systemId}/builds`, summary: '入っている版の記録（system: 対象システム、db: DB構成、api: playwright-api とシナリオ）。省いたものは変えない',
+      request: { params: endpointParam, body: body(z.strictObject({ system: buildText, db: buildText, api: buildText })) }, responses: noContent,
+    }),
+    async (c) => {
+      const { pid, id, systemId } = c.req.valid('param')
+      await health.recordBuilds(ctxOf(c), pid, id, systemId, c.req.valid('json'))
+      return c.body(null, 204)
     },
   )
   app.openapi(

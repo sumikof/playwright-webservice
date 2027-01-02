@@ -15,5 +15,6 @@ export default tseslint.config(
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_', ignoreRestSiblings: true }],
     },
   },
+  { files: ['deploy/**/*.mjs'], languageOptions: { globals: { fetch: "readonly", Buffer: "readonly", process: 'readonly', console: 'readonly' } } },
   { files: ['apps/web/**/*.{ts,tsx}'], ...reactHooks.configs.flat.recommended },
 )

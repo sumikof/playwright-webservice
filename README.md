@@ -34,6 +34,10 @@
 
 | 文書 | 内容 |
 |---|---|
+| [利用の手引き](docs/manual/README.md) | 担当者・設計者・管理者 |
+| [Docker で本番を動かす手順](docs/operations/docker.md) | 設置、起動、バックアップ、復元、更新 |
+| [実環境での確認表](docs/operations/real-environment-check.md) | 環境が用意できたときに行う確認 |
+| [Phase 5 完了報告](docs/phase-5/report.md) | 総合検証の結果、確認のお願い |
 | [Phase 0 完了報告](docs/phase-0/report.md) | 実施内容、結果、確認のお願い |
 | [Phase 1 完了報告](docs/phase-1/report.md) | 結合テストの実施内容、結果、確認のお願い |
 | [未解決事項](docs/open-issues.md) | 判断が必要な項目と選択肢、リスク |
@@ -53,6 +57,6 @@
 
 ## 開発状況
 
-2027-01-01 時点：Phase 0（基本設計）、Phase 1（結合テスト）、Phase 2（業務シナリオ）、Phase 3（設計と品質）、Phase 4（企業利用・外部連携、[報告](docs/phase-4/report.md)）の実装を終え、`test` に統合した。残りは Phase 5（総合検証）。実際の AD・IdP・OpenShift・Oracle・Excel での確認は済んでいない（[未解決事項](docs/open-issues.md)、[進捗](docs/progress.md)）。起動方法は [開発環境の構築と運用](docs/operations/development.md) を参照。
+2027-01-02 時点：Phase 0〜5 の実装と検証を終え、`test` に統合した。`main` への統合は、利用者の承認を得てから行う。確定要求のうち4つは実装していない（[Q-17](docs/open-issues.md)）。実際の AD・IdP・Oracle・Excel・業務システムでの確認は済んでいない（[確認表](docs/operations/real-environment-check.md)）。
 
 開発時は `test` を統合ブランチとして使用し、Phase別ブランチで開発・検証、全Phaseの受入後に正式リリースを `main` に統合する方針です。既存 playwright-api の改修は別Issue/PRで管理します。

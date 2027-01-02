@@ -59,7 +59,7 @@ export function Members({ projectId, onChanged }: { projectId: string; onChanged
         </ul>
       )}
       <table className="list">
-        <thead><tr><th>名前</th><th>利用者名</th><th>役割</th><th /></tr></thead>
+        <thead><tr><th>名前</th><th>利用者名</th><th>役割</th><th><span className="sr-only">操作</span></th></tr></thead>
         <tbody>
           {data?.items.map((m) => (
             <tr key={`${m.userId}${m.viaGroup}`}>

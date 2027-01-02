@@ -49,7 +49,7 @@ export function Audit({ projectId }: { projectId?: string }): ReactNode {
       </div>
       <ErrorNote error={failure ?? error} />
       <table className="list">
-        <thead><tr><th>日時</th><th>操作した人</th><th>経路</th><th>操作</th><th>対象</th>{!projectId && <th>プロジェクト</th>}<th>結果</th><th /></tr></thead>
+        <thead><tr><th>日時</th><th>操作した人</th><th>経路</th><th>操作</th><th>対象</th>{!projectId && <th>プロジェクト</th>}<th>結果</th><th><span className="sr-only">操作</span></th></tr></thead>
         <tbody>
           {items.map((e) => <Fragment key={e.id}>
             <tr>

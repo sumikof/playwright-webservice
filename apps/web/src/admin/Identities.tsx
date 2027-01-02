@@ -36,7 +36,7 @@ export function PendingPeople({ methods, users, onChanged }: { methods: Methods 
       <p className="muted">社内の認証は通りましたが、このシステムの利用者になっていない人です。利用者にするまで入れません。すでに利用者がいる人は、その利用者に結び付けると、所属と履歴を引き継ぎます。</p>
       <ErrorNote error={failure ?? error} />
       <table className="list">
-        <thead><tr><th>名前</th><th>ログインの方法</th><th>アカウント</th><th>メール</th><th>最後に試した日時</th><th /></tr></thead>
+        <thead><tr><th>名前</th><th>ログインの方法</th><th>アカウント</th><th>メール</th><th>最後に試した日時</th><th><span className="sr-only">操作</span></th></tr></thead>
         <tbody>
           {data?.items.map((p) => (
             <tr key={p.id}>

@@ -120,7 +120,7 @@
 | GET | `…/environments/{id}/state` | V | 業務日付とバッチの現在の状態、取得の方法 |
 | PUT DELETE | `…/environments/{id}/state/source` | A | 取得の方法（名前付きクエリ、または手動登録・通知） |
 | POST | `…/environments/{id}/state` `/state/refresh` | E | 手動の登録（トークン可）、今すぐ取得 |
-| POST | `…/environments/{id}/signals/{key}` | E | 外部通知の受信（トークン可）。`dedupeKey` が同じ二度目は無視 |
+| POST | `…/environments/{id}/signals/{key}` | E | 外部通知の受信（トークン可）。`dedupeKey` が同じ二度目は無視。環境ごとに1分600件を超えると 429 |
 | GET | `…/environments/{id}/signals` | V | 最近の通知 |
 | GET POST | `…/tokens` `…/tokens/{id}/revoke` | V | 自分のトークンの発行・一覧・失効。管理者は全員の分を扱う。`scope` は `notify` か `api`。本文は発行の応答でだけ返す |
 | POST | `…/batches/{id}/pause` `/resume`、`…/attempts/{id}/pause` `/resume` | E | 中断・再開。バックアップから復元した実行の再開には `confirmedRestored` が必要で、APIトークンではできない |

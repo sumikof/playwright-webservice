@@ -2,6 +2,7 @@ import { CSV_MASK, type CellValue, formatCell, UNSET, type Values } from '@pws/s
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { api, ApiError } from '../api'
 import { ErrorNote } from '../form'
+import { decode } from '../table/csv'
 import type { TableStore } from '../table/store'
 import type { TableActions, TableColumn } from '../table/TableEditor'
 import { toCells } from './api'
@@ -15,13 +16,6 @@ interface Plan {
 type State = CaseRow['state']
 const SHOWN = 200
 
-/** 日本語版 Excel の「CSV（コンマ区切り）」は Shift_JIS で保存される */
-function decode(bytes: ArrayBuffer): { text: string; encoding: string } {
-  for (const [label, encoding] of [['utf-8', 'UTF-8'], ['shift_jis', 'Shift_JIS']] as const) {
-    try { return { text: new TextDecoder(label, { fatal: true }).decode(bytes), encoding } } catch { /* 次の文字コードを試す */ }
-  }
-  throw new Error('文字コードを読み取れません。UTF-8 か Shift_JIS の CSV を選んでください')
-}
 /** 指定のあった項目だけをセルにする */
 const cellsOf = (f: Fields): Record<string, CellValue> => {
   const full = toCells({ id: '', version: 0, code: f.code ?? '', name: f.name ?? '', note: f.note ?? '', tags: f.tags ?? [], values: {} })

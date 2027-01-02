@@ -1,12 +1,14 @@
 import { type BlankPolicy, type CellIssue, type ColumnRule, formatCell, parseCell, UNSET, validateCell } from '@pws/shared'
 import { type ReactNode, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ApiError } from '../api'
+import { ApiError, messageOf } from '../api'
 import { ErrorNote } from '../form'
 import { type CellEdit, DataGrid, type GridColumn, type GridHandle } from '../grid/DataGrid'
 import { planPaste } from '../grid/clipboard'
 import type { Rect } from '../grid/geometry'
 import { useUnsaved } from '../leave'
 import { usePersisted } from '../persist'
+import { decode, planTableCsv, tableToCsv } from './csv'
+import { type Sort, sortRows } from './sort'
 import { ColumnPanel, type ColumnSetting } from './ColumnPanel'
 import { ConflictDialog, type RowConflict } from './ConflictDialog'
 import { type Cells, type CellChange, type Pending, sameCells, type TableRow, type TableStore } from './store'
@@ -18,6 +20,8 @@ export interface TableColumn<S> {
   rule: ColumnRule
   tone?: 'input' | 'expected' | undefined
   frozen?: boolean
+  /** CSVに値を出さない */
+  sensitive?: boolean | undefined
   render?: (row: TableRow<S>) => ReactNode
   text?: (row: TableRow<S>) => string
 }
@@ -60,6 +64,10 @@ export interface TableEditorProps<S> {
   onSaved?: () => void
   copyCells?: (cells: Cells) => Cells
   onActive: (id: string | undefined) => void
+  /** CSVの入出力。keys は、同じ行かどうかを見分ける列 */
+  csv?: { keys: readonly string[] }
+  /** 開いたときの検索の言葉 */
+  initialQuery?: string | undefined
   filters?: { key: string; label: string; match: (row: TableRow<S>) => boolean }[]
   actions?: (a: TableActions) => ReactNode
   tools?: (a: TableActions) => ReactNode
@@ -78,7 +86,8 @@ export function TableEditor<S>(props: TableEditorProps<S>): ReactNode {
     const all = [...known, ...defaults.filter((d) => !known.some((s) => s.key === d.key))]
     return all.some((s) => !s.hidden) ? all : defaults
   }, [stored, defaults, defOf])
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(props.initialQuery ?? '')
+  const [sort, setSort] = useState<Sort>()
   const [filter, setFilter] = useState('all')
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set())
   const [selection, setSelection] = useState<{ rect: Rect; row: number }>({ rect: { top: 0, left: 0, bottom: 0, right: 0 }, row: 0 })
@@ -108,10 +117,16 @@ export function TableEditor<S>(props: TableEditorProps<S>): ReactNode {
   const filtered = q !== '' || filter !== 'all'
   const matches = (r: TableRow<S>): boolean => match(r) && (q === '' || Object.values(r.cells).some((v) => formatCell(v, { type: 'text', plain: true }).toLowerCase().includes(q)))
   const [refilter, setRefilter] = useState(0)
-  const condition = `${filter} ${refilter} ${loading ? rows.length : ''} ${q}`
-  const [applied, setApplied] = useState<{ condition: string; excluded: ReadonlySet<string> }>({ condition, excluded: new Set() })
-  if (applied.condition !== condition) setApplied({ condition, excluded: new Set(filtered ? rows.filter((r) => !matches(r)).map((r) => r.id) : []) })
-  const view = useMemo(() => (applied.excluded.size === 0 ? rows : rows.filter((r) => !applied.excluded.has(r.id))), [rows, applied])
+  const sorted = sort && defOf.get(sort.key) ? sort : undefined
+  const condition = `${sorted ? `${sorted.key}/${sorted.desc}` : ''} ${filter} ${refilter} ${loading ? rows.length : ''} ${q}`
+  const [applied, setApplied] = useState<{ condition: string; excluded: ReadonlySet<string>; /** 並べ替えた後の位置 */ order?: ReadonlyMap<string, number> }>({ condition: props.initialQuery ? '' : condition, excluded: new Set() })
+  if (applied.condition !== condition) setApplied({ condition, excluded: new Set(filtered ? rows.filter((r) => !matches(r)).map((r) => r.id) : []), ...(sorted && { order: new Map(sortRows(rows, defOf.get(sorted.key)!, sorted.desc).map((id, i) => [id, i])) }) })
+  const view = useMemo(() => {
+    const shown = applied.excluded.size === 0 ? rows : rows.filter((r) => !applied.excluded.has(r.id))
+    const { order } = applied
+    // 並べた後に足した行は、最後に置く。編集しても、並べ直すまで動かさない
+    return order ? shown.toSorted((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity) || 0) : shown
+  }, [rows, applied])
   const outdated = filtered && rows.some((r) => matches(r) === applied.excluded.has(r.id))
 
   const onSelectionChange = useCallback((rect: Rect, active: { row: number }) => {
@@ -223,7 +238,23 @@ export function TableEditor<S>(props: TableEditorProps<S>): ReactNode {
   }
   const addRow = (): void => {
     const at = rows.findIndex((r) => r.id === activeId)
-    store.edit('行の追加', [], { index: at < 0 ? rows.length : at + 1, rows: [store.newRow()] })
+    store.edit('行の追加', [], { index: at < 0 || sorted ? rows.length : at + 1, rows: [store.newRow()] })
+  }
+  const csvInput = useRef<HTMLInputElement>(null)
+  const exportCsv = (): void => {
+    const url = URL.createObjectURL(new Blob([tableToCsv(defs, rows)], { type: 'text/csv' }))
+    Object.assign(document.createElement('a'), { href: url, download: `${name.replaceAll(/[\\/:*?"<>|]/g, '_')}.csv` }).click()
+    setTimeout(() => URL.revokeObjectURL(url), 10_000)
+  }
+  const importCsv = async (file: File): Promise<void> => {
+    try {
+      const p = planTableCsv(decode(await file.arrayBuffer()).text, defs, rows, props.csv!.keys)
+      const added = p.added.map((c) => store.newRow(c))
+      if (added.length + p.changes.length > 0) store.edit('CSVの取り込み', p.changes, { index: rows.length, rows: added })
+      setNotice({ tone: p.masked > 0 ? 'warn' : 'info', text: added.length + p.updated === 0 ? 'CSVの内容は、表と同じです' : `CSVから、追加 ${added.length.toLocaleString()}行、変更 ${p.updated.toLocaleString()}行を表に反映しました（変更なし ${p.unchanged.toLocaleString()}行）。確かめて保存してください。元に戻すこともできます${p.masked > 0 ? `。追加する行の機密の値${p.masked.toLocaleString()}件は伏せられているため、未設定です` : ''}` })
+    } catch (err) {
+      setNotice({ text: `CSVを取り込めません。${messageOf(err)}。何も変更していません`, tone: 'warn' })
+    }
   }
   const applyFill = (): void => {
     const { rect } = selection
@@ -260,6 +291,12 @@ export function TableEditor<S>(props: TableEditorProps<S>): ReactNode {
           {allFilters.map((f) => <button key={f.key} aria-pressed={filter === f.key} onClick={() => setFilter(f.key)}>{f.label}</button>)}
         </div>
         <span className="sep" />
+        <label className="inline">並べ替え
+          <select value={sorted?.key ?? ''} onChange={(e) => setSort(e.target.value ? { key: e.target.value, desc: sort?.desc ?? false } : undefined)}>
+            <option value="">元の順</option>{defs.map((d) => <option key={d.key} value={d.key}>{d.title}</option>)}
+          </select>
+        </label>
+        {sorted && <button aria-label={sorted.desc ? '昇順にする' : '降順にする'} title={sorted.desc ? '大きい順・後ろから。押すと昇順' : '小さい順・前から。押すと降順'} onClick={() => setSort({ ...sorted, desc: !sorted.desc })}>{sorted.desc ? '▼ 降順' : '▲ 昇順'}</button>}
         {canEdit && <>
           <form className="fill" onSubmit={(e) => { e.preventDefault(); applyFill() }}>
             <input value={fill} onChange={(e) => setFill(e.target.value)} placeholder="一括入力する値" aria-label="一括入力する値" />
@@ -272,6 +309,9 @@ export function TableEditor<S>(props: TableEditorProps<S>): ReactNode {
           </label>
         </>}
         <button aria-expanded={showColumns} onClick={() => setShowColumns((v) => !v)}>表示する列…</button>
+        {props.csv && <button disabled={!!loading} onClick={exportCsv}>CSV出力</button>}
+        {props.csv && canEdit && <button disabled={!!loading} title="CSVの内容を表に反映します。保存するまでは、元に戻せます" onClick={() => csvInput.current?.click()}>CSV取込…</button>}
+        {props.csv && <input ref={csvInput} type="file" accept=".csv,text/csv" hidden aria-label="取り込むCSV" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void importCsv(f) }} />}
         {showColumns && <ColumnPanel settings={settings} titles={new Map(defs.map((d) => [d.key, d.title]))} onChange={setStored} onReset={() => setStored(defaults)} onClose={() => setShowColumns(false)} />}
       </div>
       <ErrorNote error={failure} />
@@ -292,6 +332,7 @@ export function TableEditor<S>(props: TableEditorProps<S>): ReactNode {
       </div>
       <div className="status">
         {loading ? <span role="progressbar">{loading}</span> : <span>{filtered ? `${view.length.toLocaleString()} / ${rows.length.toLocaleString()}件を表示` : `${rows.length.toLocaleString()}件`}</span>}
+        {sorted && <button onClick={() => setRefilter((n) => n + 1)} title="編集した値や、追加した行を含めて並べ直します">並べ直す</button>}
         {outdated && <button onClick={() => setRefilter((n) => n + 1)} title="編集や実行の結果、条件に合わなくなった行・合うようになった行があります">絞り込みを更新</button>}
         <span>{existing.size > 0 ? `チェック ${existing.size.toLocaleString()}件${hiddenTargets ? `（うち${hiddenTargets.toLocaleString()}件は絞り込みで非表示）` : ''}` : `選択 ${rect.bottom - rect.top + 1}行 × ${rect.right - rect.left + 1}列`}</span>
         {canEdit && <span className="push hint">F2 編集　Ctrl+Enter 範囲入力　Ctrl+D 下へコピー　Shift+Space 行チェック</span>}

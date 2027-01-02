@@ -1,5 +1,6 @@
 import { createRoute, z } from '@hono/zod-openapi'
 import type { Context } from 'hono'
+import { requireRole } from '../../service/context.js'
 import { AppError, type Issue } from '../../service/errors.js'
 import { type Bundle, bundleSchema, SECTIONS } from '../../service/transfer/bundle.js'
 import { openEvidenceZip, summarizeEvidence } from '../../service/transfer/evidence.js'
@@ -65,6 +66,9 @@ export function transferRoutes(app: App): void {
     responses: ok(z.object({ id: uuid, expiresAt: timestamp, summary })),
   }), async (c) => {
     const { pid } = c.req.valid('param')
+    // 本文の読み取りと解析は重いため、取り込めない人には行わない
+    const { db, actor } = ctxOf(c)
+    await requireRole(db, actor, pid, 'designer')
     if (c.req.header('content-type')?.startsWith('application/json')) {
       const raw: unknown = await c.req.json().catch(() => { throw new AppError('VALIDATION_FAILED', 'JSON として読み取れません') })
       return c.json(await previewImport(ctxOf(c), pid, 'json', parseBundle(raw), []), 200)

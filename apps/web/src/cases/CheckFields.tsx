@@ -170,7 +170,7 @@ function RowsEditor({ projectId, label: p, rule, sources, onChange, head }: Comm
       {from === 'output' && <BindingField {...common} want={['table']} label={`${p}期待の明細`} value={source as Binding} onChange={(b) => b && onChange(withColumns({ ...rule, expected: b }, sources.find((s) => b.from === 'ref' && s.path === b.path)?.columns ?? []))} />}
     </div>
     <table className="list nested">
-      <thead><tr><th>実測の列</th>{source.from !== 'table' && <th>期待の列</th>}<th title="この列の値が同じ行どうしを比べます">対応付け</th><th>比べ方</th><th /></tr></thead>
+      <thead><tr><th>実測の列</th>{source.from !== 'table' && <th>期待の列</th>}<th title="この列の値が同じ行どうしを比べます">対応付け</th><th>比べ方</th><th><span className="sr-only">操作</span></th></tr></thead>
       <tbody>{rule.columns.map((c, i) => <tr key={i}>
         <td>{column(`${p}${i + 1}列目の実測の列`, c.actual, actual, (v) => setColumn(i, { actual: v }))}</td>
         {source.from !== 'table' && <td>{column(`${p}${i + 1}列目の期待の列`, c.expected, names, (v) => setColumn(i, { expected: v }))}</td>}
@@ -185,7 +185,7 @@ function RowsEditor({ projectId, label: p, rule, sources, onChange, head }: Comm
       <label className="check"><input type="checkbox" checked={!!rule.allowExtra} onChange={(e) => onChange({ ...rule, allowExtra: e.target.checked || undefined })} />期待にない行があってもよい</label>
     </div>
     {source.from === 'table' && <>
-      <table className="list nested"><thead><tr><th />{rule.columns.map((c) => <th key={c.expected}>{c.expected}</th>)}<th /></tr></thead>
+      <table className="list nested"><thead><tr><th><span className="sr-only">行</span></th>{rule.columns.map((c) => <th key={c.expected}>{c.expected}</th>)}<th><span className="sr-only">操作</span></th></tr></thead>
         <tbody>{source.rows.map((r, i) => <tr key={i}><td className="num">{i + 1}</td>
           {rule.columns.map((c) => <td key={c.expected}><BindingField {...common} type={typeOf(actual.find((a) => a.path === c.actual)?.type)} label={`${p}期待の${i + 1}行目の${c.expected}`} value={r[c.expected]} onChange={(b) => b && onChange({ ...rule, expected: { ...source, rows: source.rows.map((x, k) => (k === i ? { ...x, [c.expected]: b } : x)) } })} /></td>)}
           <td><button type="button" aria-label={`${p}期待の${i + 1}行目を削除`} disabled={source.rows.length === 1} onClick={() => onChange({ ...rule, expected: { ...source, rows: source.rows.filter((_, k) => k !== i) } })}>削除</button></td></tr>)}</tbody></table>

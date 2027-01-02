@@ -1,11 +1,13 @@
-import { type Binding, CALC_ARGS, type Calendar, parseBusinessDate, parseCell, shiftBusinessDay } from '@pws/shared'
+import { type Binding, CALC_ARGS, type Calendar, parseBusinessDate, parseCell, shiftBusinessDay, CALENDAR_FNS, fiscalYearEnd, lastBusinessDay, monthEnd } from '@pws/shared'
 import { compareDecimal, type Decimal, divide, formatDecimal, multiply, normalize, parseDecimal, plus } from './decimal.js'
 import type { Resolved, Value } from './scope.js'
 
 type Calc = Extract<Binding, { from: 'calc' }>
 type Given = Exclude<Value, { k: 'unset' | 'invalid' }>
-const NAMES: Record<Calc['fn'], string> = { add: '足し算', sub: '引き算', mul: '掛け算', div: '割り算', sum: '合計', min: '最小', max: '最大', length: '件数・文字数', addBusinessDays: '営業日の加算' }
+const NAMES: Record<Calc['fn'], string> = { add: '足し算', sub: '引き算', mul: '掛け算', div: '割り算', sum: '合計', min: '最小', max: '最大', length: '件数・文字数', addBusinessDays: '営業日の加算', monthEnd: '月末日', monthEndBusinessDay: '月末営業日', fiscalYearEnd: '年度末日', fiscalYearEndBusinessDay: '年度末営業日' }
 const MAX_DIGITS = 200
+/** 日付と、ずらす数を受け取る */
+const DATE_FNS: ReadonlySet<string> = new Set([...CALENDAR_FNS, 'monthEnd', 'fiscalYearEnd'])
 
 const missing = (message: string): Resolved => ({ state: 'missing', message })
 const number = (v: unknown): Decimal | undefined => {
@@ -36,14 +38,16 @@ export function calculate(b: Calc, resolve: (b: Binding) => Resolved, calendar: 
   const raw = values.map((v) => (v as Extract<Given, { v: unknown }>).v)
 
   if (b.fn === 'length') return Array.isArray(raw[0]) ? ok({ k: 'number', v: String(raw[0].length) }) : typeof raw[0] === 'object' ? missing('件数を数えられるのは、明細と文字だけです') : ok({ k: 'number', v: String([...String(raw[0])].length) })
-  if (b.fn === 'addBusinessDays') {
+  if (DATE_FNS.has(b.fn)) {
     const [day, n] = [parseBusinessDate(raw[0]), number(raw[1])]
-    if (!day) return missing('営業日の加算の元になる値を、日付として読めません')
-    if (!n || n.s > 0 || Math.abs(Number(n.n)) > 1000) return missing('加える営業日数は、-1000〜1000の整数にしてください')
+    if (!day) return missing(`${NAMES[b.fn]}の元になる値を、日付として読めません`)
+    if (!n || n.s > 0 || Math.abs(Number(n.n)) > 1000) return missing(b.fn === 'addBusinessDays' ? '加える営業日数は、-1000〜1000の整数にしてください' : `${NAMES[b.fn]}をずらす数は、-1000〜1000の整数にしてください`)
+    const end = b.fn === 'addBusinessDays' ? day : b.fn.startsWith('month') ? monthEnd(day, Number(n.n)) : fiscalYearEnd(day, Number(n.n))
+    if (!CALENDAR_FNS.includes(b.fn)) return ok({ k: 'date', v: end })
     if (calendar === undefined) return { state: 'deferred' }
     if (calendar === null) return missing('営業日を計算できません。「環境」で営業日カレンダーを設定してください')
     try {
-      return ok({ k: 'date', v: shiftBusinessDay(calendar, day, Number(n.n)) })
+      return ok({ k: 'date', v: b.fn === 'addBusinessDays' ? shiftBusinessDay(calendar, day, Number(n.n)) : lastBusinessDay(calendar, end) })
     } catch (err) {
       if (err instanceof RangeError) return missing(err.message)
       throw err

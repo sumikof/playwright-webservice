@@ -65,7 +65,7 @@ function EnvironmentState({ projectId, env, calendars, queries, role, onChanged 
       <label>営業日カレンダー <select aria-label="営業日カレンダー" disabled={!admin} value={env.calendarId ?? ''} onChange={(e) => { setFailure(undefined); api('PATCH', path, { version: env.version, body: { calendarId: e.target.value || null } }).then(onChanged, setFailure) }}><option value="">使わない（毎日を営業日とする）</option>{calendars.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
     </div>
     <table className="list" aria-label="環境の状態">
-      <thead><tr><th>対象</th><th>知る方法</th><th>最新の状態</th><th>確認した日時</th><th /></tr></thead>
+      <thead><tr><th>対象</th><th>知る方法</th><th>最新の状態</th><th>確認した日時</th><th><span className="sr-only">操作</span></th></tr></thead>
       <tbody>{rows.map((s) => {
         const o = latest(s)
         const name = s.kind === 'batch' ? s.key : '業務日付'
@@ -151,7 +151,7 @@ function Calendars({ base, calendars, admin, onChanged }: { base: string; calend
       <p className="muted">D+1、D+2 が何日になるかを決めます。変えても、動いている実行の日付は変わりません。</p>
       <ErrorNote error={error} />
       <table className="list">
-        <thead><tr><th>名前</th><th>休みの曜日</th><th>例外の日</th><th /></tr></thead>
+        <thead><tr><th>名前</th><th>休みの曜日</th><th>例外の日</th><th><span className="sr-only">操作</span></th></tr></thead>
         <tbody>
           {calendars.map((c) => <tr key={c.id}><td>{c.name}</td><td>{c.closedWeekdays.map((d) => WEEK[d]).join('・') || 'なし'}</td><td>{c.exceptions.length.toLocaleString()}日</td><td className="actions">{admin && <><button aria-label={`${c.name}を編集`} onClick={() => setEditing(c)}>編集</button><button aria-label={`${c.name}を削除`} onClick={() => { if (confirm(`${c.name} を削除しますか？`)) { setError(undefined); api('DELETE', `${base}/calendars/${c.id}`, { version: c.version }).then(onChanged, setError) } }}>削除</button></>}</td></tr>)}
           {calendars.length === 0 && <tr><td colSpan={4} className="muted">まだありません</td></tr>}

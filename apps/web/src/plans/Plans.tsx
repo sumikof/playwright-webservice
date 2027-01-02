@@ -4,7 +4,7 @@ import { api, ApiError, messageOf } from '../api'
 import { RecordSelected } from '../cases/Records'
 import { AttemptResult, RESTORED } from '../cases/ResultPanel'
 import { useRunEvents } from '../cases/runEvents'
-import { type Dates, StartDate, useStartCheck } from '../cases/startCheck'
+import { type Dates, type Preset, StartDate, useStartCheck } from '../cases/startCheck'
 import { ErrorNote, Field, Form, type Values } from '../form'
 import { type TableRow, TableStore } from '../table/store'
 import { type TableActions, type TableColumn, TableEditor } from '../table/TableEditor'
@@ -78,7 +78,7 @@ function PlanDialog({ base, environments, plan, onClose, onDone }: { base: strin
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => ref.current?.showModal(), [])
   const title = plan ? '計画の設定' : '計画の作成'
-  const input = (v: Values) => ({ code: v.code, name: v.name, targetBuild: v.targetBuild || null, startsOn: v.startsOn || null, endsOn: v.endsOn || null, ...(v.environmentId && { environmentId: v.environmentId }) })
+  const input = (v: Values) => ({ code: v.code, name: v.name, targetBuild: v.targetBuild || null, maxConcurrency: v.maxConcurrency ? Number(v.maxConcurrency) : null, startsOn: v.startsOn || null, endsOn: v.endsOn || null, ...(v.environmentId && { environmentId: v.environmentId }) })
   return (
     <dialog ref={ref} className="dialog" aria-label={title} onCancel={onClose}>
       <h2>{title}</h2>
@@ -91,6 +91,7 @@ function PlanDialog({ base, environments, plan, onClose, onDone }: { base: strin
           <Field label="名称" issue={issue('name')}>{(p) => <input {...p} name="name" defaultValue={plan?.name} required />}</Field>
           <Field label="環境" hint={plan && plan.status !== 'draft' ? '開始した計画の環境は変えられません' : ''} issue={issue('environmentId')}>{(p) => <select {...p} name="environmentId" defaultValue={plan?.environmentId} disabled={!!plan && plan.status !== 'draft'} required>{environments.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}</select>}</Field>
           <Field label="対象のビルド" issue={issue('targetBuild')}>{(p) => <input {...p} name="targetBuild" defaultValue={plan?.targetBuild ?? ''} />}</Field>
+          <Field label="同時に動かす操作の数" hint="空欄なら、接続先ごとの上限だけで決まります" issue={issue('maxConcurrency')}>{(p) => <input {...p} name="maxConcurrency" type="number" min={1} max={100} defaultValue={plan?.maxConcurrency ?? ''} />}</Field>
           <Field label="開始日" issue={issue('startsOn')}>{(p) => <input {...p} name="startsOn" type="date" defaultValue={plan?.startsOn ?? ''} />}</Field>
           <Field label="終了日" issue={issue('endsOn')}>{(p) => <input {...p} name="endsOn" type="date" defaultValue={plan?.endsOn ?? ''} />}</Field>
         </>}
@@ -108,12 +109,14 @@ function PlanItems({ projectId, role, rowHeight, tick, plan, canEdit, onChanged,
   const [activeId, setActiveId] = useState<string>()
   const [adding, setAdding] = useState<'spec' | 'suite'>()
   const [tab, setTab] = useState<'items' | 'progress' | 'coverage'>('items')
+  /** 集計から移ってきたときの、検索の言葉 */
+  const [word, setWord] = useState('')
   const loaded = useRef('')
   useEffect(() => {
     if (!data) return
     const cell = (v: string): CellValue => (v === '' ? UNSET : { k: 'text', v })
-    const ids = data.items.map((i) => i.caseId).join()
-    if (loaded.current !== ids ) store.replace(data.items.map((i) => ({ id: i.caseId, version: 1, cells: { code: cell(i.caseCode), name: cell(i.caseName), spec: cell(i.specName) }, state: i })))
+    const ids = data.items.map((i) => `${i.caseId}/${i.assigneeActive ? i.assignee ?? '' : ''}`).join()
+    if (loaded.current !== ids) store.replace(data.items.map((i) => ({ id: i.caseId, version: 1, cells: { code: cell(i.caseCode), name: cell(i.caseName), spec: cell(i.specName), assignee: cell(i.assigneeActive ? i.assignee ?? '' : '') }, state: i })))
     else store.setStates(new Map(data.items.map((i) => [i.caseId, i])))
     loaded.current = ids
   }, [data, store])
@@ -121,8 +124,8 @@ function PlanItems({ projectId, role, rowHeight, tick, plan, canEdit, onChanged,
   const active = rows.find((r) => r.id === activeId)
   const changed = (): void => { onChanged(); reload() }
   if (error && !data) return <Panes center={<ErrorNote error={error} />} />
-  const tabs = <div className="tabs" role="tablist" aria-label="計画の内容">{([['items', '対象'], ['progress', '進捗'], ['coverage', '網羅性']] as const).map(([k, label]) => <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>{label}</button>)}</div>
-  if (tab === 'progress') return <PlanProgress {...{ base, tick, tabs }} />
+  const tabs = <div className="tabs" role="tablist" aria-label="計画の内容">{([['items', '対象'], ['progress', '進捗'], ['coverage', '網羅性']] as const).map(([k, label]) => <button key={k} role="tab" aria-selected={tab === k} onClick={() => { setWord(''); setTab(k) }}>{label}</button>)}</div>
+  if (tab === 'progress') return <PlanProgress {...{ base, tick, tabs }} onPick={(word) => { setWord(word); setTab('items') }} />
   if (tab === 'coverage') return <Coverage projectId={projectId} planId={plan.id} tabs={tabs} />
   const add = async (body: object): Promise<void> => { await api('POST', `${base}/items/batchUpdate`, { body }); setAdding(undefined); changed() }
   return (
@@ -130,7 +133,7 @@ function PlanItems({ projectId, role, rowHeight, tick, plan, canEdit, onChanged,
       center={<>
         {tabs}
         <TableEditor
-          {...{ store, rowHeight }} columns={COLUMNS} name={plan.name} settingsKey="columns.plan" filters={FILTERS} canEdit={false} loading={data ? undefined : '読み込み中'} empty={canEdit ? '「仕様を追加」「スイートを追加」か、ケースの表の「計画に追加」で、対象を加えてください' : '対象がまだありません'}
+          {...{ store, rowHeight }} initialQuery={word} columns={COLUMNS} name={plan.name} settingsKey="columns.plan" filters={FILTERS} canEdit={false} loading={data ? undefined : '読み込み中'} empty={canEdit ? '「仕様を追加」「スイートを追加」か、ケースの表の「計画に追加」で、対象を加えてください' : '対象がまだありません'}
           onSave={() => Promise.resolve({})} readConflicts={() => []} onActive={setActiveId}
           actions={(a) => <><PlanActions {...{ projectId, base, plan, role, canEdit, rows, onEdit }} actions={a} onAdd={setAdding} onChanged={changed} />{hasRole(role, 'executor') && <RecordSelected projectId={projectId} actions={a} attemptOf={(id) => rows.find((r) => r.id === id)?.state.attemptId} onDone={changed} />}</>}
         />
@@ -201,7 +204,7 @@ function PlanActions({ projectId, base, plan, role, canEdit, rows, actions: { ta
   const canRun = hasRole(role, 'executor') && plan.status === 'active'
   return <>
     <span className={`st st-${{ draft: 'BLOCKED', active: 'RUNNING', closed: 'COMPLETED' }[plan.status]}`}>{STATUS[plan.status]}</span>
-    <span className="muted">{plan.environmentName}{plan.targetBuild && `　${plan.targetBuild}`}{(plan.startsOn || plan.endsOn) && `　${plan.startsOn ?? ''}〜${plan.endsOn ?? ''}`}</span>
+    <span className="muted">{plan.environmentName}{plan.targetBuild && `　${plan.targetBuild}`}{plan.maxConcurrency && `　同時 ${plan.maxConcurrency}件まで`}{(plan.startsOn || plan.endsOn) && `　${plan.startsOn ?? ''}〜${plan.endsOn ?? ''}`}</span>
     {canRun && <>
       <button className="run" disabled={busy || chosen.length === 0} onClick={() => void ask(chosen)}>▶ 実行（{chosen.length.toLocaleString()}件）</button>
       <button disabled={busy || runnable.length === 0} onClick={() => void ask(runnable.map((r) => r.id))}>すべて実行</button>
@@ -221,7 +224,7 @@ function PlanActions({ projectId, base, plan, role, canEdit, rows, actions: { ta
   </>
 }
 
-interface PlanCheck { total: number; executed: number; writes: { name: string; unclassified: boolean }[]; setup: { specId: string; level: 'error' | 'warning'; message: string }[]; dates: Dates | null; dated: boolean; restored: number }
+interface PlanCheck { total: number; executed: number; writes: { name: string; unclassified: boolean }[]; setup: { specId: string; level: 'error' | 'warning'; message: string }[]; dates: Dates | null; presets: Preset[]; dated: boolean; restored: number }
 /** 計画の実行の確認。固定した版で使う操作と、二重に登録するおそれ、開始日を示す */
 function PlanStart({ plan, first, count, inspect, onStart, onClose }: { plan: Plan; first: PlanCheck; count: number; inspect: (date?: string) => Promise<PlanCheck>; onStart: (fresh: boolean, businessDate: string | undefined, seen: boolean) => void; onClose: () => void }): ReactNode {
   const ref = useRef<HTMLDialogElement>(null)

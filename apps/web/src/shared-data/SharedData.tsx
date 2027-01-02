@@ -116,7 +116,7 @@ function SetRows({ base, set, canEdit, rowHeight, onSaved, ...props }: { base: s
   const columns = useMemo((): TableColumn<object>[] => [
     { key: 'key', title: '行の名前', width: 120, frozen: true, rule: { type: 'text', plain: true, required: true } },
     { key: 'environment', title: '環境', width: 100, frozen: true, rule: { type: 'select', options: [ALL, ...envs.map((e) => e.name)] } },
-    ...set.columns.map((c) => ({ key: c.key, title: c.title, width: 130, rule: ruleOf(c) })),
+    ...set.columns.map((c) => ({ key: c.key, title: c.title, width: 130, rule: ruleOf(c), sensitive: c.sensitive })),
   ], [set.columns, envs])
   const fromCells = (cells: Cells): { key?: string; environmentId?: string | null; values: Values } => {
     const { key, environment, ...values } = cells
@@ -133,7 +133,7 @@ function SetRows({ base, set, canEdit, rowHeight, onSaved, ...props }: { base: s
   if (!store) return error ? <ErrorNote error={error} /> : <p className="empty">読み込んでいます…</p>
   return (
     <TableEditor
-      {...{ store, columns, rowHeight, canEdit, onSaved }} name={set.name} settingsKey={`columns.${set.id}`} onSave={save} onActive={() => {}}
+      {...{ store, columns, rowHeight, canEdit, onSaved }} name={set.name} csv={{ keys: ['key', 'environment'] }} settingsKey={`columns.${set.id}`} onSave={save} onActive={() => {}}
       copyCells={(cells) => ({ ...cells, key: text(`${formatCell(cells.key ?? UNSET, { type: 'text', plain: true })}-2`) })}
       readConflicts={(current) => (current as { id: string; current: Row | null }[]).map((c): RowConflict => ({ id: c.id, current: c.current && { version: c.current.version, cells: toCells(c.current) } }))}
       empty={set.columns.length === 0 ? '先に「列の定義」で列を追加してください' : '「行追加」か、Excelからの貼り付けで追加できます。環境を選ぶと、その環境だけの値になります'}

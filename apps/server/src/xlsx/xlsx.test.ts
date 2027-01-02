@@ -46,6 +46,7 @@ describe('Excel の読み書き', () => {
     await reject(book('', { files: { 'xl/vbaProject.bin': strToU8('x') } }), 'マクロ')
     await reject(book('', { files: { 'xl/sharedStrings.xml': new Uint8Array(201e6) } }), '大きさ')
     await reject(book('', { files: { 'xl/styles.xml': strToU8('<!DOCTYPE a [<!ENTITY x "y">]><a>&x;</a>') } }), '中身')
+    await reject(book('', { files: { 'xl/workbook.xml': strToU8('<workbook xmlns:r="r"><sheets><sheet name="a" r:id="x1"/><sheet name="b" r:id="x1"/></sheets></workbook>') } }), '同じ内容を指す')
     await reject(book('<row r="1"><c r="XFD1"><v>1</v></c></row>'), '列が多すぎます')
     await reject(book('<row r="1000000"><c r="A1000000"><v>1</v></c></row>'), '行が多すぎます')
   }, 20_000)

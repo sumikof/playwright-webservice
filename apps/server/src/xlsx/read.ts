@@ -118,6 +118,9 @@ export async function readWorkbook(data: Uint8Array): Promise<ReadSheet[]> {
 
   const out: ReadSheet[] = []
   let [count, chars] = [0, 0]
+  // 1つの中身を多くのシートから指すと、小さなファイルで長い解析をさせられる
+  const used = sheets.flatMap(({ rel }) => targets.get(rel)?.toLowerCase() ?? [])
+  if (new Set(used).size < used.length) throw new WorkbookError('同じ内容を指すシートがあります。Excel で保存し直してください')
   for (const { name, rel } of sheets) {
     const rows: ReadSheet['rows'] = []
     let [line, at, depth, style] = [0, -1, 0, 0]
