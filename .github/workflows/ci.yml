@@ -75,3 +75,12 @@ jobs:
       - run: deploy/smoke.sh pws:test
       - run: kubectl kustomize deploy/overlays/example && kubectl kustomize deploy/migrate
       - run: deploy/test/run.sh
+  # Docker だけで動かす本番構成を、手順書のとおりに設置し、障害・復元・更新まで行う
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - run: docker build --provenance=false -t pws:test .
+      - run: deploy/docker/test.sh pws:test

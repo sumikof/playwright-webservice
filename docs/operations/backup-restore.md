@@ -31,7 +31,7 @@ pg_dump -U pws_owner -d pws -Fc -f pws-$(date +%Y%m%d%H%M).dump
    oc -n pws scale deployment/pws-web deployment/pws-worker --replicas 0
    ```
 
-2. 新しい空のDBを作り、`deploy/sql/roles.sql` の権限を付けて、戻す（利用者が残っていれば `create role` の行は除く）。元のDBは、確認が終わるまで残す。
+2. 新しい空のDBを作り、`deploy/sql/roles.sql` の権限を付けて、戻す。元のDBは、確認が終わるまで残す。
 
    ```bash
    pg_restore -U pws_owner -d pws_restored --exit-on-error --single-transaction pws-202701010300.dump

@@ -38,6 +38,8 @@ COPY --from=build /build/apps/server/package.json apps/server/
 COPY --from=build /build/apps/server/dist apps/server/dist
 COPY --from=build /build/apps/server/drizzle apps/server/drizzle
 COPY --from=build /build/apps/web/dist apps/web/dist
+# 証跡の保存先。Docker の名前付きボリュームは、ここの所有者と権限を引き継ぐ
+RUN install -d -o 1001 -g 0 -m 2770 /var/lib/pws/artifacts
 # OpenShift は任意のUID(グループ0)で動かす。アプリは /app に書き込まない
 USER 1001:0
 EXPOSE 8080

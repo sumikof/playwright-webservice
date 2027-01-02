@@ -1,0 +1,6 @@
+# ALLOW_OUTSIDE=yes のときだけ加える。AD・IdP・別のサーバーの playwright-api へ接続するため、web と worker を外へ出られるネットワークにつなぐ
+services:
+  web: { networks: { data: , engines: , front: , outside: } }
+  worker: { networks: { data: , engines: , outside: } }
+networks:
+  outside:

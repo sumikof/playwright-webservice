@@ -70,7 +70,7 @@ echo '停止: OK'
 # 手順書のとおりに、バックアップから別のDBへ戻して起動する
 docker exec "$id-db" sh -c 'pg_dump -U pws_owner -d pws -Fc -f /tmp/pws.dump && createdb -U postgres pws_restored'
 restored() { docker exec -i "$id-db" psql -qAt -v ON_ERROR_STOP=1 -U "$1" -d pws_restored; }
-sed '/^create role/d' "$here/sql/roles.sql" | restored postgres >/dev/null
+restored postgres < "$here/sql/roles.sql" >/dev/null
 docker exec "$id-db" pg_restore -U pws_owner -d pws_restored --exit-on-error --single-transaction /tmp/pws.dump
 restored pws_owner < "$here/sql/after-migrate.sql"
 env+=(-e DATABASE_URL=postgres://pws_app@db/pws_restored)

@@ -1,0 +1,27 @@
+# playwright-api を、対象システムごとに1つ動かす。pws.sh engine から使う
+# 本システムとは、外へ出られない engines だけを共有する。playwright-api は無認証なので、ホストのポートへ公開しない
+services:
+  api:
+    image: ${ENGINE_IMAGE:?}
+    restart: unless-stopped
+    # イメージの既定は root。任意のUID(グループ0)で動く
+    user: '1001:0'
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    env_file: [{ path: '${ENGINE_ENV:?}', format: raw }]
+    volumes: [runs:/app/runs]
+    tmpfs: [/tmp]
+    shm_size: 1g
+    mem_limit: ${ENGINE_MEMORY:-3g}
+    pids_limit: 2048
+    stop_grace_period: 70s
+    logging: { driver: json-file, options: { max-size: 20m, max-file: '5' } }
+    networks:
+      engines: { aliases: ['${ENGINE_NAME:?}'] }
+      target:
+    healthcheck: { test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"], interval: 15s, timeout: 10s, retries: 3, start_period: 60s, start_interval: 1s }
+volumes:
+  runs:
+networks:
+  engines: { name: '${ENGINE_NETWORK:-pws-engines}', external: true }
+  target:
