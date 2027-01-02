@@ -89,7 +89,7 @@ export async function exportBundle(ctx: Ctx, projectId: string, { sections, spec
     if (wants.has('plans')) {
       for (const pl of await listPlans(c, projectId)) {
         bundle.plans!.push({
-          id: pl.id, version: pl.version, code: pl.code, name: pl.name, environment: pl.environmentName, targetBuild: pl.targetBuild, startsOn: pl.startsOn, endsOn: pl.endsOn,
+          id: pl.id, version: pl.version, code: pl.code, name: pl.name, environment: pl.environmentName, targetBuild: pl.targetBuild, startsOn: pl.startsOn, endsOn: pl.endsOn, maxConcurrency: pl.maxConcurrency,
           items: (await listPlanItems(c, projectId, pl.id)).filter((i) => !i.deleted && specCode.has(i.specId)).map((i) => ({ spec: specCode.get(i.specId)!, case: i.caseCode || i.caseId, assignee: i.assignee, plannedOn: i.plannedOn, version: i.version })),
         })
       }

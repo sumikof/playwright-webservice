@@ -75,7 +75,7 @@ const setup = async () => {
   expect((await d.post(`${p.base}/conditions/links`, { conditionIds: [cond], caseIds: [ids[0]], linked: true })).status).toBeLessThan(300)
   const suite = (await d.post(`${p.base}/suites`, { code: 'S1', name: '回帰' })).body.id as string
   expect((await d.post(`${p.base}/suites/${suite}/items/batchUpdate`, { addSpecIds: [spec.id], addCaseIds: [ids[1]], removeIds: [] })).status).toBeLessThan(300)
-  const plan = (await d.post(`${p.base}/plans`, { code: 'P1', name: '第1回', environmentId: envId, targetBuild: '1.0', startsOn: '2027-01-04', endsOn: '2027-01-08' })).body.id as string
+  const plan = (await d.post(`${p.base}/plans`, { code: 'P1', name: '第1回', environmentId: envId, targetBuild: '1.0', maxConcurrency: 3, startsOn: '2027-01-04', endsOn: '2027-01-08' })).body.id as string
   expect((await d.post(`${p.base}/plans/${plan}/items/batchUpdate`, { addCaseIds: [ids[0]], addSpecIds: [], addSuiteIds: [], removeCaseIds: [] })).status).toBeLessThan(300)
   const sch = await d.post(`${p.base}/plans/${plan}/items/schedule`, { caseIds: [ids[0]], assigneeId: p.executor.userId, plannedOn: '2027-01-05' })
   expect(sch.status, JSON.stringify(sch.body)).toBeLessThan(300)
@@ -279,6 +279,23 @@ describe('レビューで見つかった誤り', () => {
     await schedule({ plannedOn: '2027-03-01' })
     expect((await p.designer.post(`${p.base}/imports/${q.body.id}/apply`)).status).toBe(409)
     expect((await p.viewer.get(`${p.base}/plans/${plan}/items`)).body.items[0]).toMatchObject({ assignee: null, plannedOn: '2027-03-01' })
+  })
+
+  it('計画の、同時に動かす操作の数を、Excel で変えられる。列のない以前のファイルでは変えない', async () => {
+    const { p, plan } = await setup()
+    const TITLE = '同時に動かす操作の数'
+    const set = async (v: string) => send(p.designer, p.base, (await Book.of(p.viewer, `${p.base}/export`)).edit('計画', (rows, col) => { rows[1]![col(TITLE)] = v }).bytes())
+    const now = async () => (await p.viewer.get(`${p.base}/plans`)).body.items.find((i: { id: string }) => i.id === plan).maxConcurrency
+    const r = await set('5')
+    expect(r.body.summary.changes).toMatchObject([{ kind: 'plan', action: 'update', fields: [{ label: TITLE, before: '3', after: '5' }] }])
+    expect((await p.designer.post(`${p.base}/imports/${r.body.id}/apply`)).status).toBe(200)
+    expect(await now()).toBe(5)
+    for (const bad of ['0', '101', '1.5', '多め']) expect((await set(bad)).status, bad).toBe(400)
+    const old = (await Book.of(p.viewer, `${p.base}/export`)).edit('計画', (rows, col) => { const at = col(TITLE); for (const row of rows) row.splice(at, 1) })
+    expect((await send(p.designer, p.base, old.bytes())).body.summary.changes).toEqual([])
+    const blank = await set('')
+    expect((await p.designer.post(`${p.base}/imports/${blank.body.id}/apply`)).status).toBe(200)
+    expect(await now()).toBeNull()
   })
 
   it('記号や空白を含む名前、決まりのシートと同じ仕様ID、保管済みの仕様との結び付きも、往復で変わらない', async () => {

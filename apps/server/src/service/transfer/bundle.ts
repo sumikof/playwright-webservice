@@ -42,7 +42,7 @@ export const bundleSchema = z.object({
   conditions: z.array(z.object({ ...identity, code, title: name.optional(), technique: z.string().trim().min(1).max(100).nullable().optional(), requirement: code.nullable().optional(), spec: code.nullable().optional(), excludedReason: z.string().trim().min(1).max(500).nullable().optional(), cases: z.array(ref).max(20_000).optional() })).max(5000).default([]),
   suites: z.array(z.object({ ...identity, code, name: name.optional(), /** case が null なら、その仕様の全ケース */ items: z.array(ref.extend({ case: text(200).nullable() })).max(20_000).optional() })).max(1000).default([]),
   plans: z.array(z.object({
-    ...identity, code, name: name.optional(), environment: text(200).optional(), targetBuild: text(200).nullable().optional(), startsOn: day.nullable().optional(), endsOn: day.nullable().optional(),
+    ...identity, code, name: name.optional(), environment: text(200).optional(), targetBuild: text(200).nullable().optional(), maxConcurrency: z.number('1〜100の整数で入力してください').int('1〜100の整数で入力してください').min(1, '1〜100の整数で入力してください').max(100, '1〜100の整数で入力してください').nullable().optional(), startsOn: day.nullable().optional(), endsOn: day.nullable().optional(),
     items: z.array(ref.extend({ assignee: text(200).nullable().optional(), plannedOn: day.nullable().optional(), version: identity.version })).max(20_000).optional(),
   })).max(1000).default([]),
 })

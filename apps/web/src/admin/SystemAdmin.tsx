@@ -113,6 +113,7 @@ function Projects({ onChanged }: { onChanged: () => void }): ReactNode {
             <Field label="コード" issue={issue('code')} hint="英数字と _ -">{(p) => <input {...p} name="code" autoComplete="off" required />}</Field>
             <Field label="名称" issue={issue('name')}>{(p) => <input {...p} name="name" autoComplete="off" required />}</Field>
             <label className="check"><input type="checkbox" name="joinAsAdmin" defaultChecked />自分をプロジェクト管理者にする</label>
+            <p className="muted">画像と Trace は、14日で消えます。日数は、作った後に「環境・設定」で変えられます。結果と判定は消えません。</p>
           </>
         )}
       </Form>

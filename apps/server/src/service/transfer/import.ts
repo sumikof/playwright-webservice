@@ -603,15 +603,15 @@ async function putPlans(p: Pass, b: Bundle, caseOf: CaseOf): Promise<void> {
   const match = matcher(await listPlans(c, p.projectId), p, '計画')
   const envs = new Map((await p.tx.select({ id: environment.id, name: environment.name }).from(environment).where(and(eq(environment.projectId, p.projectId), isNull(environment.archivedAt)))).map((e) => [e.name, e.id]))
   const people = Map.groupBy(await listAssignees(c, p.projectId), (a) => a.name)
-  const labels = { code: '計画ID', name: '名称', environment: '環境', targetBuild: '対象のビルド', startsOn: '開始日', endsOn: '終了日' }
+  const labels = { code: '計画ID', name: '名称', environment: '環境', targetBuild: '対象のビルド', startsOn: '開始日', endsOn: '終了日', maxConcurrency: '同時に動かす操作の数' }
   for (const s of b.plans) {
     const at = s.at ?? `計画 ${s.code}`
     const now = match(s)
     if (now === null) continue
     if (!now && (!s.name || !s.environment)) { p.fail(at, '名称と環境を入力してください'); continue }
-    const before = now && { code: now.code, name: now.name, environment: now.environmentName, targetBuild: now.targetBuild, startsOn: now.startsOn, endsOn: now.endsOn }
-    const next = { code: s.code, name: s.name, environment: s.environment, targetBuild: s.targetBuild, startsOn: s.startsOn, endsOn: s.endsOn }
-    const { keys } = differs(before ?? { code: '', name: '', environment: '', targetBuild: null, startsOn: null, endsOn: null }, next as Loose<NonNullable<typeof before>>)
+    const before = now && { code: now.code, name: now.name, environment: now.environmentName, targetBuild: now.targetBuild, startsOn: now.startsOn, endsOn: now.endsOn, maxConcurrency: now.maxConcurrency }
+    const next = { code: s.code, name: s.name, environment: s.environment, targetBuild: s.targetBuild, startsOn: s.startsOn, endsOn: s.endsOn, maxConcurrency: s.maxConcurrency }
+    const { keys } = differs(before ?? { code: '', name: '', environment: '', targetBuild: null, startsOn: null, endsOn: null, maxConcurrency: null }, next as Loose<NonNullable<typeof before>>)
     const environmentId = s.environment === undefined || (now && !keys.includes('environment')) ? undefined : envs.get(s.environment)
     if (keys.includes('environment') && !environmentId) { p.fail(at, `環境「${s.environment}」が、このプロジェクトにありません`); continue }
 
@@ -646,7 +646,7 @@ async function putPlans(p: Pass, b: Bundle, caseOf: CaseOf): Promise<void> {
     const moved = [...schedule.values()].reduce((n, g) => n + g.caseIds.length, 0)
     if (now && keys.length + addCaseIds.length + moved === 0) { p.count('plan', 'unchanged'); continue }
     const done = await p.attempt(at, async (ctx) => {
-      const { id } = now ?? await createPlan(ctx, p.projectId, { code: s.code, name: s.name!, environmentId: environmentId!, targetBuild: s.targetBuild ?? null, startsOn: s.startsOn ?? null, endsOn: s.endsOn ?? null })
+      const { id } = now ?? await createPlan(ctx, p.projectId, { code: s.code, name: s.name!, environmentId: environmentId!, targetBuild: s.targetBuild ?? null, startsOn: s.startsOn ?? null, endsOn: s.endsOn ?? null, maxConcurrency: s.maxConcurrency ?? null })
       if (now && keys.length > 0) {
         const { environment: _, ...rest } = Object.fromEntries(keys.map((k) => [k, next[k]])) as Partial<typeof next>
         await updatePlan(ctx, p.projectId, id, now.version, { ...rest, ...(environmentId && { environmentId }) } as Parameters<typeof updatePlan>[4])

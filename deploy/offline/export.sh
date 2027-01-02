@@ -35,7 +35,7 @@ if [ "${FOR_DOCKER:-yes}" = yes ]; then
   done
 fi
 cp -r deploy "$out/deploy"
-cp docs/operations/*.md "$out/"
+mkdir "$out/docs"; cp -r docs/operations docs/manual "$out/docs/"; mkdir "$out/docs/design"; cp docs/design/security.md "$out/docs/design/"
 cat > "$out/VERSION" <<V
 version=$version
 commit=$commit
