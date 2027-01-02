@@ -46,6 +46,37 @@ test('カレンダーを作り、業務日付とバッチを手動登録と照�
   await expect(row).toHaveCount(0)
 })
 
+test('業務日付を画面操作で知る設定にし、結果が出るまで確認中と示す', async ({ page }) => {
+  await page.goto('/#settings')
+  const state = page.getByRole('region', { name: '業務日付とバッチ' })
+  const open = async (): Promise<void> => {
+    await state.getByLabel('状態を表示する環境').selectOption('画面で確認する環境')
+    await state.getByRole('button', { name: '業務日付の知る方法を設定' }).click()
+  }
+  const form = state.getByRole('region', { name: '知る方法の設定' })
+  const method = form.getByLabel('方法')
+  // 「参照だけ」に分類するまでは選べない
+  await open()
+  await expect(method.locator('option', { hasText: '業務日付を画面で見る' })).toHaveCount(0)
+  await page.getByLabel('date-screenの副作用').selectOption('read')
+  await expect(page.getByLabel('date-screenの副作用')).toHaveValue('read')
+  await page.reload()
+  await open()
+  await method.selectOption('画面操作: 業務日付を画面で見る')
+  await expect(form.getByText('約3分おきに実行します')).toBeVisible()
+  await form.getByLabel('操作の入力 menu', { exact: true }).selectOption('固定値を入力…')
+  await form.getByLabel('操作の入力 menuの固定値').fill('共通ヘッダー')
+  await form.getByLabel('業務日付のある項目').selectOption('businessDate')
+  if (process.env.SHOT) await state.screenshot({ path: `${process.env.SHOT}/state-screen.png` })
+  await form.getByRole('button', { name: '保存する' }).click()
+  const row = state.getByRole('row', { name: /^業務日付/ })
+  await expect(row).toContainText('画面操作 業務日付を画面で見る')
+  await row.getByRole('button', { name: '業務日付を今すぐ確認' }).click()
+  await expect(row.getByRole('button', { name: '業務日付を今すぐ確認' })).toHaveText('確認中…')
+  await expect(row).toContainText('2026-12-31', { timeout: 15_000 })
+  await expect(row.getByRole('button', { name: '業務日付を今すぐ確認' })).toHaveText('今すぐ確認')
+})
+
 test('APIトークンは発行したときだけ表示し、失効すると通知を受け付けない', async ({ page, playwright, baseURL }) => {
   page.on('dialog', (d) => void d.accept())
   await page.goto('/#settings')

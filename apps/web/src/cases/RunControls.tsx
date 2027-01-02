@@ -2,7 +2,7 @@ import type { Verdict } from '@pws/shared'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiError, messageOf } from '../api'
 import { usePersisted } from '../persist'
-import type { TableActions } from '../table/TableEditor'
+import { explainWait, type TableActions } from '../table/TableEditor'
 import { useLoad } from '../useLoad'
 import { VerdictBadge } from '../Verdict'
 import type { CaseRow } from './CaseWorkspace'
@@ -60,7 +60,7 @@ export function RunControls({ projectId, specId, rows, tick, actions: { targets,
   const inspect = (environmentId: string, ids: string[], businessDate?: string): Promise<Check> => api<Check>('POST', `/projects/${projectId}/specs/${specId}/check`, { body: { environmentId, caseIds: ids, ...(businessDate && { businessDate }) } })
   const request = (ids: string[]): Promise<void> => guard(async () => {
     if (!(await save())) return
-    const check = await inspect(env!.id, ids)
+    const check = await explainWait(inspect(env!.id, ids), notify)
     const repeated = check.writes.length > 0 && ids.some((id) => executed.has(id))
     if (check.setup.length > 0 || check.cases.length > 0 || check.restored > 0 || repeated || needsDate(check) || ids.length >= CONFIRM_FROM) setConfirming({ ids, check })
     else await start(ids, false)

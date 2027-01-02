@@ -7,12 +7,14 @@ import type { Settings, Tx } from '../service/context.js'
 import { AppError } from '../service/errors.js'
 import { endpointClient } from '../service/environments.js'
 import { checkSetup, loadTargets } from '../service/preflight.js'
-import { observe, readState } from '../service/state.js'
+import { ANY_AGE, followChecks, type Look, observe, readState } from '../service/state.js'
+import { activeChecks, passTurn } from '../service/state-fetch.js'
 import { buildsAt } from '../service/target-health.js'
 import { MASK } from '../verify/evaluate.js'
+import { plainText } from './mask.js'
 import { buildInput } from '../verify/input.js'
 import { Attempt, seconds, type StepRow, wake, gated, planSlots } from './attempt.js'
-import { evaluateWait, type Need, type Seen } from './wait.js'
+import { stateDelay, evaluateWait, type Need, type Seen } from './wait.js'
 
 /** 単位は秒。根拠は docs/design/execution.md 5章 */
 export const TIMING = {
@@ -33,6 +35,12 @@ export const TIMING = {
   /** 業務日付・バッチの観測を使い回す時間。多数のケースが待っていても、照会はこの間隔に1回程度で済む */
   stateTtl: 30,
   statePoll: 60,
+  /** 画面の操作で知る状態。1回が重いため、使い回す時間も調べ直す間隔も長くする */
+  screenTtl: 120, screenPoll: 180,
+  /** 進行中の画面の操作を確かめる間隔。ほかの工程が確かめている間は、終わったときに起こされるのを待つ */
+  checkPoll: 5, checkWait: 30,
+  /** これだけ誰も確かめていない画面の操作は、掃引が続きを確かめる */
+  checkFollow: 10,
   /** 通知を受けたときに起こす。起こせなかった場合に備えた確認の間隔 */
   signalPoll: 60,
 }
@@ -130,8 +138,8 @@ export class Engine {
       await tx.update(stepExecution).set({ nextCheckAt: null }).where(eq(stepExecution.id, step.id))
       return 'closed'
     }
-    const r = await readState(tx, a.environmentId, { kind: 'business_date', key: '' }, seen.has(step.id) ? Infinity : this.timing.stateTtl)
-    if (r.state === 'stale') return { kind: 'ask', needs: [{ key: step.id, run: () => observe(this.deps, r.sourceId, undefined).then(() => undefined) }] }
+    const r = await readState(tx, a.environmentId, { kind: 'business_date', key: '' }, seen.has(step.id) ? ANY_AGE : { query: this.timing.stateTtl, screen: this.timing.screenTtl })
+    if (r.state === 'stale' || (r.state === 'pending' && !seen.has(step.id))) return { kind: 'ask', needs: [{ key: step.id, run: () => observe(this.deps, r.sourceId, undefined, { maxAge: this.timing.screenTtl }) }] }
     const observed = r.state === 'known' ? r.value.date : null
     if (observed === expected) {
       if (step.observedBusinessDate !== observed) {
@@ -142,7 +150,7 @@ export class Engine {
       return undefined
     }
     step.observedBusinessDate = observed
-    await a.postpone(step, r.state === 'unknown' ? `送信していません。${r.reason}` : observed! < expected ? `業務日付 ${expected} になるまで送信しません（現在 ${observed}）` : `業務日付が予定の ${expected} を過ぎています（現在 ${observed}）。この日付で続けるか、取り消すかを選んでください`, this.timing.statePoll, { observedBusinessDate: observed })
+    await a.postpone(step, r.state === 'unknown' ? `送信していません。${r.reason}` : r.state === 'pending' ? `${r.reason}。終わるまで送信しません` : observed! < expected ? `業務日付 ${expected} になるまで送信しません（現在 ${observed}）` : `業務日付が予定の ${expected} を過ぎています（現在 ${observed}）。この日付で続けるか、取り消すかを選んでください`, stateDelay(r, seen.get(step.id) as Look | undefined, this.timing), { observedBusinessDate: observed })
     return 'closed'
   }
 
@@ -165,7 +173,7 @@ export class Engine {
   private async claim(tx: Tx, a: Attempt, step: StepRow, endpointId: string): Promise<Send | undefined> {
     if (a.row.intent !== 'RUN' || (step.nextCheckAt && step.nextCheckAt > seconds(0.5))) return undefined
     const [endpoint] = await tx.select().from(systemEndpoint).where(eq(systemEndpoint.id, endpointId)).for('update')
-    const busy = await tx.$count(stepExecution, and(eq(stepExecution.endpointId, endpointId), inArray(stepExecution.status, ['SUBMITTING', 'RUNNING'])))
+    const busy = (await tx.$count(stepExecution, and(eq(stepExecution.endpointId, endpointId), inArray(stepExecution.status, ['SUBMITTING', 'RUNNING'])))) + (await activeChecks(tx, endpoint!))
     if (busy >= endpoint!.maxConcurrency) {
       // 空いたときに wake が起こす。間隔待ちのままにすると、ほかの工程まで止めてしまう
       if (step.nextCheckAt) await tx.update(stepExecution).set({ nextCheckAt: null }).where(eq(stepExecution.id, step.id))
@@ -211,6 +219,7 @@ export class Engine {
     const deadlineAt = seconds(isQuery ? this.timing.queryDeadline : this.timing.submitDeadline)
     const sent = await tx.$count(stepSubmission, eq(stepSubmission.stepExecutionId, step.id))
     const [sub] = await tx.insert(stepSubmission).values({ stepExecutionId: step.id, submissionNo: sent + 1, contractId: target.contract!.id, apiBaseUrl: endpoint!.apiBaseUrl, authSecretId: endpoint!.authSecretId, deadlineAt }).returning()
+    await passTurn(tx, endpointId)
     // 待っている間に、操作の区分が直されていることがある。応答を失ったときに再送してよいかは、今の区分で決める
     step.sideEffect = target.sideEffect
     await a.change(step, { type: 'submit' }, { input: await a.mask(hide(input.input, input.sensitive)), nextCheckAt: deadlineAt, builds: await buildsAt(tx, a.row.projectId, a.environmentId, endpoint!.systemId) })
@@ -290,6 +299,11 @@ export class Engine {
     await a.commit()
   }
 
+  /** 待っている工程も開いている画面もない確認を、終わりまで進める。接続先の枠を早く空け、次に必要なときに結果を使えるようにする */
+  follow(): Promise<number> {
+    return followChecks(this.deps, this.timing.checkFollow)
+  }
+
   /** 予定を過ぎた工程と、起こされていない待ち工程を拾い直す。ジョブやWorkerが失われても、正本から回復する */
   async sweep(): Promise<number> {
     const { db, settings } = this.deps
@@ -335,8 +349,6 @@ function hide(input: Record<string, unknown>, paths: readonly string[], prefix =
   }))
 }
 
-// eslint-disable-next-line no-control-regex
-const plainText = (s: string): string => s.replaceAll(/\u001b\[[0-9;]*m/g, '')
 function failure(run: EngineRun): { message: string; at?: string } {
   const at = run.steps.find((s) => s.status === 'failed')?.name
   return { message: plainText(run.error?.message ?? '接続先の処理が失敗しました'), ...(at && { at }) }

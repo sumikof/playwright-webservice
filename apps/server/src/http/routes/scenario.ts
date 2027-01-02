@@ -21,10 +21,10 @@ const stateKind = z.enum(['business_date', 'batch'])
 const batchKey = z.string().regex(/^[\p{L}\p{N}_.-]{0,100}$/u, '文字、数字と _ . - を使ってください')
 const sourceInput = z.object({ operationId: uuid.nullable(), inputs: z.record(z.string().max(300), binding), valuePath: z.string().max(300).regex(/^([\w-]+(\.[\w-]+)*)?$/, '値の場所は rows.0.列名 の形で指定してください'), successValue: z.string().max(200) })
 const observed = z.object({ date: z.string(), status: z.string().optional(), done: z.boolean().optional() })
-const observation = z.object({ kind: stateKind, key: z.string(), value: observed.nullable(), error: z.string().nullable(), source: z.enum(['api', 'query', 'screen', 'manual', 'notification']), observedAt: timestamp, recordedBy: z.string().nullable() })
+const observation = z.object({ kind: stateKind, key: z.string(), value: observed.nullable(), error: z.string().nullable(), source: z.enum(['api', 'query', 'screen', 'manual', 'notification']), observedAt: timestamp, recordedBy: z.string().nullable(), outdated: z.boolean() })
 const stateView = z.object({ sources: z.array(sourceInput.extend({ kind: stateKind, key: z.string(), version: z.number() })), observations: z.array(observation) }).openapi('EnvironmentState')
 const sourceQuery = z.object({ kind: stateKind, key: batchKey.default('') })
-const reading = z.object({ state: z.enum(['known', 'unknown', 'stale']), value: observed.optional(), reason: z.string().optional() })
+const reading = z.object({ state: z.enum(['known', 'unknown', 'pending', 'stale']), value: observed.optional(), reason: z.string().optional() })
 const signalKey = z.string().min(1).max(200)
 const changed = z.object({ changed: z.number() })
 const attention = z.object({
@@ -104,7 +104,7 @@ export function scenarioRoutes(app: App): void {
     await state.recordState(ctxOf(c), pid, id, c.req.valid('json'))
     return c.body(null, 204)
   })
-  app.openapi(createRoute({ method: 'post', path: `${P}/environments/{id}/state/refresh`, summary: '照会で取得し直す', request: { params: param, body: body(z.object({ kind: stateKind, key: batchKey.default(''), date: day.optional() }).refine((v) => v.kind !== 'batch' || v.date, { path: ['date'], message: 'バッチは、業務日付を指定してください' })) }, responses: ok(reading) }), async (c) => {
+  app.openapi(createRoute({ method: 'post', path: `${P}/environments/{id}/state/refresh`, summary: '照会か画面の操作で取得し直す。画面の操作では pending を返すことがあり、結果が出るまで数秒おきに呼ぶ', request: { params: param, body: body(z.object({ kind: stateKind, key: batchKey.default(''), date: day.optional() }).refine((v) => v.kind !== 'batch' || v.date, { path: ['date'], message: 'バッチは、業務日付を指定してください' })) }, responses: ok(reading) }), async (c) => {
     const { pid, id } = c.req.valid('param')
     return c.json(await state.refreshState(ctxOf(c), pid, id, c.req.valid('json')), 200)
   })

@@ -6,6 +6,7 @@ import { AppError } from '../service/errors.js'
 import { type Access, openSecret } from '../service/environments.js'
 import { type Assets, loadTargets } from '../service/preflight.js'
 import { loadCalendar } from '../service/calendars.js'
+import { activeChecks } from '../service/state-fetch.js'
 import { bindingsIn, calcsIn, callsOf, rulesIn, rulesOf, valuesOf } from '../service/steps.js'
 import { ENGINE_VERSION, evaluateRule, MASK, type Outcome } from '../verify/evaluate.js'
 import { referencedAssets, resolveBinding, type Resolved, type Scope, sharedRows, type Value } from '../verify/scope.js'
@@ -398,6 +399,8 @@ export async function wake(tx: Tx, settings: Pick<Settings, 'enqueue'>, endpoint
       order by a.queue_no offset ${await planSlots(tx, id, false)}`)
     skip.push(...rows.map((r) => r.id))
   }
+  const [endpoint] = await tx.select({ id: systemEndpoint.id, stateCheckedAt: systemEndpoint.stateCheckedAt }).from(systemEndpoint).where(eq(systemEndpoint.id, endpointId))
+  const checks = endpoint ? await activeChecks(tx, endpoint) : 0
   const { rows } = await tx.execute<{ id: string }>(sql`
     select s.id from step_execution s join execution_attempt a on a.id = s.attempt_id
     where s.endpoint_id = ${endpointId} and s.status = 'READY' and a.intent = 'RUN'
@@ -406,7 +409,8 @@ export async function wake(tx: Tx, settings: Pick<Settings, 'enqueue'>, endpoint
       ${skip.length > 0 ? sql`and s.id <> all(${sql.param(skip)}::uuid[])` : sql``}
     order by a.queue_no
     limit greatest(0, (select e.max_concurrency from system_endpoint e where e.id = ${endpointId})
-      - (select count(*) from step_execution f where f.endpoint_id = ${endpointId} and f.status in ('SUBMITTING', 'RUNNING')))`)
+      - (select count(*) from step_execution f where f.endpoint_id = ${endpointId} and f.status in ('SUBMITTING', 'RUNNING'))
+      - ${checks})`)
   await settings.enqueue(tx, rows.map((r) => r.id))
 }
 

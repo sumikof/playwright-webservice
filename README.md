@@ -57,6 +57,6 @@
 
 ## 開発状況
 
-2027-01-02 時点：Phase 0〜5 の実装と検証を終え、`test` に統合した。`main` への統合は、利用者の承認を得てから行う。確定要求のうち4つは実装していない（[Q-17](docs/open-issues.md)）。実際の AD・IdP・Oracle・Excel・業務システムでの確認は済んでいない（[確認表](docs/operations/real-environment-check.md)）。
+2027-01-02 時点：Phase 0〜5 の実装と検証を終え、`main` に統合した。確定要求のうち、playwright-api の改修が要る3つは実装していない（[Q-17](docs/open-issues.md)）。実際の AD・IdP・Oracle・Excel・業務システムでの確認は済んでいない（[確認表](docs/operations/real-environment-check.md)）。
 
 開発時は `test` を統合ブランチとして使用し、Phase別ブランチで開発・検証、全Phaseの受入後に正式リリースを `main` に統合する方針です。既存 playwright-api の改修は別Issue/PRで管理します。

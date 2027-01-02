@@ -1,6 +1,6 @@
 import type { CellValue } from '@pws/shared'
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
-import {
+import { environmentStateCheck, environmentStateSource,
   businessCalendar, endpointOperation, environment, environmentValue, operation, operationContract, secret, systemEndpoint, targetSystem, testSpec, testStep,
 } from '../db/schema/index.js'
 import { EngineError, isAllowedUrl, PlaywrightApiClient } from '../engine/client.js'
@@ -148,11 +148,18 @@ export async function putEndpoint(
     const { authSecret, ...rest } = input
     const values = { ...rest, authSecretId: authSecret ? await findSecretId(tx, projectId, authSecret, 'authSecret') : null }
     const key = and(eq(systemEndpoint.environmentId, environmentId), eq(systemEndpoint.systemId, systemId))
+    const [before] = await tx.select({ apiBaseUrl: systemEndpoint.apiBaseUrl, authSecretId: systemEndpoint.authSecretId }).from(systemEndpoint).where(key)
     const [row] = version === 0
       ? await tx.insert(systemEndpoint).values({ projectId, environmentId, systemId, ...values }).onConflictDoNothing().returning({ version: systemEndpoint.version })
       : await tx.update(systemEndpoint).set({ ...values, version: sql`${systemEndpoint.version} + 1` }).where(and(key, eq(systemEndpoint.version, version))).returning({ version: systemEndpoint.version })
     if (!row) {
       throw conflict(one(await tx.select({ apiBaseUrl: systemEndpoint.apiBaseUrl, maxConcurrency: systemEndpoint.maxConcurrency, allowSensitive: systemEndpoint.allowSensitive, enabled: systemEndpoint.enabled, version: systemEndpoint.version }).from(systemEndpoint).where(key)))
+    }
+    if (before && (before.apiBaseUrl !== values.apiBaseUrl || before.authSecretId !== values.authSecretId)) {
+      // 前の接続先で調べた業務日付やバッチの状態を、新しい接続先のものとみなさない。調べている途中の結果も使わない
+      const sources = await tx.update(environmentStateSource).set({ configuredAt: new Date() })
+        .where(and(eq(environmentStateSource.environmentId, environmentId), sql`${environmentStateSource.operationId} in (select id from operation where system_id = ${systemId})`)).returning({ id: environmentStateSource.id })
+      if (sources.length > 0) await tx.delete(environmentStateCheck).where(inArray(environmentStateCheck.sourceId, sources.map((x) => x.id)))
     }
     await audit(tx, actor, { action: 'endpoint.set', projectId, targetType: 'environment', targetId: environmentId, detail: { systemId, ...input } })
     return row

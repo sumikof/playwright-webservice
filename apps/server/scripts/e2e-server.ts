@@ -92,7 +92,16 @@ const scenarioCtx = { ...ctx, actor: { ...ctx.actor, userId: scenarioUser } }
 const sales = (await environments.createSystem(scenarioCtx, scenarioProject!.id, { code: 'sales', name: '販売管理' })).id
 const st = (await environments.createEnvironment(scenarioCtx, scenarioProject!.id, { name: 'ST' })).id
 await environments.putEndpoint(scenarioCtx, scenarioProject!.id, st, sales, 0, { apiBaseUrl: orders.url, maxConcurrency: 4, allowSensitive: false, enabled: true })
+// 業務日付を、画面の操作で知る。2回目に確かめたときに終わる
+orders.scenarios.set('date-screen', { summary: '業務日付を画面で見る', input: { type: 'object', properties: { menu: { type: 'string' } }, required: ['menu'] }, data: { type: 'object', nullable: true, properties: { businessDate: { type: 'string' } } } })
+const ordersRun = orders.behaviour.run
+let looked = 0
+orders.behaviour.run = (id, p) => (id !== 'date-screen' ? ordersRun(id, p) : ++looked < 2 ? undefined : { status: 'passed', data: { businessDate: '2026/12/31' } })
 await environments.syncEndpoint(scenarioCtx, scenarioProject!.id, st, sales, false)
+// 取得の方法を変える試験が、ほかのシナリオの業務日付を動かさないよう、環境を分ける
+const byScreen = (await environments.createEnvironment(scenarioCtx, scenarioProject!.id, { name: '画面で確認する環境' })).id
+await environments.putEndpoint(scenarioCtx, scenarioProject!.id, byScreen, sales, 0, { apiBaseUrl: orders.url, maxConcurrency: 4, allowSensitive: false, enabled: true })
+await environments.syncEndpoint(scenarioCtx, scenarioProject!.id, byScreen, sales, false)
 await seedScenario(scenarioCtx, scenarioProject!.id, st)
 
 const logger = createLogger('warn', 'e2e')

@@ -90,6 +90,8 @@ export const systemEndpoint = pgTable(
     enabled: boolean('enabled').notNull().default(true),
     /** 既存API側が対応済みの拡張(clientRequestId など)。未対応なら安全側の動作に切り替える */
     capabilities: text('capabilities').array().notNull().default(emptyTexts),
+    /** 最後に、画面の操作で状態を確かめ終えた時刻。続けて確かめるときに、待っている工程へ枠を譲るために使う */
+    stateCheckedAt: at('state_checked_at'),
     /** 最後に稼働を確かめた結果。変わったときだけ、観測記録にも残す */
     healthOk: boolean('health_ok'),
     healthMessage: text('health_message'),
@@ -226,13 +228,15 @@ export const environmentStateSource = pgTable(
     kind: stateKind('kind').notNull(),
     /** バッチの名前。業務日付では空 */
     key: text('key').notNull().default(''),
-    /** playwright-api の名前付きクエリ。対象のDBへは直接つながない */
+    /** playwright-api の名前付きクエリか、参照だけの画面操作。対象のDBへは直接つながない */
     operationId: uuid('operation_id'),
     inputs: json('inputs').notNull().default(emptyObject),
     /** 結果の中で値がある場所。rows.0.business_date など */
     valuePath: text('value_path').notNull().default(''),
     /** バッチが正常に終わったことを表す値 */
     successValue: text('success_value').notNull().default(''),
+    /** いまの方法に決めた時刻。これより前に別の方法で得た観測は、現在の値とみなさない */
+    configuredAt: at('configured_at'),
     version: version(),
   },
   (t) => [
@@ -240,4 +244,30 @@ export const environmentStateSource = pgTable(
     foreignKey({ columns: [t.projectId, t.environmentId], foreignColumns: [environment.projectId, environment.id] }),
     foreignKey({ columns: [t.projectId, t.operationId], foreignColumns: [operation.projectId, operation.id] }),
   ],
+)
+
+/**
+ * 進行中の、画面の操作による状態の確認。終わると消し、結果は environment_observation に残す。
+ * 接続先の枠を1つ使う。touched_at が古いものは、調べている人がいなくなったとみなして数えない。
+ */
+export const environmentStateCheck = pgTable(
+  'environment_state_check',
+  {
+    id: id(),
+    sourceId: uuid('source_id').notNull().references(() => environmentStateSource.id, { onDelete: 'cascade' }),
+    /** どの業務日付のバッチか。業務日付の確認では空 */
+    date: text('date').notNull().default(''),
+    endpointId: uuid('endpoint_id').notNull().references(() => systemEndpoint.id, { onDelete: 'cascade' }),
+    /** 送ったときの接続先。途中で設定が変わっても、別の環境の結果と取り違えない */
+    apiBaseUrl: text('api_base_url').notNull(),
+    authSecretId: uuid('auth_secret_id'),
+    startedAt: at('started_at').notNull(),
+    /** 枠が空いて、送り始めた時刻 */
+    submittedAt: at('submitted_at'),
+    runId: text('run_id'),
+    /** 待っている間に工程が1つ送られた。次はこの確認の番とする */
+    turn: boolean('turn').notNull().default(false),
+    touchedAt: at('touched_at').notNull(),
+  },
+  (t) => [unique().on(t.sourceId, t.date), index().on(t.endpointId)],
 )

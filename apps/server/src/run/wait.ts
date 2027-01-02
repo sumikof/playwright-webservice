@@ -6,7 +6,7 @@ import type { Tx } from '../service/context.js'
 import { endpointClient } from '../service/environments.js'
 import { AppError } from '../service/errors.js'
 import { loadTargets } from '../service/preflight.js'
-import { observe, readState, type Wanted } from '../service/state.js'
+import { ANY_AGE, type Look, observe, type Reading, readState, type Wanted } from '../service/state.js'
 import { buildInput } from '../verify/input.js'
 import { type Attempt, limit, type StepRow } from './attempt.js'
 import type { EngineDeps } from './engine.js'
@@ -16,8 +16,13 @@ type Row = typeof waitCondition.$inferSelect
 /** 評価の根拠。画面にそのまま示す */
 export interface Evidence { message: string; output?: unknown; signalId?: string; result?: 'ok' | 'ng'; comment?: string }
 /** 通信して調べること。トランザクションの外で行う */
-export interface Need { key: string; run: () => Promise<QueryResult | undefined> }
-export type Seen = Map<string, QueryResult | undefined>
+export interface Need { key: string; run: () => Promise<QueryResult | Look> }
+export type Seen = Map<string, QueryResult | Look>
+
+interface StateTiming { statePoll: number; screenPoll: number; checkPoll: number; checkWait: number }
+/** 状態を次に調べるまでの秒数 */
+export const stateDelay = (r: Reading, look: Look | undefined, t: StateTiming): number =>
+  r.state === 'pending' || (r.state === 'unknown' && look?.state === 'pending') ? (look?.state === 'pending' && !look.drove ? t.checkWait : t.checkPoll) : 'screen' in r && r.screen ? t.screenPoll : t.statePoll
 
 const dayOf = (a: Attempt, kind: 'business' | 'planned', n: number): string => {
   const days = kind === 'business' ? a.row.businessDays : a.row.plannedDays
@@ -66,7 +71,7 @@ const SOURCE = { query: '照会', manual: '手動登録', notification: '通知'
  * 条件を調べ、成り立てば工程を完了させる。通信が要るときは、その内容を返す(seen に結果を入れて、もう一度呼ぶ)。
  * 一度成り立った条件は、根拠とともに残し、後で戻っても取り消さない。
  */
-export async function evaluateWait(tx: Tx, deps: EngineDeps, a: Attempt, step: StepRow, seen: Seen, timing: { stateTtl: number; statePoll: number; signalPoll: number }): Promise<Need[]> {
+export async function evaluateWait(tx: Tx, deps: EngineDeps, a: Attempt, step: StepRow, seen: Seen, timing: StateTiming & { stateTtl: number; screenTtl: number; signalPoll: number }): Promise<Need[]> {
   const def = a.definition(step) as WaitDef
   const condition = conditionOf(def)
   const checks = waitChecks(condition)
@@ -85,16 +90,16 @@ export async function evaluateWait(tx: Tx, deps: EngineDeps, a: Attempt, step: S
       results.set(row, { met: left <= 0, evidence: { message: `${hhmm(at)} ${left <= 0 ? 'を過ぎました' : 'まで待ちます'}` }, again: Math.min(Math.max(left, 1), 3600) })
     } else if (check.kind === 'business_date' || check.kind === 'batch') {
       const wanted: Wanted = check.kind === 'batch' ? { kind: 'batch', key: config.key, date: config.date } : { kind: 'business_date', key: '' }
-      const r = await readState(tx, a.environmentId, wanted, seen.has(row.id) ? Infinity : timing.stateTtl)
-      if (r.state === 'stale') {
-        needs.push({ key: row.id, run: () => observe(deps, r.sourceId, wanted.date).then(() => undefined) })
+      const r = await readState(tx, a.environmentId, wanted, seen.has(row.id) ? ANY_AGE : { query: timing.stateTtl, screen: timing.screenTtl })
+      if (r.state === 'stale' || (r.state === 'pending' && !seen.has(row.id))) {
+        needs.push({ key: row.id, run: () => observe(deps, r.sourceId, wanted.date, { maxAge: timing.screenTtl }) })
         continue
       }
       const from = r.state === 'known' ? `（${SOURCE[r.source]} ${hhmm(r.observedAt)}）` : ''
-      const [met, message] = r.state === 'unknown' ? [false, r.reason]
+      const [met, message] = r.state === 'unknown' || r.state === 'pending' ? [false, r.reason]
         : check.kind === 'batch' ? [!!r.value.done, `${config.date} の「${config.key}」は ${r.value.status}${from}`]
           : [r.value.date >= config.date, `業務日付 ${r.value.date}${r.value.date >= config.date ? '' : `。${config.date} になるまで待ちます`}${from}`]
-      results.set(row, { met, evidence: { message }, again: timing.statePoll })
+      results.set(row, { met, evidence: { message }, again: stateDelay(r, seen.get(row.id) as Look | undefined, timing) })
     } else if (check.kind === 'signal') {
       // 前回の実行への通知で進まないよう、この試行が始まった後のものだけを使う。
       // 先に終わった待機が使った通知は、翌日の同じ名前の通知とみなさない。同時に待っている工程どうしは、同じ通知で進める
@@ -107,7 +112,7 @@ export async function evaluateWait(tx: Tx, deps: EngineDeps, a: Attempt, step: S
         else needs.push(need)
         continue
       }
-      const r = seen.get(row.id)!
+      const r = seen.get(row.id) as QueryResult
       if (r.outcome === 'rejected') failure = `照会が受け付けられませんでした: ${r.message}`
       else if (r.outcome !== 'ok') results.set(row, { met: false, evidence: { message: `照会できません。続けて試します（${await a.mask(r.message)}）` }, again: timing.statePoll })
       else {
