@@ -85,7 +85,7 @@ export async function listSpecs({ db, actor }: Ctx, projectId: string, kind: Spe
     .orderBy(asc(testSpec.code))
 }
 
-export interface SpecInput { kind: SpecKind; folderId: string | null; code: string; name: string }
+export interface SpecInput { kind: SpecKind; folderId: string | null; code: string; name: string; tags?: string[] | undefined }
 export async function createSpec({ db, actor }: Ctx, projectId: string, input: SpecInput): Promise<{ id: string }> {
   await requireRole(db, actor, projectId, 'designer')
   if (input.folderId) await requireFolder(db, projectId, input.folderId, input.kind, 'folderId')

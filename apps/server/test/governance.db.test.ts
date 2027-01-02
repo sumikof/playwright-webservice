@@ -111,10 +111,11 @@ describe('証跡の保持期間', () => {
     const files = (): Promise<string[]> => readdir(join(root, s.p.id)).catch(() => [])
     return { ...s, spec, finished, files }
   }
-  it('設定しなければ消さない。設定すると、期限を過ぎたものだけを消し、結果は残す', async () => {
+  it('既定は14日。「消さない」にすると消さず、日数を決めると、期限を過ぎたものだけを消し、結果は残す', async () => {
     const { p, finished, files, spec } = await world()
     const [old, recent, kept] = [await finished(100), await finished(5), await finished(100)]
-    expect((await p.admin.get(`${p.base}/retention`)).body).toMatchObject({ evidenceDays: null, files: 3, bytes: 18 })
+    expect((await p.admin.get(`${p.base}/retention`)).body).toMatchObject({ evidenceDays: 14, files: 3, bytes: 18 })
+    expect((await p.admin.put(`${p.base}/retention`, { evidenceDays: null }, (await p.admin.get(`${p.base}/retention`)).body.version)).status).toBe(200)
     await expireEvidence(w.t.db, store, quiet)
     expect(await files()).toHaveLength(3)
 

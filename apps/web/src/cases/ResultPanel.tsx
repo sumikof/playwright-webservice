@@ -18,6 +18,7 @@ export interface Step {
   externalSteps: { name: string; status: 'passed' | 'failed'; durationMs: number; error?: { message: string } }[] | null
   assertions: { name: string; rule: { op?: string; actual?: Binding }; expected?: unknown; actual?: unknown; verdict: Verdict; reason: string }[]
   neededOutputs: string[]
+  /** 送った時点で、環境に入っていた版 */ builds: Partial<Record<'system' | 'db' | 'api', string>> | null
   after: Edge[]; day: number; plannedAt: string | null; expectedBusinessDate: string | null; observedBusinessDate: string | null; deadlineAt: string | null; requireComment: boolean
   waits: { id: string; kind: string; config: { at?: string; date?: string; key?: string; label?: string; operationId?: string }; satisfiedAt: string | null; satisfiedBy: string | null; lastEvaluatedAt: string | null; evidence: { message: string; output?: unknown; result?: 'ok' | 'ng'; comment?: string } | null }[]
   artifacts: Artifact[]
@@ -234,7 +235,7 @@ export function ReconcileBox({ projectId, step, enabled, onChanged }: { projectI
 function Steps({ attempt }: { attempt: Attempt }): ReactNode {
   return (<>
     <table>
-      <thead><tr><th>工程</th><th>状態</th><th>送った値</th><th>受け取った結果</th><th>操作の内訳</th><th>送信</th></tr></thead>
+      <thead><tr><th>工程</th><th>状態</th><th>送った値</th><th>受け取った結果</th><th>操作の内訳</th><th>送信</th><th>対象の版</th></tr></thead>
       <tbody>{attempt.steps.map((s) => (
         <tr key={s.id}>
           <td>{s.name}<br /><code>{s.key}</code></td>
@@ -243,12 +244,14 @@ function Steps({ attempt }: { attempt: Attempt }): ReactNode {
           <td><Json value={s.output} /></td>
           <td>{s.externalSteps?.map((x, i) => <div key={i} className={x.status === 'failed' ? 'bad' : ''}>{x.status === 'failed' ? '✕' : '✓'} {x.name} <small className="muted">{x.durationMs.toLocaleString()}ms</small></div>)}</td>
           <td>{s.submissions.map((x) => <div key={x.requestId} title={`要求ID ${x.requestId}`}>{OUTCOME[x.outcome] ?? x.outcome}　<small className="muted">{time(x.submittedAt)}{x.externalRunId && `　${x.externalRunId}`}{x.reconciledBy && `　${x.reconciledBy}: ${x.reconciliation?.comment ?? ''}`}</small></div>)}</td>
+          <td>{buildLines(s.builds).map(([k, v]) => <div key={k}><small className="muted">{k}</small> {v}</div>)}</td>
         </tr>
       ))}</tbody>
     </table>
     {attempt.variables.length > 0 && <p>変数: {attempt.variables.map((v) => <span key={v.name} className="val"><code>{v.name}</code> = {formatCell(v.value) || '（空）'}　</span>)}</p>}
   </>)
 }
+export const buildLines = (b: Step['builds']): [string, string][] => ([['対象', b?.system], ['DB', b?.db], ['自動化', b?.api]] as [string, string | undefined][]).filter((x): x is [string, string] => !!x[1])
 const Json = ({ value }: { value: unknown }): ReactNode => (value === null || value === undefined ? <span className="muted">—</span> : <pre>{JSON.stringify(value, null, 1)}</pre>)
 
 function Attempts({ projectId, caseId, current, tick, onOpen }: { projectId: string; caseId: string; current: string; tick: number; onOpen: (id: string) => void }): ReactNode {

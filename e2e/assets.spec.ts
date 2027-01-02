@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { expect, type Locator, type Page, test } from '@playwright/test'
 
 const cell = (page: Page, rowNo: number, col: string): Locator => page.locator(`[role=row][aria-rowindex="${rowNo + 1}"] [data-col="${col}"]`)
@@ -135,7 +136,25 @@ test('共通データを登録し、ケースから参照を選んで入れら�
   await cell(page, 1, 'key').click()
   await paste(page, 'A\t全環境\t00001001')
   await save(page)
-  await expect(page.getByRole('option', { name: /得意先/ })).toContainText('1')
+  await expect(page.getByRole('option', { name: '得意先 1' })).toContainText('1')
+
+  // CSV に出し、表計算ソフトで直したものを取り込む。保存するまでは元に戻せる
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'CSV出力' }).click()
+  const csv = readFileSync(await (await download).path(), 'utf8')
+  expect(csv).toContain('00001001')
+  await page.getByLabel('取り込むCSV').setInputFiles({ name: 'a.csv', mimeType: 'text/csv', buffer: Buffer.from(`${csv.trimEnd().replace('00001001', '00001009')}\r\nB10,全環境,2\r\nB2,全環境,3\r\n`) })
+  await expect(cell(page, 1, 'code')).toHaveText('00001009')
+  await expect(page.getByRole('status').filter({ hasText: '追加 2行、変更 1行' })).toBeVisible()
+  await page.getByLabel('並べ替え').selectOption('行の名前')
+  await expect(cell(page, 2, 'key')).toHaveText('B2')
+  await page.getByRole('button', { name: '降順にする' }).click()
+  await expect(cell(page, 1, 'key')).toHaveText('B10')
+  await page.getByLabel('並べ替え').selectOption('')
+  await expect(cell(page, 1, 'key')).toHaveText('A')
+  await cell(page, 1, 'key').click()
+  await page.keyboard.press('Control+z')
+  await expect(cell(page, 1, 'code')).toHaveText('00001001')
 
   await createSpec(page, 'IT-REF', '参照の試験')
   await page.getByRole('button', { name: '行追加' }).click()

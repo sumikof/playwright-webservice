@@ -7,6 +7,7 @@ import { createQueue, enqueueWith } from './queue.js'
 import { Engine } from './run/engine.js'
 import { startWorker } from './run/worker.js'
 import { startHousekeeping } from './service/retention.js'
+import { startProbes } from './service/target-health.js'
 
 const config = loadConfig()
 const logger = createLogger(config.LOG_LEVEL, 'worker')
@@ -25,12 +26,13 @@ const engine = new Engine({
 if (!config.ARTIFACT_DIR) logger.warn('ARTIFACT_DIR is not set; screenshots and traces will not be saved')
 const stop = await startWorker(boss, engine, logger, { concurrency: config.WORKER_CONCURRENCY })
 const stopHousekeeping = startHousekeeping(db, artifacts, logger)
+const stopProbes = startProbes(engine.deps, logger)
 logger.info({ concurrency: config.WORKER_CONCURRENCY }, 'worker started')
 
 const shutdown = async (signal: string): Promise<void> => {
   logger.info({ signal }, 'worker stopping')
   setTimeout(() => process.exit(1), config.SHUTDOWN_TIMEOUT_MS + 2000).unref()
-  await Promise.all([stop(), stopHousekeeping()])
+  await Promise.all([stop(), stopHousekeeping(), stopProbes()])
   await boss.stop({ graceful: true, timeout: config.SHUTDOWN_TIMEOUT_MS })
   await pool.end()
   process.exit(0)

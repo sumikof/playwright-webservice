@@ -92,8 +92,8 @@ export const project = pgTable('project', {
   code: text('code').notNull().unique(),
   name: text('name').notNull(),
   archivedAt: at('archived_at'),
-  /** 証跡を残す日数。NULL は消さない。結果と判定は、日数にかかわらず残す */
-  evidenceDays: integer('evidence_days'),
+  /** 証跡を残す日数。新しいプロジェクトは14日。NULL は消さない。結果と判定は、日数にかかわらず残す */
+  evidenceDays: integer('evidence_days').default(14),
   createdAt: createdAt(),
   version: version(),
 }, (t) => [check('project_evidence_days', sql`${t.evidenceDays} between 1 and 3650`)])

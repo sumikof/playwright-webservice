@@ -8,6 +8,7 @@ import { contentHash, type ContractChange, diffContract } from '../engine/contra
 import { audit, type Ctx, type Queryable, requireRole, type Settings } from './context.js'
 import { AppError, conflict, invalid, type Issue, notFound, uniqueOr } from './errors.js'
 import type { SecretBox } from './secret-box.js'
+import { type BuildsView, type HealthView, latestBuilds, probe } from './target-health.js'
 
 const one = <T>(rows: T[]): T => {
   const [row] = rows
@@ -37,11 +38,22 @@ export async function createSystem({ db, actor }: Ctx, projectId: string, input:
   )
 }
 
+/** 名称の変更と保管。使っている仕様や実行の記録が残るため、削除はしない */
+export async function updateSystem({ db, actor }: Ctx, projectId: string, id: string, version: number, patch: { name?: string | undefined; archived?: boolean | undefined }): Promise<void> {
+  await requireRole(db, actor, projectId, 'admin')
+  await db.transaction(async (tx) => {
+    const where = and(eq(targetSystem.projectId, projectId), eq(targetSystem.id, id))
+    const rows = await tx.update(targetSystem).set({ ...(patch.name !== undefined && { name: patch.name }), ...(patch.archived !== undefined && { archivedAt: patch.archived ? new Date() : null }), version: sql`${targetSystem.version} + 1` }).where(and(where, eq(targetSystem.version, version))).returning({ id: targetSystem.id })
+    if (rows.length === 0) throw conflict(one(await tx.select(systemColumns).from(targetSystem).where(where)))
+    await audit(tx, actor, { action: 'system.update', projectId, targetType: 'system', targetId: id, detail: patch })
+  })
+}
+
 // ---- 環境と接続先 ----
 
 export type EndpointView = {
   systemId: string; apiBaseUrl: string; authSecret: string | null; maxConcurrency: number; allowSensitive: boolean; enabled: boolean
-  version: number; lastSyncedAt: Date | null
+  version: number; lastSyncedAt: Date | null; /** 最後に稼働を確かめた結果 */ health: HealthView; /** 入っている版 */ builds: BuildsView
 }
 export type EnvironmentView = { id: string; name: string; calendarId: string | null; version: number; endpoints: EndpointView[] }
 
@@ -56,12 +68,19 @@ export async function listEnvironments({ db, actor }: Ctx, projectId: string): P
     .select({
       environmentId: systemEndpoint.environmentId, systemId: systemEndpoint.systemId, apiBaseUrl: systemEndpoint.apiBaseUrl, authSecret: secret.name,
       maxConcurrency: systemEndpoint.maxConcurrency, allowSensitive: systemEndpoint.allowSensitive, enabled: systemEndpoint.enabled, version: systemEndpoint.version,
+      healthOk: systemEndpoint.healthOk, healthMessage: systemEndpoint.healthMessage, healthCheckedAt: systemEndpoint.healthCheckedAt,
       lastSyncedAt: sql<Date | null>`(select max(${endpointOperation.lastSyncedAt}) from ${endpointOperation} where ${endpointOperation.endpointId} = ${systemEndpoint.id})`.mapWith(endpointOperation.lastSyncedAt),
     })
     .from(systemEndpoint)
     .leftJoin(secret, eq(secret.id, systemEndpoint.authSecretId))
     .where(eq(systemEndpoint.projectId, projectId))
-  return envs.map((e) => ({ ...e, endpoints: endpoints.filter((p) => p.environmentId === e.id).map(({ environmentId: _, ...p }) => p) }))
+  const builds = await latestBuilds(db, { projectId })
+  return envs.map((e) => ({
+    ...e,
+    endpoints: endpoints.filter((p) => p.environmentId === e.id).map(({ environmentId, healthOk, healthMessage, healthCheckedAt, ...p }) => ({
+      ...p, health: healthCheckedAt && { ok: !!healthOk, message: healthMessage, checkedAt: healthCheckedAt }, builds: builds.find((b) => b.environmentId === environmentId && b.systemId === p.systemId)?.builds ?? {},
+    })),
+  }))
 }
 
 export async function createEnvironment({ db, actor }: Ctx, projectId: string, input: { name: string }): Promise<{ id: string }> {
@@ -249,15 +268,8 @@ export async function endpointClient(ctx: Access, row: { projectId: string; apiB
 
 export async function checkEndpoint(ctx: Ctx, projectId: string, environmentId: string, systemId: string): Promise<{ ok: boolean; message: string; elapsedMs: number }> {
   await requireRole(ctx.db, ctx.actor, projectId, 'admin')
-  const { client } = await openEndpoint(ctx, projectId, environmentId, systemId)
-  const started = performance.now()
-  try {
-    await client.health()
-    return { ok: true, message: '接続できました', elapsedMs: Math.round(performance.now() - started) }
-  } catch (err) {
-    if (!(err instanceof EngineError)) throw err
-    return { ok: false, message: err.message, elapsedMs: Math.round(performance.now() - started) }
-  }
+  await requireEnvironment(ctx.db, projectId, environmentId)
+  return probe(ctx, one(await ctx.db.select().from(systemEndpoint).where(and(eq(systemEndpoint.projectId, projectId), eq(systemEndpoint.environmentId, environmentId), eq(systemEndpoint.systemId, systemId)))))
 }
 
 type OperationRef = { kind: 'scenario' | 'query'; externalId: string; summary: string }

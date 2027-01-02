@@ -331,6 +331,9 @@ erDiagram
 | allow_sensitive | boolean | ○ |  |
 | enabled | boolean | ○ |  |
 | capabilities | text[] | ○ |  |
+| health_ok | boolean |  |  |
+| health_message | text |  |  |
+| health_checked_at | timestamp with time zone |  |  |
 | version | integer | ○ |  |
 
 一意: `environment_id, system_id`、`project_id, id`
@@ -641,6 +644,7 @@ erDiagram
 | name | text | ○ |  |
 | environment_id | uuid | ○ | → environment |
 | target_build | text |  |  |
+| max_concurrency | integer |  |  |
 | status | plan_status（draft / active / closed） | ○ |  |
 | starts_on | date |  |  |
 | ends_on | date |  |  |
@@ -648,7 +652,7 @@ erDiagram
 
 一意: `project_id, code`、`project_id, id`
 
-検査制約: `test_plan_period`
+検査制約: `test_plan_concurrency`、`test_plan_period`
 
 ### test_spec
 
@@ -924,6 +928,7 @@ erDiagram
 | input | jsonb |  |  |
 | output | jsonb |  |  |
 | error | jsonb |  |  |
+| builds | jsonb |  |  |
 | next_check_at | timestamp with time zone |  |  |
 | started_at | timestamp with time zone |  |  |
 | finished_at | timestamp with time zone |  |  |
@@ -941,7 +946,6 @@ erDiagram
 | contract_id | uuid |  | → operation_contract |
 | api_base_url | text | ○ |  |
 | auth_secret_id | uuid |  |  |
-| api_build | text |  |  |
 | external_run_id | text |  |  |
 | external_steps | jsonb |  |  |
 | outcome | submission_outcome（pending / accepted / not_accepted / rejected / unknown / reconciled_done / reconciled_not_executed） | ○ |  |

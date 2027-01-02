@@ -72,7 +72,7 @@ function Requirements({ projectId, canEdit, rowHeight }: Common): ReactNode {
     const keys = { code: 'code', title: 'title', body: 'body', parentId: 'parent', excludedReason: 'excludedReason' } as const
     return send(path, p, key, (c) => ({ code: read(c, 'code'), title: read(c, 'title'), body: read(c, 'body'), parentId: parent(read(c, 'parent')), excludedReason: read(c, 'excludedReason') || null }), (c, f) => only(f, c, keys))
   }
-  return <Panes center={<TableEditor {...{ rowHeight, canEdit, columns, copyCells }} store={data} name="要求" settingsKey="columns.requirements" onSave={save} onActive={() => {}}
+  return <Panes center={<TableEditor {...{ rowHeight, canEdit, columns, copyCells }} store={data} name="要求" csv={{ keys: ['code'] }} settingsKey="columns.requirements" onSave={save} onActive={() => {}}
     readConflicts={(current) => conflicts<Requirement>(current, (r) => requirementCells(r, new Map(data.getSnapshot().rows.map((x) => [x.id, read(x.cells, 'code')]))))}
     empty={`「行追加」か、Excelからの貼り付けで追加できます。上位の要求は、コードで指定します。${NOTE}`} />} />
 }
@@ -107,7 +107,7 @@ function Conditions({ projectId, canEdit, rowHeight }: Common): ReactNode {
     }), (c, f) => only(f, c, keys))
   }
   return <Panes
-    center={<TableEditor {...{ store, rowHeight, canEdit, columns, copyCells }} name="観点" settingsKey="columns.conditions" onSave={save} onActive={setActiveId}
+    center={<TableEditor {...{ store, rowHeight, canEdit, columns, copyCells }} name="観点" csv={{ keys: ['code'] }} settingsKey="columns.conditions" onSave={save} onActive={setActiveId}
       filters={[{ key: 'none', label: 'ケースなし', match: (r: TableRow<{ cases: number }>) => r.state.cases === 0 && read(r.cells, 'excludedReason') === '' }, { key: 'excluded', label: '対象外', match: (r) => read(r.cells, 'excludedReason') !== '' }]}
       readConflicts={(current) => conflicts<Condition>(current, (r) => conditionCells(r, codes))}
       empty={`「行追加」か、Excelからの貼り付けで追加できます。ケースとは、ケース表の「観点…」で結び付けます。${NOTE}`} />}

@@ -88,9 +88,12 @@ export class PlaywrightApiClient {
     }
   }
 
-  async health(): Promise<void> {
+  /** 稼働していれば、版を返す(返さない playwright-api もある) */
+  async health(): Promise<string | undefined> {
     const { status, body } = await this.getJson('/health', 5000)
     if (status !== 200 || (body as { status?: unknown }).status !== 'ok') throw new EngineError(`稼働を確認できません(HTTP ${status})`)
+    const { build, version } = body as { build?: unknown; version?: unknown }
+    return [build, version].find((v) => typeof v === 'string' && v !== '' && v.length <= 200) as string | undefined
   }
 
   async fetchCatalog(): Promise<{ entries: CatalogEntry[]; issues: Issue[] }> {

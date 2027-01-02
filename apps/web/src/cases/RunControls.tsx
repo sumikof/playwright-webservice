@@ -6,11 +6,11 @@ import type { TableActions } from '../table/TableEditor'
 import { useLoad } from '../useLoad'
 import { VerdictBadge } from '../Verdict'
 import type { CaseRow } from './CaseWorkspace'
-import { type Dates, StartDate, useStartCheck } from './startCheck'
+import { type Dates, type Preset, StartDate, useStartCheck } from './startCheck'
 import { RESTORED } from './ResultPanel'
 
 interface Finding { level: 'error' | 'warning'; at: string; message: string }
-interface Check { total: number; runnable: number; writes: { name: string; unclassified: boolean }[]; setup: Finding[]; cases: { id: string; findings: Finding[] }[]; dates: Dates | null; restored: number }
+interface Check { total: number; runnable: number; writes: { name: string; unclassified: boolean }[]; setup: Finding[]; cases: { id: string; findings: Finding[] }[]; dates: Dates | null; presets: Preset[]; restored: number }
 /** 開始日の業務日付が決まらないときは、確認の画面で入力できるようにする */
 const needsDate = (check: Check): boolean => check.dates !== null || check.setup.some((f) => f.message.includes('開始日（D0）'))
 interface Batch { id: string; environmentName: string; requestedBy: string; total: number; finished: number; needsAttention: number; paused: number; restored: number; verdicts: Partial<Record<Verdict, number>> }
@@ -18,7 +18,7 @@ interface Batch { id: string; environmentName: string; requestedBy: string; tota
 /** これ以上の件数は、押し間違いを防ぐため件数を示して確かめる */
 const CONFIRM_FROM = 100
 
-export function RunControls({ projectId, specId, rows, tick, scenario = false, actions: { targets, save, notify }, busy }: { scenario?: boolean; projectId: string; specId: string; rows: readonly CaseRow[]; tick: number; actions: TableActions; busy: boolean }): ReactNode {
+export function RunControls({ projectId, specId, rows, tick, actions: { targets, save, notify }, busy }: { projectId: string; specId: string; rows: readonly CaseRow[]; tick: number; actions: TableActions; busy: boolean }): ReactNode {
   const { data: environments } = useLoad(useCallback((signal: AbortSignal) => api<{ items: { id: string; name: string }[] }>('GET', `/projects/${projectId}/environments`, { signal }), [projectId]))
   const batches = useLoad(useCallback((signal: AbortSignal) => api<{ items: Batch[] }>('GET', `/projects/${projectId}/batches?specId=${specId}&open=true&limit=20`, { signal }), [projectId, specId]))
   const { reload } = batches
@@ -80,7 +80,7 @@ export function RunControls({ projectId, specId, rows, tick, scenario = false, a
           <progress max={b.total} value={b.finished} />{b.environmentName} {b.finished.toLocaleString()} / {b.total.toLocaleString()}件
           {(['FAIL', 'ERROR'] as const).map((v) => b.verdicts[v] ? <span key={v} className="count"><VerdictBadge verdict={v} />{b.verdicts[v]}</span> : null)}
           {b.needsAttention > 0 && <span className="bad">結果確認 {b.needsAttention}</span>}
-          {([['pause', '中断'], ['resume', '再開']] as const).filter(([action]) => (action === 'resume' ? b.paused > 0 : scenario && b.finished + b.paused < b.total)).map(([action, label]) => <button key={action} disabled={working} title={action === 'pause' ? '続きから再開できます。送信済みの操作は、結果を受け取ってから止まります' : '中断したところから続けます'} onClick={() => void guard(async () => {
+          {([['pause', '中断'], ['resume', '再開']] as const).filter(([action]) => (action === 'resume' ? b.paused > 0 : b.finished + b.paused < b.total)).map(([action, label]) => <button key={action} disabled={working} title={action === 'pause' ? '続きから再開できます。送信済みの操作は、結果を受け取ってから止まります' : '中断したところから続けます'} onClick={() => void guard(async () => {
             const restored = action === 'resume' && b.restored > 0
             if (restored && !confirm(`${RESTORED}（${b.restored.toLocaleString()}件）\n\n全てのケースについて確かめましたか？ 1件ずつ再開するか取り消すには、ケースを選び、下の結果の欄で行ってください`)) return
             const { changed } = await api<{ changed: number }>('POST', `/projects/${projectId}/batches/${b.id}/${action}`, restored ? { body: { confirmedRestored: true } } : {})

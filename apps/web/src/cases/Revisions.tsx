@@ -1,4 +1,4 @@
-import { type ColumnDef, type Definition, STEP_KIND_TEXT } from '@pws/shared'
+import { type CellValue, type ColumnDef, type Definition, formatCell, ruleOf, ruleText, STEP_KIND_TEXT, stepLines } from '@pws/shared'
 import { type ReactNode, useCallback, useState } from 'react'
 import { api } from '../api'
 import { ErrorNote } from '../form'
@@ -52,7 +52,7 @@ function summary({ diff: d }: Item): string[] {
     return [creates.length > 0 && `${creates.length}行を追加`, updates.length > 0 && `${updates.length}行を変更`, deletes.length > 0 && `${deletes.length}行を削除`].filter((x) => x !== false)
   }
   const [before, after] = (d.before && d.after ? [d.before, d.after] : [{}, d]) as [{ columns?: ColumnDef[] }, { columns?: ColumnDef[]; name?: string; archived?: boolean }]
-  const out = [after.name !== undefined && '名称を変更', after.archived === true && '保管', after.archived === false && '保管から戻した'].filter((x) => x !== false)
+  const out = [after.name !== undefined && '名称・場所・タグの設定を変更', after.archived === true && '保管', after.archived === false && '保管から戻した'].filter((x) => x !== false)
   return after.columns ? [...out, ...compare('列', before.columns ?? [], after.columns)] : out.length > 0 ? out : ['設定を変更']
 }
 
@@ -95,11 +95,18 @@ function Content({ path }: { path: string }): ReactNode {
   const { data, error } = useLoad(useCallback((signal: AbortSignal) => api<{ content: Content }>('GET', path, { signal }), [path]))
   if (!data) return error ? <ErrorNote error={error} /> : <p className="empty">読み込んでいます…</p>
   const { columns, steps, rows } = data.content
+  const heads = columns.filter((c) => rows?.some((r) => r.values[c.key]))
+  const show = (c: ColumnDef, v: unknown): string => (c.sensitive && v ? '＊＊＊' : v ? formatCell(v as CellValue, ruleOf(c)) : '')
   return (
-    <div className="columns">
-      {steps && <div><h3>工程</h3><ol>{steps.map((s) => <li key={s.key}>{s.day ? `D${s.day} ` : ''}{s.name}<small className="muted">　{STEP_KIND_TEXT[s.kind]}{s.assertions.length > 0 && `・検証${s.assertions.length}件`}</small></li>)}</ol>{steps.length === 0 && <p className="muted">なし</p>}</div>}
-      <div><h3>列</h3><ul>{columns.map((c) => <li key={c.key}>{c.title || c.key} <code>{c.key}</code></li>)}</ul>{columns.length === 0 && <p className="muted">なし</p>}</div>
-      {rows && <div><h3>行（{rows.length.toLocaleString()}件）</h3><p>{rows.slice(0, 50).map((r) => r.key).join('、')}{rows.length > 50 && ' ほか'}</p></div>}
+    <div className="revision">
+      {steps && <><h3>工程</h3><ol>{steps.map((s) => <li key={s.key}>
+        {s.day ? `D${s.day} ` : ''}<b>{s.name}</b><small className="muted">　{STEP_KIND_TEXT[s.kind]}</small>
+        {stepLines(s, { steps }).map((t, i) => <div key={i} className="val">{t}</div>)}
+        {s.assertions.map((a, i) => <div key={i} className="val">✓ {a.name || '検証'}{!a.enabled && '（使わない）'}: {ruleText(a.rule)}</div>)}
+      </li>)}</ol>{steps.length === 0 && <p className="muted">なし</p>}</>}
+      <h3>列</h3><ul>{columns.map((c) => <li key={c.key}>{c.title || c.key} <code>{c.key}</code>{c.required && <small className="muted">　必須</small>}{c.sensitive && <small className="muted">　機密</small>}{c.options && <small className="muted">　{c.options.join('、')}</small>}</li>)}</ul>{columns.length === 0 && <p className="muted">なし</p>}
+      {rows && <><h3>行（{rows.length.toLocaleString()}件）</h3><div className="scroll"><table className="list" aria-label="版の行"><thead><tr><th>行の名前</th>{heads.map((c) => <th key={c.key}>{c.title || c.key}</th>)}</tr></thead>
+        <tbody>{rows.slice(0, 200).map((r, i) => <tr key={i}><td>{r.key}</td>{heads.map((c) => <td key={c.key} className="val">{show(c, r.values[c.key])}</td>)}</tr>)}</tbody></table></div>{rows.length > 200 && <p className="muted">ほか{(rows.length - 200).toLocaleString()}件</p>}</>}
     </div>
   )
 }

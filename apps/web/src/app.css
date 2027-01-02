@@ -59,7 +59,7 @@ button[aria-pressed='true'] { background: var(--sel); border-color: var(--accent
 .fill input { width: 116px; }
 .inline { display: flex; align-items: center; gap: 4px; color: var(--text-2); }
 .grid-host { flex: 1; min-height: 0; }
-.status { display: flex; gap: 18px; height: 24px; align-items: center; padding: 0 8px; border-top: 1px solid var(--line-strong); background: var(--head); color: var(--text-2); flex: none; white-space: nowrap; overflow: hidden; }
+.status { display: flex; gap: 18px; height: 24px; align-items: center; padding: 0 190px 0 8px; border-top: 1px solid var(--line-strong); background: var(--head); color: var(--text-2); flex: none; white-space: nowrap; overflow: hidden; }
 .hint { color: var(--muted); }
 .notice { display: flex; align-items: center; gap: 8px; padding: 3px 8px; border-bottom: 1px solid var(--line); background: var(--sel); flex: none; }
 .notice-warn { background: var(--warn-bg); }
@@ -246,3 +246,6 @@ pre { margin: 0; padding: 8px 10px; }
 .m-list { list-style: none; margin: 0; padding: 0; } .m-list li { border-bottom: 1px solid var(--line); } .m-list li > * { display: grid; gap: 3px; width: 100%; min-height: 48px; padding: 9px 2px; text-align: left; white-space: normal; overflow-wrap: anywhere; color: var(--text); text-decoration: none; border: 0; background: none; } .m-list small { color: var(--muted); }
 .m .tabs { height: auto; flex-wrap: wrap; } .m .coverage, .m .result { display: block; overflow: visible; height: auto; } .m .result > * { overflow-x: auto; } .m .coverage table { display: block; overflow-x: auto; width: 100%; min-width: 0; } .m .stats { padding: 10px 0; } .m .stat { flex: 1; } .m .pad { padding: 8px 0; } .m img { max-width: 100%; height: auto; }
 .m .coverage th { white-space: nowrap; }
+.filters { position: sticky; top: 0; z-index: 1; background: var(--head); padding: 6px 8px; display: flex; flex-direction: column; gap: 4px; border-bottom: 1px solid var(--line); } .filters input[type=date] { flex: 1; min-width: 0; }
+.tag { margin-left: 4px; padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; font-style: normal; font-weight: 400; font-size: 11px; color: var(--muted); }
+.revision { padding: 4px 8px; } .revision h3 { margin: 8px 0 2px; }

@@ -32,6 +32,13 @@ export function shiftBusinessDay(c: Calendar, from: string, n: number): string {
   return day
 }
 
+/** その日を含む月から n か月後(負なら前)の末日 */
+export const monthEnd = (day: string, n = 0): string => new Date(Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) + n, 0)).toISOString().slice(0, 10)
+/** その日を含む年度(4月〜3月)から n 年度後の末日 */
+export const fiscalYearEnd = (day: string, n = 0): string => `${String(Number(day.slice(0, 4)) + (Number(day.slice(5, 7)) >= 4 ? 1 : 0) + n).padStart(4, '0')}-03-31`
+/** その日か、その前の最後の営業日 */
+export const lastBusinessDay = (c: Calendar, day: string): string => (isBusinessDay(c, day) ? day : shiftBusinessDay(c, day, -1))
+
 /** 対象システムが返す日付。20261001、2026/10/01、2026-10-01T00:00:00 を読む。時差の付いた日時は、日本時間の日付にする */
 export function parseBusinessDate(v: unknown): string | undefined {
   const s = String(v ?? '').trim()

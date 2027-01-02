@@ -129,6 +129,8 @@ start() {
   die '起動していますが、正常になりません。上の記録を確かめてください'
 }
 backup() {
+  # 起動し直した直後は、整うまで待つ
+  for _ in $(seq 30); do healthy db && break; sleep 1; done
   healthy db || die 'DBが動いていません'
   local keep name f
   keep=$(setting BACKUP_KEEP_DAYS 14); [[ $keep =~ ^[1-9][0-9]*$ ]] || die 'BACKUP_KEEP_DAYS には、1以上の日数を書いてください'

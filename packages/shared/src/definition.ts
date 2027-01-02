@@ -22,10 +22,12 @@ export const KEY_PATTERN = /^[A-Za-z][\w-]{0,99}$/
 export type Values = Record<string, CellValue>
 
 /** 計算。文字の式は評価せず、構文木だけを保存する。集計(sum・min・max)と length は、明細の列も受け取る */
-export const CALC_FNS = ['add', 'sub', 'mul', 'div', 'sum', 'min', 'max', 'length', 'addBusinessDays'] as const
+export const CALC_FNS = ['add', 'sub', 'mul', 'div', 'sum', 'min', 'max', 'length', 'addBusinessDays', 'monthEnd', 'monthEndBusinessDay', 'fiscalYearEnd', 'fiscalYearEndBusinessDay'] as const
+/** 日付の計算。営業日を使うものは、環境のカレンダーが要る */
+export const CALENDAR_FNS: readonly string[] = ['addBusinessDays', 'monthEndBusinessDay', 'fiscalYearEndBusinessDay']
 export type CalcFn = (typeof CALC_FNS)[number]
 /** 引数の数。undefined は1つ以上 */
-export const CALC_ARGS: Record<CalcFn, number | undefined> = { add: 2, sub: 2, mul: 2, div: 2, sum: undefined, min: undefined, max: undefined, length: 1, addBusinessDays: 2 }
+export const CALC_ARGS: Record<CalcFn, number | undefined> = { add: 2, sub: 2, mul: 2, div: 2, sum: undefined, min: undefined, max: undefined, length: 1, addBusinessDays: 2, monthEnd: 2, monthEndBusinessDay: 2, fiscalYearEnd: 2, fiscalYearEndBusinessDay: 2 }
 
 /** 値の指定。固定値・参照・計算。参照では、明細の全行の列を steps.q.rows.*.qty のように表す */
 export type Binding = ({ from: 'const'; value: CellValue } | { from: 'ref'; path: string } | { from: 'calc'; fn: CalcFn; args: Binding[] }) & { /** 共通手順の機密の入力に渡した値。展開のときに付ける */ sensitive?: true }

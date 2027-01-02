@@ -66,7 +66,7 @@ export function assetRoutes(app: App): void {
     async (c) => c.json({ items: await specs.listSpecs(ctxOf(c), c.req.valid('param').pid, c.req.valid('query').kind) }, 200),
   )
   app.openapi(
-    createRoute({ method: 'post', path: `${P}/specs`, summary: 'テスト仕様の作成', request: { params: projectParam, body: body(z.object({ kind, folderId: uuid.nullable(), code, name })) }, responses: ok(z.object({ id: uuid })) }),
+    createRoute({ method: 'post', path: `${P}/specs`, summary: 'テスト仕様の作成', request: { params: projectParam, body: body(z.object({ kind, folderId: uuid.nullable(), code, name, tags: z.array(z.string().max(100)).max(50).optional() })) }, responses: ok(z.object({ id: uuid })) }),
     async (c) => c.json(await specs.createSpec(ctxOf(c), c.req.valid('param').pid, c.req.valid('json')), 200),
   )
   app.openapi(
@@ -104,7 +104,7 @@ export function assetRoutes(app: App): void {
       method: 'post', path: `${P}/specs/{id}/check`, summary: '実行前検査', request: { params: param, body: body(z.object({ environmentId: uuid, caseIds: z.array(uuid).min(1).max(MAX_ROWS), businessDate: z.iso.date().optional() })) },
       responses: ok(z.object({
         total: z.number(), runnable: z.number(), writes: z.array(z.object({ name: z.string(), unclassified: z.boolean() })), setup: z.array(finding),
-        dates: z.object({ businessDays: z.array(z.string()), plannedDays: z.array(z.string()) }).nullable(), restored: z.number(), cases: z.array(z.object({ id: uuid, findings: z.array(finding) })),
+        dates: z.object({ businessDays: z.array(z.string()), plannedDays: z.array(z.string()) }).nullable(), presets: z.array(z.object({ label: z.string(), day: z.string() })), restored: z.number(), cases: z.array(z.object({ id: uuid, findings: z.array(finding) })),
       })),
     }),
     async (c) => {

@@ -207,7 +207,7 @@ function SpecCases({ projectId, spec, rowHeight, canEdit, role, tabs, onChanged,
           loading={progress ? `読み込み中 ${progress.done.toLocaleString()} / ${progress.total.toLocaleString()}件` : undefined}
           empty={canEdit ? '「行追加」か、Excelからの貼り付けでケースを追加できます' : 'ケースがまだありません'}
           onSave={(pending, key) => saveCases(base, pending, key, origins)} onSaved={() => { onChanged(); void refreshStates().catch(() => {}) }} onActive={setActiveId}
-          actions={(a) => hasRole(role, 'executor') && <><RunControls {...{ projectId, rows, tick }} specId={spec.id} scenario={spec.kind === 'scenario'} actions={a} busy={progress !== null} /><RecordSelected projectId={projectId} actions={a} attemptOf={(id) => rows.find((r) => r.id === id)?.state.attemptId} onDone={() => undefined} /></>}
+          actions={(a) => hasRole(role, 'executor') && <><RunControls {...{ projectId, rows, tick }} specId={spec.id} actions={a} busy={progress !== null} /><RecordSelected projectId={projectId} actions={a} attemptOf={(id) => rows.find((r) => r.id === id)?.state.attemptId} onDone={() => undefined} /></>}
           tools={(a) => <>{canEdit && <><AddToPlan projectId={projectId} actions={a} /><LinkConditions {...{ projectId, links }} specId={spec.id} actions={a} /><Generate {...{ projectId, store, origins }} spec={spec} active={active} actions={a} busy={progress !== null} /></>}<CsvTools {...{ projectId, store, columns, dirty, canEdit }} specId={spec.id} actions={a} busy={progress !== null} /></>}
         />
       </>}

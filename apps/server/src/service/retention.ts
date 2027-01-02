@@ -106,6 +106,11 @@ export async function cleanRecords(db: Db): Promise<void> {
   await db.delete(loginThrottle).where(lt(loginThrottle.updatedAt, ago('1 day')))
   // 取り込む前の内容には業務データが入るため、期限が来たら消す。反映した記録は残す
   await db.update(importJob).set({ status: 'expired', plan: {} }).where(and(eq(importJob.status, 'previewed'), lt(importJob.expiresAt, new Date())))
+  // 環境の観測は、次の観測で役目を終える。いまの値と、バッチの業務日付ごとの最後の値は残す
+  await db.execute(sql`delete from environment_observation d where d.observed_at < ${ago('60 days')} and d.kind <> 'build' and exists (
+    select 1 from environment_observation n where n.environment_id = d.environment_id and n.kind = d.kind and n.key = d.key and n.system_id is not distinct from d.system_id and n.observed_at > d.observed_at and (d.kind <> 'batch' or n.value->>'date' is not distinct from d.value->>'date'))`)
+  // 通知は、始まった後の試行だけが使う。半年を超えて待つ試行はないものとする
+  await db.execute(sql`delete from external_signal where received_at < ${ago('180 days')}`)
   await db.delete(pendingIdentity).where(lt(pendingIdentity.lastSeenAt, ago('180 days')))
 }
 

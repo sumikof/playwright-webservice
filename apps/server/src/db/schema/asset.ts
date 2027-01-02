@@ -373,6 +373,8 @@ export const testPlan = pgTable(
     name: text('name').notNull(),
     environmentId: uuid('environment_id').notNull(),
     targetBuild: text('target_build'),
+    /** この計画で同時に動かす操作の数。NULL は接続先ごとの上限だけで決まる */
+    maxConcurrency: integer('max_concurrency'),
     status: planStatus('status').notNull().default('draft'),
     startsOn: date('starts_on'),
     endsOn: date('ends_on'),
@@ -382,6 +384,7 @@ export const testPlan = pgTable(
     unique().on(t.projectId, t.code),
     unique().on(t.projectId, t.id),
     foreignKey({ columns: [t.projectId, t.environmentId], foreignColumns: [environment.projectId, environment.id] }),
+    check('test_plan_concurrency', sql`${t.maxConcurrency} between 1 and 100`),
     check('test_plan_period', sql`${t.endsOn} >= ${t.startsOn}`),
   ],
 )

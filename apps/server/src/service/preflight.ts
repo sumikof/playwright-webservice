@@ -1,11 +1,11 @@
-import { type CellValue, conditionalSteps, type Definition, type ExpandIssue, hasRole, ruleOf, type SideEffect, UNSET, validateCell, type Values, waitChecks } from '@pws/shared'
+import { type CellValue, conditionalSteps, type Definition, type ExpandIssue, hasRole, ruleOf, type SideEffect, UNSET, validateCell, type Values, waitChecks, todayInTokyo } from '@pws/shared'
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import { endpointOperation, environment, environmentValue, operation, operationContract, sharedDataRow, sharedDataSet, systemEndpoint, targetSystem, testCase } from '../db/schema/index.js'
 import { EMPTY_EXPECTED, isMeaningless, SECRET_IN_CHECK } from '../verify/evaluate.js'
 import { buildInput } from '../verify/input.js'
 import { type EnvEntry, resolveBinding, type Scope, type SharedAsset, sharedRows } from '../verify/scope.js'
 import { type Ctx, type Queryable, requireRole } from './context.js'
-import { type DatePlan, planDates, refreshBusinessDate } from './dates.js'
+import { type DatePlan, type DatePreset, datePresets, lastUsedDay, planDates, refreshBusinessDate } from './dates.js'
 import { notFound } from './errors.js'
 import { loadExpanded } from './specs.js'
 import { bindingsIn, callsOf, checksIn, operationsIn, rulesIn, rulesOf } from './steps.js'
@@ -35,7 +35,7 @@ export const pickEnv = (env: Assets['env'], keys: Iterable<string>): Assets['env
 export interface Target {
   operationId: string; kind: 'scenario' | 'query'; externalId: string; name: string; sideEffect: SideEffect; systemName: string
   /** null = この環境に接続先がないか、同期していない */
-  endpoint: { id: string; enabled: boolean; allowSensitive: boolean } | null
+  endpoint: { id: string; enabled: boolean; allowSensitive: boolean; authSecretId: string | null } | null
   contract: { id: string; inputSchema: unknown; outputSchema: unknown } | null
   available: boolean
 }
@@ -52,7 +52,7 @@ export async function loadTargets(db: Queryable, projectId: string, environmentI
     .where(and(eq(operation.projectId, projectId), inArray(operation.id, [...ids])))
   return new Map(rows.map((r) => [r.op.id, {
     operationId: r.op.id, kind: r.op.kind, externalId: r.op.externalId, name: r.op.summary || r.op.externalId, sideEffect: r.op.sideEffect, systemName: r.system,
-    endpoint: r.endpoint && { id: r.endpoint.id, enabled: r.endpoint.enabled, allowSensitive: r.endpoint.allowSensitive },
+    endpoint: r.endpoint && { id: r.endpoint.id, enabled: r.endpoint.enabled, allowSensitive: r.endpoint.allowSensitive, authSecretId: r.endpoint.authSecretId },
     contract: r.contract && { id: r.contract.id, inputSchema: r.contract.inputSchema, outputSchema: r.contract.outputSchema },
     available: r.op.enabled && !!r.contract && !r.missingSince,
   }]))
@@ -149,7 +149,7 @@ export interface CheckResult {
   /** バックアップから復元した結果が残り、業務画面での確認が必要な件数 */
   restored: number
   /** 業務日付を使う手順の、D0 からの日付。使わなければ null */
-  dates: DatePlan | null
+  dates: DatePlan | null; /** 開始日として選びやすい日 */ presets: DatePreset[]
   /** 問題のあるケースだけ */
   cases: { id: string; findings: Finding[] }[]
 }
@@ -182,7 +182,7 @@ export async function checkSpec(ctx: Ctx, projectId: string, specId: string, inp
   const checked = cases.map((c) => ({ id: c.id, findings: checkCase(def, targets, assets, c.values) }))
   const blocked = checked.filter((c) => c.findings.some((f) => f.level === 'error')).length
   return {
-    total: cases.length, runnable: setup.some((f) => f.level === 'error') ? 0 : cases.length - blocked, setup, dates: dates.plan ?? null, restored: (await restoredCases(db, input.environmentId, input.caseIds)).length, cases: checked.filter((c) => c.findings.length > 0),
+    total: cases.length, runnable: setup.some((f) => f.level === 'error') ? 0 : cases.length - blocked, setup, dates: dates.plan ?? null, presets: lastUsedDay(def, values, assets) === undefined ? [] : await datePresets(db, input.environmentId, dates.plan?.businessDays[0] ?? todayInTokyo()), restored: (await restoredCases(db, input.environmentId, input.caseIds)).length, cases: checked.filter((c) => c.findings.length > 0),
     writes: [...targets.values()].filter((t) => t.sideEffect !== 'read').map((t) => ({ name: t.name, unclassified: t.sideEffect === 'unclassified' })),
   }
 }

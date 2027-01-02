@@ -1,6 +1,7 @@
 import { createRoute, z } from '@hono/zod-openapi'
 import { streamSSE } from 'hono/streaming'
 import type { Events } from '../../run/events.js'
+import { BUILD_KINDS } from '../../service/target-health.js'
 import { requireRole } from '../../service/context.js'
 import { AppError } from '../../service/errors.js'
 import { failureCause } from '../../db/schema/index.js'
@@ -31,7 +32,7 @@ const batchAttempt = z.object({ id: uuid, caseId: uuid, caseCode: z.string(), ca
 const json = z.unknown().openapi({ type: 'object' })
 const step = z.object({
   id: uuid, key: z.string(), name: z.string(), kind: z.string(), status: stepStatus, verdict, reason: z.string().nullable(), outcomeUncertain: z.boolean(), sideEffect: z.string(),
-  input: json, output: json, error: z.object({ message: z.string(), at: z.string().optional() }).nullable(), startedAt: time, finishedAt: time,
+  input: json, output: json, builds: z.partialRecord(z.enum(BUILD_KINDS), z.string()).nullable(), error: z.object({ message: z.string(), at: z.string().optional() }).nullable(), startedAt: time, finishedAt: time,
   submissions: z.array(z.object({ requestId: uuid, externalRunId: z.string().nullable(), outcome: z.string(), submittedAt: timestamp, settledAt: time, apiBaseUrl: z.string(), reconciliation: json, reconciledBy: z.string().nullable() })),
   externalSteps: json, assertions: z.array(z.object({ name: z.string(), rule: json, expected: json, actual: json, verdict, reason: z.string() })), neededOutputs: z.array(z.string()),
   after: z.array(z.object({ key: z.string(), branch: z.string().optional() })), day: z.number(), plannedAt: time, expectedBusinessDate: z.string().nullable(), observedBusinessDate: z.string().nullable(), deadlineAt: time, requireComment: z.boolean(),
@@ -74,7 +75,7 @@ export function runRoutes(app: App, events: Events): void {
   app.openapi(createRoute({ method: 'post', path: `${P}/batches`, summary: 'ケースを実行する。入力に問題があるケースは除き、理由を返す', request: { params: projectParam, headers: idempotencyKey, body: body(start) }, responses: ok(started) }), async (c) =>
     c.json(await runs.startRun(ctxOf(c), c.req.valid('param').pid, c.req.valid('header')['idempotency-key'], c.req.valid('json')), 200))
   app.openapi(createRoute({
-    method: 'get', path: `${P}/batches`, summary: '実行の一覧と進捗', request: { params: projectParam, query: z.object({ specId: uuid.optional(), id: uuid.optional(), open: z.stringbool().optional().openapi({ type: 'boolean', description: 'true なら、終わっていないものだけ' }), limit: z.coerce.number().int().min(1).max(100).default(20) }) }, responses: ok(listOf(batch)),
+    method: 'get', path: `${P}/batches`, summary: '実行の一覧と進捗', request: { params: projectParam, query: z.object({ specId: uuid.optional(), id: uuid.optional(), open: z.stringbool().optional().openapi({ type: 'boolean', description: 'true なら、終わっていないものだけ' }), before: uuid.optional().openapi({ description: '続きを読むときの、前のページの最後の id' }), environmentId: uuid.optional(), mine: z.stringbool().optional().openapi({ type: 'boolean', description: 'true なら、自分が実行したものだけ' }), failed: z.stringbool().optional().openapi({ type: 'boolean', description: 'true なら、不合格・エラーのあるものだけ' }), from: z.iso.date().optional(), to: z.iso.date().optional(), q: z.string().trim().max(200).optional().openapi({ description: '仕様のコードか名称の一部' }), limit: z.coerce.number().int().min(1).max(100).default(20) }) }, responses: ok(listOf(batch)),
   }), async (c) => c.json({ items: await runs.listBatches(ctxOf(c), c.req.valid('param').pid, c.req.valid('query')) }, 200))
   app.openapi(createRoute({ method: 'get', path: `${P}/batches/{id}/attempts`, summary: '実行したケースと結果', request: { params: param }, responses: ok(listOf(batchAttempt)) }), async (c) => {
     const { pid, id } = c.req.valid('param')

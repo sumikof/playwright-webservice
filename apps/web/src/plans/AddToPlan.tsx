@@ -4,7 +4,7 @@ import { ErrorNote, Field, Form } from '../form'
 import type { TableActions } from '../table/TableEditor'
 import { useLoad } from '../useLoad'
 
-export interface Plan { id: string; code: string; name: string; environmentId: string; environmentName: string; targetBuild: string | null; status: 'draft' | 'active' | 'closed'; startsOn: string | null; endsOn: string | null; version: number; items: number; unfrozen: number; outdated: number }
+export interface Plan { id: string; code: string; name: string; environmentId: string; environmentName: string; targetBuild: string | null; maxConcurrency: number | null; status: 'draft' | 'active' | 'closed'; startsOn: string | null; endsOn: string | null; version: number; items: number; unfrozen: number; outdated: number }
 export interface Suite { id: string; code: string; name: string; version: number; cases: number }
 
 /** 表で選んだケースを、計画かスイートに加える */

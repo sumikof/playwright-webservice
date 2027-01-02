@@ -1,5 +1,5 @@
 import {
-  candidates, type CellValue, type ColumnDef, type Expectation, type Factor, formatCell, type Generated, generate, type Generation, GENERATION_VERSION, GenerationError, type GenerationMethod, type Level, parseCell, type Range, ruleOf, UNSET, type Values, type When,
+  candidates, CHAR_KINDS, type CharKind, type CellValue, type ColumnDef, type Expectation, type Factor, formatCell, type Generated, generate, type Generation, GENERATION_VERSION, GenerationError, type GenerationMethod, type Level, parseCell, type Range, ruleOf, UNSET, type Values, type When,
 } from '@pws/shared'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api'
@@ -190,7 +190,12 @@ function Levels({ column, method, levels, onChange }: { column: ColumnDef; metho
   const area = (key: keyof typeof text, label: string): ReactNode => <textarea aria-label={`${column.title}の${label}`} rows={Math.min(8, Math.max(2, text[key].split('\n').length))} value={text[key]} onChange={(e) => edit({ ...text, [key]: e.target.value })} />
   return <tr>
     <td>{column.title}{column.required && <em>*</em>}</td>
-    <td>{ranged ? <div className="range">{field('min', names[0]!)}{field('max', names[1]!)}{column.type === 'number' && field('step', '刻み')}<button disabled={!range.min && !range.max} onClick={suggest}>候補を出す</button></div> : <button onClick={suggest}>候補を出す</button>}</td>
+    <td>{ranged ? <div className="range">{field('min', names[0]!)}{field('max', names[1]!)}{column.type === 'number' && field('step', '刻み')}</div> : null}
+      <details className="options"><summary>NULL・空文字{column.type === 'text' && '・文字種'}</summary><div>
+        <label>NULL{column.type === 'text' && 'と空文字'} <select aria-label={`${column.title}のNULLの扱い`} value={range.blanks ?? ''} onChange={(e) => setRange({ ...range, blanks: (e.target.value || undefined) as Range['blanks'] })}><option value="">候補に入れない</option><option value="valid">受け付ける</option><option value="invalid">受け付けない</option></select></label>
+        {column.type === 'text' && <fieldset><legend>受け付ける文字種（選ぶと、ほかの文字種を受け付けない値にします）</legend>{Object.entries(CHAR_KINDS).map(([k, [label]]) => <label key={k} className="check"><input type="checkbox" checked={range.kinds?.includes(k as CharKind) ?? false} onChange={(e) => { const kinds = [...(range.kinds ?? []).filter((x) => x !== k), ...(e.target.checked ? [k as CharKind] : [])]; setRange({ ...range, kinds: kinds.length > 0 ? kinds : undefined }) }} />{label}</label>)}</fieldset>}
+      </div></details>
+      <button disabled={ranged && !range.min && !range.max && !range.blanks && !range.kinds} onClick={suggest}>候補を出す</button></td>
     <td>{area('valid', '受け付ける値')}{bad && <small className="bad">列の型に合わない値があります。わざと入れるときは、先頭に ' を付けます</small>}</td><td>{area('invalid', '受け付けない値')}</td>
   </tr>
 }

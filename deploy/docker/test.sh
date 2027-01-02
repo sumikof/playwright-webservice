@@ -77,10 +77,10 @@ if ./pws.sh status >/dev/null; then fail '停止を見つけられない'; fi
 docker start "$p-web-1" >/dev/null
 for _ in $(seq 30); do [ "$(status "$base/readyz")" = 200 ] && break; sleep 1; done
 # 異常終了したときは、自動で起動し直す。DBも同じ
-docker exec "$p-worker-1" node -e "process.kill(1, 'SIGKILL')" 2>/dev/null || true
-pid=$(docker inspect -f '{{.State.Pid}}' "$p-db-1"); kill -9 "$pid" 2>/dev/null || sudo -n kill -9 "$pid"
+for c in worker db; do pid=$(docker inspect -f '{{.State.Pid}}' "$p-$c-1"); kill -9 "$pid" 2>/dev/null || sudo -n kill -9 "$pid"; done
 for _ in $(seq 60); do [ "$(status "$base/readyz")" = 200 ] && [ "$(docker inspect -f '{{.State.Health.Status}}' "$p-worker-1")" = healthy ] && up=1 && break; sleep 1; done
 [ "${up:-}" ] || fail '異常終了から戻らない'
+for c in worker db; do [ "$(docker inspect -f '{{.RestartCount}}' "$p-$c-1")" -ge 1 ] || fail "$c が異常終了していない"; done
 [ "$(projects)" = FIRST ]
 say '停止・異常終了からの回復'
 

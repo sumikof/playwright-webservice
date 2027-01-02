@@ -8,9 +8,10 @@ import { AppError } from '../service/errors.js'
 import { endpointClient } from '../service/environments.js'
 import { checkSetup, loadTargets } from '../service/preflight.js'
 import { observe, readState } from '../service/state.js'
+import { buildsAt } from '../service/target-health.js'
 import { MASK } from '../verify/evaluate.js'
 import { buildInput } from '../verify/input.js'
-import { Attempt, seconds, type StepRow, wake, gated } from './attempt.js'
+import { Attempt, seconds, type StepRow, wake, gated, planSlots } from './attempt.js'
 import { evaluateWait, type Need, type Seen } from './wait.js'
 
 /** 単位は秒。根拠は docs/design/execution.md 5章 */
@@ -170,6 +171,8 @@ export class Engine {
       if (step.nextCheckAt) await tx.update(stepExecution).set({ nextCheckAt: null }).where(eq(stepExecution.id, step.id))
       return undefined
     }
+    // 計画の上限。空いたときに、commit が計画の全ての接続先を起こす
+    if (a.planId && (await planSlots(tx, a.planId, true)) <= 0) return undefined
     // 接続先が受け付けられず間隔を空けている間は、日付を確かめた工程も送らない。空いたときに wake が起こす
     const [backoff] = await tx.select({ id: stepExecution.id }).from(stepExecution).where(and(eq(stepExecution.endpointId, endpointId), eq(stepExecution.status, 'READY'), ne(stepExecution.id, step.id), gt(stepExecution.nextCheckAt, new Date()), sql`${stepExecution.observedBusinessDate} is not distinct from ${stepExecution.expectedBusinessDate}`)).limit(1)
     if (backoff) return undefined
@@ -210,7 +213,7 @@ export class Engine {
     const [sub] = await tx.insert(stepSubmission).values({ stepExecutionId: step.id, submissionNo: sent + 1, contractId: target.contract!.id, apiBaseUrl: endpoint!.apiBaseUrl, authSecretId: endpoint!.authSecretId, deadlineAt }).returning()
     // 待っている間に、操作の区分が直されていることがある。応答を失ったときに再送してよいかは、今の区分で決める
     step.sideEffect = target.sideEffect
-    await a.change(step, { type: 'submit' }, { input: await a.mask(hide(input.input, input.sensitive)), nextCheckAt: deadlineAt })
+    await a.change(step, { type: 'submit' }, { input: await a.mask(hide(input.input, input.sensitive)), nextCheckAt: deadlineAt, builds: await buildsAt(tx, a.row.projectId, a.environmentId, endpoint!.systemId) })
     await a.commit()
     return { kind: isQuery ? 'query' : 'submit', client, externalId: target.externalId, requestId: sub!.requestId, input: input.input }
   }

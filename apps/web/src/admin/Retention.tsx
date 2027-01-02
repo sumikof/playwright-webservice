@@ -41,7 +41,7 @@ export function Retention({ projectId }: { projectId: string }): ReactNode {
       <ErrorNote error={failure ?? error} />
       <div className="line" role="radiogroup" aria-label="証跡を残す期間">
         <label className="check"><input type="radio" checked={value === null} onChange={() => change(null)} />消さない</label>
-        <label className="check"><input type="radio" checked={value !== null} onChange={() => change(data.evidenceDays?.toString() ?? '90')} />日数を決める</label>
+        <label className="check"><input type="radio" checked={value !== null} onChange={() => change(data.evidenceDays?.toString() ?? '14')} />日数を決める</label>
         {value !== null && <><input className="short" type="number" min={1} max={3650} aria-label="残す日数" aria-invalid={days === undefined} value={value} onChange={(e) => change(e.target.value)} />日</>}
         <button className="primary" disabled={draft === undefined || days === undefined || days === data.evidenceDays || (days !== null && !shown)} onClick={() => void save()}>保存する</button>
         {days === undefined && <span className="bad">1〜3650 で入力してください</span>}

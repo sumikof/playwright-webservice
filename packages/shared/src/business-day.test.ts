@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { businessDays, parseBusinessDate, todayInTokyo, tokyoTime } from './business-day.js'
+import { businessDays, fiscalYearEnd, lastBusinessDay, monthEnd, parseBusinessDate, todayInTokyo, tokyoTime } from './business-day.js'
 import { conditionOf, expand, lastDay, waitChecks, waitMet } from './graph.js'
 import type { StepDef, WaitRule } from './definition.js'
 
@@ -40,4 +40,9 @@ describe('待機の条件', () => {
     expect(definition.steps[0]).toMatchObject({ day: 2, deadline: { day: 3 }, condition: { all: [{ day: 3 }, { any: [{ day: 3 }, {}] }] } })
     expect(definition.steps[1]).toMatchObject({ set: [{ value: { path: 'day.2' } }] })
   })
+  it.each([
+    ['月末', monthEnd('2026-10-15'), '2026-10-31'], ['末日から翌月末', monthEnd('2026-01-31', 1), '2026-02-28'], ['うるう年', monthEnd('2028-01-31', 1), '2028-02-29'], ['年をまたぐ', monthEnd('2026-12-01', 1), '2027-01-31'], ['前の月', monthEnd('2026-01-10', -1), '2025-12-31'],
+    ['年度末は3月', fiscalYearEnd('2026-04-01'), '2027-03-31'], ['3月中は同じ年', fiscalYearEnd('2027-03-31'), '2027-03-31'], ['次の年度', fiscalYearEnd('2027-01-04', 1), '2028-03-31'],
+    ['末日が営業日', lastBusinessDay(weekend, '2026-09-30'), '2026-09-30'], ['末日が週末', lastBusinessDay(weekend, '2026-10-31'), '2026-10-30'], ['末日が年末の休業', lastBusinessDay({ closedWeekdays: [0, 6], exceptions: { '2026-12-31': false } }, '2026-12-31'), '2026-12-30'],
+  ])('%s', (_, actual, expected) => expect(actual).toBe(expected))
 })

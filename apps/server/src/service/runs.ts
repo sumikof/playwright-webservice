@@ -1,7 +1,7 @@
 import { type AttemptStatus, type Binding, conditionOf, type ControlIntent, type Definition, type Edge, edgesOf, type ProjectRole, type StepDef, type StepStatus, todayInTokyo, tokyoTime, type Values, type Verdict, waitMet } from '@pws/shared'
 import { and, asc, desc, eq, inArray, isNull, type SQL, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
-import { appUser, artifact, assertionResult, assetRevision, attemptAsset, environment, execution, executionAttempt, operationContract, runBatch, runVariable, stepExecution, stepSubmission, testCase, testSpec, waitCondition } from '../db/schema/index.js'
+import { appUser, artifact, assertionResult, assetRevision, attemptAsset, environment, execution, executionAttempt, operationContract, runBatch, runVariable, secret, stepExecution, stepSubmission, testCase, testSpec, waitCondition } from '../db/schema/index.js'
 import { contentHash } from '../engine/contract.js'
 import { Attempt, nest, notify, seconds, wake } from '../run/attempt.js'
 import { type Evidence, finishWait, loadWaits } from '../run/wait.js'
@@ -21,6 +21,7 @@ import { type FailureView, loadRecords, recordReview, type ReviewView } from './
 import { definitionHash, loadExpanded, lockProcedures } from './specs.js'
 import { planDates, refreshBusinessDate } from './dates.js'
 import { operationsIn, rulesIn, rulesOf } from './steps.js'
+import type { Builds } from './target-health.js'
 
 export interface StartInput {
   specId: string
@@ -158,6 +159,12 @@ export async function start(tx: Tx, { actor, settings }: Ctx, role: ProjectRole,
   }
   for (const id of new Set(def.steps.flatMap((s) => (entries.has(s.key) && !local.has(s.key) && s.kind === 'operation' ? [targets.get(s.operationId)!.endpoint!.id] : [])))) await wake(tx, settings, id)
   await audit(tx, actor, { action: 'run.start', projectId, targetType: 'batch', targetId: batchId, detail: { specId, environmentId, cases: runnable.length, skipped: skipped.length, ...(restored.length > 0 && { confirmedRestored: restored.length }) } })
+  // 秘密値そのものは残さず、どの実行がどれを使うかだけを残す
+  const secretIds = [...new Set([...Object.values(pickEnv(assets.env, used.env)).flatMap((v) => ('secretId' in v ? [v.secretId] : [])), ...[...targets.values()].flatMap((t) => (t.endpoint?.authSecretId ? [t.endpoint.authSecretId] : []))])]
+  if (secretIds.length > 0) {
+    const names = await tx.select({ name: secret.name }).from(secret).where(inArray(secret.id, secretIds)).orderBy(asc(secret.name))
+    await audit(tx, actor, { action: 'secret.use', projectId, targetType: 'batch', targetId: batchId, detail: { secrets: names.map((n) => n.name), environmentId } })
+  }
   await notify(tx, projectId)
   return { batchId, started: runnable.length, skipped }
 }
@@ -181,7 +188,7 @@ export type BatchView = {
   total: number; finished: number; needsAttention: number; /** 中断中で、終わっていない件数 */ paused: number; /** そのうち、復元した後に人の確認を待つ件数 */ restored: number
   /** 手動判定があれば、それを使う */ verdicts: Partial<Record<Verdict, number>>; /** 手動で判定した件数 */ manual: number
 }
-export async function listBatches({ db, actor }: Ctx, projectId: string, q: { specId?: string | undefined; id?: string | undefined; open?: boolean | undefined; limit: number }): Promise<BatchView[]> {
+export async function listBatches({ db, actor }: Ctx, projectId: string, q: { specId?: string | undefined; id?: string | undefined; open?: boolean | undefined; /** この実行より前のもの */ before?: string | undefined; environmentId?: string | undefined; mine?: boolean | undefined; failed?: boolean | undefined; from?: string | undefined; to?: string | undefined; q?: string | undefined; limit: number }): Promise<BatchView[]> {
   await requireRole(db, actor, projectId, 'viewer')
   const { rows } = await db.execute<Omit<BatchView, 'createdAt'> & { createdAt: string }>(sql`
     select b.id, b.plan_id as "planId", s.id as "specId", s.kind as "specKind", s.name as "specName", e.name as "environmentName", u.display_name as "requestedBy", b.created_at as "createdAt", t.total, t.finished, t.attention as "needsAttention", t.paused, t.restored, t.verdicts, t.manual
@@ -196,7 +203,14 @@ export async function listBatches({ db, actor }: Ctx, projectId: string, q: { sp
       ${q.id ? sql`and b.id = ${q.id}` : sql``}
       ${q.open ? sql`and exists (select 1 from execution_attempt o where o.batch_id = b.id and o.finished_at is null)` : sql``}
       ${q.specId ? sql`and k.spec_id = ${q.specId}` : sql``}
-    order by b.created_at desc limit ${q.limit}`)
+      ${q.before ? sql`and (b.created_at, b.id) < (select x.created_at, x.id from run_batch x where x.id = ${q.before})` : sql``}
+      ${q.environmentId ? sql`and b.environment_id = ${q.environmentId}` : sql``}
+      ${q.mine ? sql`and b.requested_by = ${actor.userId}` : sql``}
+      ${q.from ? sql`and b.created_at >= ${tokyoTime(q.from)}` : sql``}
+      ${q.to ? sql`and b.created_at < ${tokyoTime(q.to)}::timestamptz + interval '1 day'` : sql``}
+      ${q.q ? sql`and position(lower(${q.q}) in lower(s.code || ' ' || s.name)) > 0` : sql``}
+      ${q.failed ? sql`and exists (select 1 from execution_attempt o where o.batch_id = b.id and coalesce(o.manual_verdict, o.verdict) in ('FAIL', 'ERROR'))` : sql``}
+    order by b.created_at desc, b.id desc limit ${q.limit}`)
   return rows.map((r) => ({ ...r, createdAt: new Date(r.createdAt) }))
 }
 
@@ -236,7 +250,7 @@ export async function listAttempts({ db, actor }: Ctx, projectId: string, caseId
 
 export interface StepView {
   id: string; key: string; name: string; kind: string; status: StepStatus; verdict: Verdict; reason: string | null; outcomeUncertain: boolean; sideEffect: string
-  input: unknown; output: unknown; error: { message: string; at?: string } | null; startedAt: Date | null; finishedAt: Date | null
+  input: unknown; output: unknown; /** 送った時点の、対象システム・DB構成・playwright-api の版 */ builds: Builds | null; error: { message: string; at?: string } | null; startedAt: Date | null; finishedAt: Date | null
   submissions: { requestId: string; externalRunId: string | null; outcome: string; submittedAt: Date; settledAt: Date | null; apiBaseUrl: string; reconciliation: unknown; reconciledBy: string | null }[]
   externalSteps: unknown
   assertions: { name: string; rule: unknown; expected: unknown; actual: unknown; verdict: Verdict; reason: string }[]
@@ -291,7 +305,7 @@ export async function getAttempt({ db, actor }: Ctx, projectId: string, id: stri
       const names = d.assertions.map((a) => a.name)
       return {
         id: s.id, key: d.key, name: d.name, kind: d.kind, status: s.status, verdict: s.verdict, reason: s.reason, outcomeUncertain: s.outcomeUncertain, sideEffect: s.sideEffect,
-        input: s.input, output: s.output, error: s.error as StepView['error'], startedAt: s.startedAt, finishedAt: s.finishedAt, externalSteps: subs.at(-1)?.s.externalSteps ?? null,
+        input: s.input, output: s.output, builds: s.builds as Builds | null, error: s.error as StepView['error'], startedAt: s.startedAt, finishedAt: s.finishedAt, externalSteps: subs.at(-1)?.s.externalSteps ?? null,
         submissions: subs.map(({ s: x, by }) => ({ requestId: x.requestId, externalRunId: x.externalRunId, outcome: x.outcome, submittedAt: x.submittedAt, settledAt: x.settledAt, apiBaseUrl: x.apiBaseUrl, reconciliation: x.reconciliation, reconciledBy: by })),
         assertions: assertions.filter((a) => a.stepExecutionId === s.id).sort((a, b) => names.indexOf(a.name) - names.indexOf(b.name)).map(({ name, rule, expected, actual, verdict, reason }) => ({ name, rule, expected, actual, verdict, reason })),
         after: edges.get(d.key)!, day: d.day ?? 0, plannedAt: s.plannedAt, expectedBusinessDate: s.expectedBusinessDate, observedBusinessDate: s.observedBusinessDate, deadlineAt: waits.find((x) => x.w.stepExecutionId === s.id)?.w.deadlineAt ?? null, requireComment: d.kind === 'manual' && d.requireComment,

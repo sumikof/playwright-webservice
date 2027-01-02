@@ -90,6 +90,10 @@ export const systemEndpoint = pgTable(
     enabled: boolean('enabled').notNull().default(true),
     /** 既存API側が対応済みの拡張(clientRequestId など)。未対応なら安全側の動作に切り替える */
     capabilities: text('capabilities').array().notNull().default(emptyTexts),
+    /** 最後に稼働を確かめた結果。変わったときだけ、観測記録にも残す */
+    healthOk: boolean('health_ok'),
+    healthMessage: text('health_message'),
+    healthCheckedAt: at('health_checked_at'),
     version: version(),
   },
   (t) => [

@@ -5,7 +5,7 @@ export const AUDIT_ACTIONS = {
   'identity.link': '社内アカウントの結び付け', 'identity.unlink': '社内アカウントの解除', 'identity.dismiss': '初めてログインした人の取り下げ',
   'project.create': 'プロジェクトの作成', 'project.update': 'プロジェクトの変更', 'member.set': '所属・役割の設定', 'member.remove': '所属の解除', 'member.sync': 'グループによる所属の変更',
   'group_mapping.set': 'グループの対応の設定', 'group_mapping.remove': 'グループの対応の削除', 'token.create': 'APIトークンの発行', 'token.revoke': 'APIトークンの取消',
-  'system.create': '対象システムの追加', 'environment.create': '環境の追加', 'environment.update': '環境の変更', 'environment.value_set': '環境別の値の設定', 'environment.value_delete': '環境別の値の削除',
+  'system.create': '対象システムの追加', 'system.update': '対象システムの変更', 'secret.use': '秘密値を使う実行', 'build.record': '入っている版の記録', 'environment.create': '環境の追加', 'environment.update': '環境の変更', 'environment.value_set': '環境別の値の設定', 'environment.value_delete': '環境別の値の削除',
   'endpoint.set': '接続先の設定', 'operation.sync': '操作の同期', 'operation.update': '操作の変更', 'secret.set': '秘密の登録', 'secret.delete': '秘密の削除',
   'calendar.create': '営業日カレンダーの追加', 'calendar.update': '営業日カレンダーの変更', 'calendar.delete': '営業日カレンダーの削除', 'state_source.set': '業務日付・バッチの確認方法の設定', 'state_source.delete': '業務日付・バッチの確認方法の削除', 'state.record': '業務日付・バッチの状態の登録', 'signal.receive': '通知の受け取り',
   'spec.update_definition': '手順・列の変更', 'spec.archive': '仕様の保管・復元', 'case.batch_update': 'ケースの保存', 'case.generate': 'ケースの生成', 'case.export': 'ケースのCSV出力',

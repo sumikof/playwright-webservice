@@ -2,6 +2,7 @@ import { type ReactNode, useRef, useState } from 'react'
 import { ErrorNote } from '../form'
 import { dayText } from '../format'
 
+export interface Preset { label: string; day: string }
 export interface Dates { businessDays: string[]; plannedDays: string[] }
 export interface StartCheck<T> {
   check: T; text: string; setText: (v: string) => void
@@ -38,7 +39,7 @@ export function useStartCheck<T extends { dates: Dates | null }>(load: (date?: s
 }
 
 /** 開始日（D0）の業務日付と、その後の予定 */
-export function StartDate({ value: v }: { value: StartCheck<{ dates: Dates | null }> }): ReactNode {
+export function StartDate({ value: v }: { value: StartCheck<{ dates: Dates | null; presets: Preset[] }> }): ReactNode {
   const dates = v.check.dates
   const changed = v.text !== (v.businessDate ?? '')
   return (
@@ -46,6 +47,7 @@ export function StartDate({ value: v }: { value: StartCheck<{ dates: Dates | nul
       <label>開始日（D0）の業務日付 <input type="date" value={v.text} onChange={(e) => v.setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && changed && v.text) { e.preventDefault(); v.apply(v.text) } }} /></label>{' '}
       {changed && <button type="button" disabled={!v.text} onClick={() => v.apply(v.text)}>日付を反映</button>}
       {v.picked ? <button type="button" onClick={() => v.apply()}>環境の業務日付に合わせる</button> : dates && !changed && <small className="muted">環境の現在の業務日付です</small>}
+      {v.check.presets.length > 0 && <div className="line"><small className="muted">月末・年度末から選ぶ</small>{v.check.presets.map((p) => <button key={p.label} type="button" onClick={() => v.apply(p.day)}>{p.label}（{dayText(p.day)}）</button>)}</div>}
       <ErrorNote error={v.error} />
       {dates && <div className="scroll small"><table><thead><tr><th>営業日</th><th>業務日付</th><th>実施の予定</th></tr></thead><tbody>{dates.businessDays.map((d, i) => <tr key={d}><td>D{i}</td><td>{dayText(d)}</td><td>{dayText(dates.plannedDays[i]!)}</td></tr>)}</tbody></table></div>}
     </section>

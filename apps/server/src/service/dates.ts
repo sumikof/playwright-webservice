@@ -1,4 +1,4 @@
-import { type Definition, lastDay, parseBusinessDate, todayInTokyo, waitChecks } from '@pws/shared'
+import { type Definition, fiscalYearEnd, lastBusinessDay, lastDay, monthEnd, parseBusinessDate, todayInTokyo, waitChecks } from '@pws/shared'
 import { and, eq } from 'drizzle-orm'
 import { environment, environmentStateSource } from '../db/schema/index.js'
 import { loadCalendar, spread } from './calendars.js'
@@ -9,6 +9,19 @@ import { freshState, readState } from './state.js'
 
 /** D0 から順に並べた業務日付と、予定の実日付 */
 export interface DatePlan { businessDays: string[]; plannedDays: string[] }
+/** 開始日として選びやすい日。環境のカレンダーで求める */
+export interface DatePreset { label: string; day: string }
+export async function datePresets(db: Queryable, environmentId: string, from: string): Promise<DatePreset[]> {
+  const [env] = await db.select({ calendarId: environment.calendarId }).from(environment).where(eq(environment.id, environmentId))
+  if (!env?.calendarId) return []
+  const calendar = await loadCalendar(db, env.calendarId)
+  try {
+    return [{ label: '今月末の営業日', day: lastBusinessDay(calendar, monthEnd(from)) }, { label: '来月末の営業日', day: lastBusinessDay(calendar, monthEnd(from, 1)) }, { label: '年度末の営業日', day: lastBusinessDay(calendar, fiscalYearEnd(from)) }]
+  } catch (err) {
+    if (err instanceof RangeError) return []
+    throw err
+  }
+}
 
 /** 手順と値が使う最後の営業日。共通データや環境別の値を通して使う日付も数える */
 export function lastUsedDay(def: Definition, values: readonly unknown[], assets: Assets): number | undefined {
