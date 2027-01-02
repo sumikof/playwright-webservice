@@ -1,8 +1,11 @@
+import { promisify } from 'node:util'
+import { gzip } from 'node:zlib'
 import { type AttemptStatus, type CellValue, hasRole, type ProjectRole, type Values, type Verdict } from '@pws/shared'
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { caseGeneration, sharedDataSet, specColumn, testCase, testSpec } from '../db/schema/index.js'
 import { contentHash } from '../engine/contract.js'
 import { audit, type Ctx, hideUnless, type Queryable, requireRole, type Tx } from './context.js'
+import { SharedReads } from './shared-read.js'
 import { AppError, type Issue, notFound, uniqueOr } from './errors.js'
 import { once } from './idempotency.js'
 import type { FailureCause } from './reviews.js'
@@ -26,6 +29,14 @@ export async function queryCases(ctx: Ctx, projectId: string, specId: string, fi
   const role = await requireRole(ctx.db, ctx.actor, projectId, 'viewer')
   await requireSpec(ctx.db, projectId, specId)
   return selectCaseStates(ctx.db, specId, filter, role)
+}
+const allStates = new SharedReads<Buffer<ArrayBuffer>>()
+const compress = promisify(gzip)
+/** 全件の結果を、gzip で縮めた応答の JSON で返す。表を開いている全員が、結果が届くたびに読み直すため、問い合わせ・変換・圧縮をまとめる。条件がなければ、役割によらず同じ内容になる */
+export async function allCaseStates({ db, actor }: Ctx, projectId: string, specId: string): Promise<Buffer<ArrayBuffer>> {
+  const role = await requireRole(db, actor, projectId, 'viewer')
+  await requireSpec(db, projectId, specId)
+  return allStates.read(specId, async () => compress(JSON.stringify({ items: await selectCaseStates(db, specId, {}, role) }), { level: 1 }))
 }
 
 /** 機密でない列。閲覧者と実行者には、これ以外の値を見せず、検索もさせない */
@@ -96,7 +107,8 @@ export type CaseView = { id: string; version: number; code: string; name: string
 export async function getCases({ db, actor }: Ctx, projectId: string, specId: string, ids: string[]): Promise<CaseView[]> {
   const role = await requireRole(db, actor, projectId, 'viewer')
   await requireSpec(db, projectId, specId)
-  const rows = await db.select(caseColumns).from(testCase).where(and(eq(testCase.specId, specId), inArray(testCase.id, ids), isNull(testCase.deletedAt)))
+  // 1,000件ずつ、何度も呼ばれる。id を1つの配列で渡し、行を組み立て直さずに受け取る
+  const { rows } = await db.execute<CaseView>(sql`select id, version, code, name, note, tags, "values" from test_case where spec_id = ${specId} and id = any(${sql.param(ids)}::uuid[]) and deleted_at is null`)
   if (hasRole(role, 'designer')) return rows
   const hide = hideUnless(await visibleColumns(db, specId))
   return rows.map((r) => ({ ...r, values: hide(r.values) }))

@@ -103,11 +103,13 @@ send_tls() {
     umask 077; tar -x -o -C /tls; chmod 400 /tls/server.crt /tls/server.key; chown 101:101 /tls /tls/server.crt /tls/server.key'
 }
 healthy() {
-  local id state s
+  local ids state s
   for s in "$@"; do
-    id=$(compose ps -q "$s" 2>/dev/null) || return 1
-    [ -n "$id" ] || return 1
-    state=$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$id")
+    # 止まっているものも数える。1つでも正常でなければ、正常としない
+    ids=$(compose ps -aq "$s" 2>/dev/null) || return 1
+    [ -n "$ids" ] || return 1
+    # shellcheck disable=SC2086
+    state=$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' $ids | sort -u)
     [ "$state" = 'running healthy' ] || return 1
   done
 }

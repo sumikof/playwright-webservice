@@ -116,7 +116,11 @@ export function assetRoutes(app: App): void {
   // ---- ケース ----
   app.openapi(createRoute({ method: 'post', path: `${P}/specs/{id}/cases/query`, summary: '条件に合う全ケースのIDと最新結果', request: { params: param, body: body(caseFilter) }, responses: ok(listOf(caseState)) }), async (c) => {
     const { pid, id } = c.req.valid('param')
-    return c.json({ items: await cases.queryCases(ctxOf(c), pid, id, c.req.valid('json')) }, 200)
+    const filter = c.req.valid('json')
+    if (!filter.q && !filter.verdicts && !filter.caseIds && /\bgzip\b/.test(c.req.header('accept-encoding') ?? '')) {
+      return c.body(await cases.allCaseStates(ctxOf(c), pid, id), 200, { 'content-type': 'application/json', 'content-encoding': 'gzip', vary: 'accept-encoding' }) as never
+    }
+    return c.json({ items: await cases.queryCases(ctxOf(c), pid, id, filter) }, 200)
   })
   app.openapi(
     createRoute({ method: 'post', path: `${P}/specs/{id}/cases/batchGet`, summary: 'ケースの内容（1,000件まで）', request: { params: param, body: body(z.object({ ids: z.array(uuid).min(1).max(1000) })) }, responses: ok(listOf(caseView)) }),
