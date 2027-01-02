@@ -23,7 +23,7 @@ export function GroupMappings({ projectId, onChanged }: { projectId: string; onC
       <p className="muted">社内のグループに入っている人は、ログインすると、ここで決めた役割で所属します。複数のグループに当たるときは、強い役割になります。社内側でグループを変えたときは、その人の次のログインで反映します。</p>
       <ErrorNote error={failure ?? error} />
       <table className="list">
-        <thead><tr><th>グループ</th><th>認証の方法</th><th>役割</th><th /></tr></thead>
+        <thead><tr><th>グループ</th><th>認証の方法</th><th>役割</th><th><span className="sr-only">操作</span></th></tr></thead>
         <tbody>
           {data?.items.map((m) => (
             <tr key={m.id}><td>{m.externalGroup}</td><td>{methodName(methods, m.issuer.startsWith('ldap:') ? 'ldap' : 'oidc')}</td><td>{ROLE_NAMES[m.role]}</td>

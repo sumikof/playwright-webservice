@@ -154,7 +154,7 @@ function Step({ projectId, specId, kind, def, catalog, contracts, procedures, in
       <h3>検証</h3>
       {step.assertions.length > 0 && (
         <table className="list">
-          <thead><tr><th>有効</th><th>名前</th><th>実測値</th><th>条件</th><th>期待値</th><th>比べ方</th><th /></tr></thead>
+          <thead><tr><th>有効</th><th>名前</th><th>実測値</th><th>条件</th><th>期待値</th><th>比べ方</th><th><span className="sr-only">操作</span></th></tr></thead>
           <tbody>{step.assertions.map((a, k) => <Assertion key={k} {...{ projectId }} n={k + 1} value={a} sources={after} onChange={(next) => setAssertion(k, next)} />)}</tbody>
         </table>
       )}

@@ -215,6 +215,9 @@ describe('資産の往復', () => {
     const bytes = await bytesOf(p.viewer, `${p.base}/export?sections=requirements`)
     for (const who of [p.viewer, p.executor]) expect((await send(who, p.base, bytes)).status).toBe(403)
     expect((await send(p.outsider, p.base, bytes)).status).toBe(404)
+    // 取り込めない人のファイルは、中身を読む前に断る
+    expect((await send(p.outsider, p.base, new Uint8Array([1]))).status).toBe(404)
+    expect((await send(p.viewer, p.base, new Uint8Array([1]))).status).toBe(403)
     expect((await p.outsider.get(`${p.base}/export`)).status).toBe(404)
     const { body } = await send(p.designer, p.base, bytes)
     const other = await w.setup()

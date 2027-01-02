@@ -217,7 +217,7 @@ function Base({ columns, base, onChange }: { columns: ColumnDef[]; base: Values;
 /** 変える列の値を条件とする表。条件を選ばない列は、どの値でもよい */
 function Rules<R extends { when: When[] }>({ label, factors, rows, heads, column, add, onChange, fields }: { label: string; factors: Factor[]; rows: R[]; heads: string[]; column: (key: string) => ColumnDef; add: () => void; onChange: (rows: R[]) => void; fields: (row: R, update: (row: R) => void, no: number) => ReactNode }): ReactNode {
   return <>
-    {rows.length > 0 && <table className="list"><thead><tr><th />{factors.map((f) => <th key={f.column}>{column(f.column).title}</th>)}{heads.map((h) => <th key={h}>{h}</th>)}<th /></tr></thead>
+    {rows.length > 0 && <table className="list"><thead><tr><th><span className="sr-only">行</span></th>{factors.map((f) => <th key={f.column}>{column(f.column).title}</th>)}{heads.map((h) => <th key={h}>{h}</th>)}<th><span className="sr-only">操作</span></th></tr></thead>
       <tbody>{rows.map((r, i) => { const update = (next: R): void => onChange(rows.map((x, k) => (k === i ? next : x))); return <tr key={i}><td className="num">{i + 1}</td>
         {factors.map((f) => <td key={f.column}><Pick label={`${label}${i + 1}の${column(f.column).title}`} levels={f.levels} column={column(f.column)} value={r.when.find((w) => w.column === f.column)?.values ?? []} onChange={(values) => { const rest = r.when.filter((w) => w.column !== f.column); update({ ...r, when: values.length > 0 ? [...rest, { column: f.column, values }] : rest }) }} /></td>)}
         {fields(r, update, i + 1)}<td><button aria-label={`${label}${i + 1}を削除`} onClick={() => onChange(rows.filter((_, k) => k !== i))}>削除</button></td></tr> })}</tbody></table>}

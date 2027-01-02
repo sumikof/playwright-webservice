@@ -88,6 +88,9 @@ describe('計画の同時実行数', () => {
       for (let i = 0; i < 40 && jobs.length > 0; i++) await w.engine.handle(jobs.shift()!.id)
       expect(w.api.received.filter((r) => r.method === 'POST' && r.path.endsWith('/runs'))).toHaveLength(2)
       expect(await live(p.id)).toBe(2)
+      // 計画を途中で終了しても、同じ接続先のほかの実行は止まらない
+      const now = (await p.viewer.get(url)).body
+      expect((await p.designer.patch(url, now.version, { status: 'closed' })).status).toBe(200)
       // 接続先の上限は5なので、計画の外の1件はすぐに送れる
       const other = await spec.addCase({ who: text('OTHER') })
       await spec.run([other])

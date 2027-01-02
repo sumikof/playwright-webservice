@@ -1,9 +1,10 @@
-import { type AttemptStatus, type Binding, conditionOf, type ControlIntent, type Definition, type Edge, edgesOf, type ProjectRole, type StepDef, type StepStatus, todayInTokyo, tokyoTime, type Values, type Verdict, waitMet } from '@pws/shared'
+import { type AttemptStatus, type Binding, conditionOf, type ControlIntent, type Definition, type Edge, edgesOf, hasRole, type ProjectRole, type StepDef, type StepStatus, todayInTokyo, tokyoTime, type Values, type Verdict, waitMet } from '@pws/shared'
 import { and, asc, desc, eq, inArray, isNull, type SQL, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
-import { appUser, artifact, assertionResult, assetRevision, attemptAsset, environment, execution, executionAttempt, operationContract, runBatch, runVariable, secret, stepExecution, stepSubmission, testCase, testSpec, waitCondition } from '../db/schema/index.js'
+import { appUser, artifact, assertionResult, assetRevision, attemptAsset, environment, execution, executionAttempt, operationContract, runBatch, runVariable, secret, specColumn, stepExecution, stepSubmission, testCase, testSpec, waitCondition } from '../db/schema/index.js'
 import { contentHash } from '../engine/contract.js'
 import { Attempt, nest, notify, seconds, wake } from '../run/attempt.js'
+import { masker, plainOf } from '../run/mask.js'
 import { type Evidence, finishWait, loadWaits } from '../run/wait.js'
 import { held, rouse } from '../run/wake.js'
 import { MASK } from '../verify/evaluate.js'
@@ -270,10 +271,10 @@ export interface AttemptView {
 }
 
 export async function getAttempt({ db, actor }: Ctx, projectId: string, id: string): Promise<AttemptView> {
-  await requireRole(db, actor, projectId, 'viewer')
+  const role = await requireRole(db, actor, projectId, 'viewer')
   const [specRev, caseRev] = [alias(assetRevision, 'spec_rev'), alias(assetRevision, 'case_rev')]
   const [row] = await db
-    .select({ a: executionAttempt, e: execution, env: environment.name, by: appUser.displayName, spec: { no: specRev.revision, content: specRev.content }, case: { no: caseRev.revision, content: caseRev.content } })
+    .select({ a: executionAttempt, e: execution, env: environment.name, by: appUser.displayName, spec: { id: specRev.assetId, no: specRev.revision, content: specRev.content }, case: { no: caseRev.revision, content: caseRev.content } })
     .from(executionAttempt)
     .innerJoin(execution, eq(execution.id, executionAttempt.executionId))
     .innerJoin(environment, eq(environment.id, execution.environmentId))
@@ -294,22 +295,32 @@ export async function getAttempt({ db, actor }: Ctx, projectId: string, id: stri
     db.select().from(runVariable).where(eq(runVariable.attemptId, id)),
     db.select({ w: waitCondition, by: appUser.displayName }).from(waitCondition).leftJoin(appUser, eq(appUser.id, waitCondition.satisfiedBy)).where(inArray(waitCondition.stepExecutionId, stepIds)).orderBy(asc(waitCondition.position)),
   ])
+  const caseValues = (row.case.content as { values: Values }).values
+  // 実行した後に機密へ変えた列の値も、設計者より下の役割には見せない
+  const late = hasRole(role, 'designer') ? [] : (await db.select({ key: specColumn.key }).from(specColumn).where(and(eq(specColumn.specId, row.spec.id), eq(specColumn.sensitive, true)))).map((c) => c.key).filter((k) => !def.columns.find((c) => c.key === k)?.sensitive)
+  const sent = new Set<string>(late.flatMap((k) => plainOf(caseValues[k])))
+  const inputs = new Map(steps.map((s) => [s.stepPath, s.input]))
+  for (const d of late.length > 0 ? def.steps : []) {
+    if (!('inputs' in d)) continue
+    for (const [path, b] of Object.entries(d.inputs)) if (b.from === 'ref' && late.some((k) => b.path === `input.${k}`)) inputs.set(d.key, conceal(inputs.get(d.key), path.split('.'), (v) => sent.add(String(v))))
+  }
+  const hide = late.length > 0 ? masker(sent) : <T>(v: T): T => v
   return {
     id, caseId: row.e.caseId, attemptNo: row.a.attemptNo, status: row.a.status, verdict: row.a.verdict, manualVerdict: row.a.manualVerdict, ...records, startedAt: row.a.startedAt, finishedAt: row.a.finishedAt, environmentName: row.env, requestedBy: row.by,
     restored: row.a.restoredAt !== null, keepEvidence: row.a.keepEvidence, evidenceExpiresAt: await evidenceExpiry(db, projectId, row.a),
-    isLatest: row.a.attemptNo === row.e.attemptCount, caseRevision: row.case.no, specRevision: row.spec.no, intent: row.a.intent, businessDays: row.a.businessDays, plannedDays: row.a.plannedDays, columns: def.columns, values: Object.fromEntries(Object.entries((row.case.content as { values: Values }).values).map(([k, v]) => [k, def.columns.find((c) => c.key === k)?.sensitive ? { k: 'text', v: MASK } : v])),
-    variables: variables.map((v) => ({ name: v.name, value: v.value })),
+    isLatest: row.a.attemptNo === row.e.attemptCount, caseRevision: row.case.no, specRevision: row.spec.no, intent: row.a.intent, businessDays: row.a.businessDays, plannedDays: row.a.plannedDays, columns: def.columns, values: Object.fromEntries(Object.entries(caseValues).map(([k, v]) => [k, late.includes(k) || def.columns.find((c) => c.key === k)?.sensitive ? { k: 'text', v: MASK } : v])),
+    variables: variables.map((v) => ({ name: v.name, value: hide(v.value) })),
     steps: def.steps.map((d) => {
       const s = steps.find((x) => x.stepPath === d.key)!
       const subs = submissions.filter((x) => x.s.stepExecutionId === s.id)
       const names = d.assertions.map((a) => a.name)
       return {
-        id: s.id, key: d.key, name: d.name, kind: d.kind, status: s.status, verdict: s.verdict, reason: s.reason, outcomeUncertain: s.outcomeUncertain, sideEffect: s.sideEffect,
-        input: s.input, output: s.output, builds: s.builds as Builds | null, error: s.error as StepView['error'], startedAt: s.startedAt, finishedAt: s.finishedAt, externalSteps: subs.at(-1)?.s.externalSteps ?? null,
-        submissions: subs.map(({ s: x, by }) => ({ requestId: x.requestId, externalRunId: x.externalRunId, outcome: x.outcome, submittedAt: x.submittedAt, settledAt: x.settledAt, apiBaseUrl: x.apiBaseUrl, reconciliation: x.reconciliation, reconciledBy: by })),
-        assertions: assertions.filter((a) => a.stepExecutionId === s.id).sort((a, b) => names.indexOf(a.name) - names.indexOf(b.name)).map(({ name, rule, expected, actual, verdict, reason }) => ({ name, rule, expected, actual, verdict, reason })),
+        id: s.id, key: d.key, name: d.name, kind: d.kind, status: s.status, verdict: s.verdict, reason: hide(s.reason), outcomeUncertain: s.outcomeUncertain, sideEffect: s.sideEffect,
+        input: hide(inputs.get(d.key)), output: hide(s.output), builds: s.builds as Builds | null, error: hide(s.error) as StepView['error'], startedAt: s.startedAt, finishedAt: s.finishedAt, externalSteps: hide(subs.at(-1)?.s.externalSteps ?? null),
+        submissions: subs.map(({ s: x, by }) => ({ requestId: x.requestId, externalRunId: x.externalRunId, outcome: x.outcome, submittedAt: x.submittedAt, settledAt: x.settledAt, apiBaseUrl: x.apiBaseUrl, reconciliation: hide(x.reconciliation), reconciledBy: by })),
+        assertions: assertions.filter((a) => a.stepExecutionId === s.id).sort((a, b) => names.indexOf(a.name) - names.indexOf(b.name)).map(({ name, rule, expected, actual, verdict, reason }) => ({ name, rule: hide(rule), expected: hide(expected), actual: hide(actual), verdict, reason: hide(reason) })),
         after: edges.get(d.key)!, day: d.day ?? 0, plannedAt: s.plannedAt, expectedBusinessDate: s.expectedBusinessDate, observedBusinessDate: s.observedBusinessDate, deadlineAt: waits.find((x) => x.w.stepExecutionId === s.id)?.w.deadlineAt ?? null, requireComment: d.kind === 'manual' && d.requireComment,
-        waits: waits.filter((x) => x.w.stepExecutionId === s.id).map(({ w, by }) => ({ id: w.id, kind: w.kind, config: w.config, satisfiedAt: w.satisfiedAt, satisfiedBy: by, lastEvaluatedAt: w.lastEvaluatedAt, evidence: w.lastEvidence as Evidence | null })),
+        waits: waits.filter((x) => x.w.stepExecutionId === s.id).map(({ w, by }) => ({ id: w.id, kind: w.kind, config: hide(w.config), satisfiedAt: w.satisfiedAt, satisfiedBy: by, lastEvaluatedAt: w.lastEvaluatedAt, evidence: hide(w.lastEvidence) as Evidence | null })),
         neededOutputs: s.status === 'RECONCILE' ? neededOutputs(def, d.key) : [],
         artifacts: artifacts.filter((a) => a.stepExecutionId === s.id).map(({ id, kind, name, status, statusReason, contentType, sizeBytes, restricted }) => ({ id, kind, name, status, statusReason, contentType, sizeBytes, restricted })),
       }
@@ -317,6 +328,11 @@ export async function getAttempt({ db, actor }: Ctx, projectId: string, id: stri
   }
 }
 
+/** 入力のうち、決まった場所の値を伏せた写しを返す */
+function conceal(v: unknown, [key, ...rest]: string[], found: (v: unknown) => void): unknown {
+  if (key === undefined) { if (v !== null && v !== undefined && typeof v !== 'object') found(v); return v === undefined ? v : MASK }
+  return typeof v === 'object' && v !== null && key in v ? { ...v, [key]: conceal((v as Record<string, unknown>)[key], rest, found) } : v
+}
 const neededOutputs = (def: Definition, key: string): string[] => {
   const found = [...JSON.stringify(def.steps).matchAll(/"path":"steps\.([\w/-]+)\.([^"]+)"/g)]
   // 明細は人が入力できないため求めない。使う検証は「取得できない」としてエラーになる

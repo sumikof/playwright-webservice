@@ -243,7 +243,9 @@ export async function saveDefinition({ db, actor }: Ctx, projectId: string, id: 
     if (kind === 'procedure') {
       // 呼び出す側の結果も「編集前」になるよう、展開した内容のハッシュを計算し直す
       for (const user of await usersOf(tx, id)) {
-        const { definition, tooLarge } = await loadExpanded(tx, projectId, user.id)
+        const { definition, tooLarge, issues: found } = await loadExpanded(tx, projectId, user.id)
+        // 入力を機密に変えたとき、呼び出す側に書いた値が、手順を見る人に見えたまま残らないようにする
+        if (found.some((i) => i.exposed)) throw new AppError('VALIDATION_FAILED', `この共通手順を使う「${user.name}」が、機密の入力に固定値を渡しています。先に「${user.name}」の値を、機密の列か秘密値の参照に変えてください`)
         if (tooLarge) throw new AppError('VALIDATION_FAILED', `この共通手順を使う「${user.name}」の工程が、展開すると${MAX_STEPS}件を超えます`)
         await tx.update(testSpec).set({ contentHash: definitionHash(definition) }).where(eq(testSpec.id, user.id))
       }

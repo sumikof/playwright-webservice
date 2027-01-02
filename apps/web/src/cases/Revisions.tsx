@@ -75,7 +75,7 @@ export function Revisions({ type, path, version, canEdit, onRestored }: { type: 
   return <>
     <ErrorNote error={failure} />
     <table className="history" aria-label="版の履歴">
-      <thead><tr><th>版</th><th>日時</th><th>変更した人</th><th>内容</th><th /></tr></thead>
+      <thead><tr><th>版</th><th>日時</th><th>変更した人</th><th>内容</th><th><span className="sr-only">操作</span></th></tr></thead>
       <tbody>{data.items.flatMap((i, n) => [
         <tr key={i.version}>
           <td>{i.version}{n === 0 && '（現在）'}</td><td>{new Date(i.at).toLocaleString('ja-JP')}</td><td>{i.actor}</td><td>{summary(i).slice(0, 8).map((t) => <div key={t}>{t}</div>)}{summary(i).length > 8 && <div className="muted">ほか{summary(i).length - 8}件</div>}</td>

@@ -141,6 +141,7 @@ export function App(): ReactNode {
     <>
       <header className="top">
         <strong>テスト管理</strong>
+        {page !== 'settings' && page !== 'system' && <h1 className="sr-only">{MENU.find(([p]) => p === page)![1]}</h1>}
         {projects}
         <nav aria-label="メインメニュー">
           {menu.map(([id, name]) =>

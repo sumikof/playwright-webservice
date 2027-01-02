@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { type FormEvent, type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import { ErrorNote, Field, Form } from '../form'
 import { useLoad } from '../useLoad'
@@ -31,6 +31,28 @@ export function SpecTree({ projectId, kind, selected, onSelect, canEdit, refresh
   const [tag, setTag] = useState('')
   const [dialog, setDialog] = useState<Dialog>()
   const [folderId, setFolderId] = useState<string | null>(null)
+
+  // Tab で止まるのは1行だけにし、行の間は矢印キーで動く。仕様が多くても、Tab の数回で表へ進める
+  const tree = useRef<HTMLDivElement>(null)
+  const tabStop = (row: Element | null): void => {
+    const rows = [...(tree.current?.querySelectorAll('.tree-row') ?? [])]
+    const stop = row ?? rows.find((r) => r.contains(document.activeElement)) ?? tree.current?.querySelector('.on')?.closest('.tree-row') ?? rows[0]
+    for (const r of rows) for (const b of r.querySelectorAll('button')) b.tabIndex = r === stop ? 0 : -1
+  }
+  useEffect(() => tabStop(null))
+  const onKey = (e: KeyboardEvent): void => {
+    const items = [...tree.current!.querySelectorAll<HTMLButtonElement>('[role=treeitem]')]
+    const at = items.indexOf(e.target as HTMLButtonElement)
+    if (at < 0 || e.altKey || e.ctrlKey || e.metaKey) return
+    const open = items[at]!.getAttribute('aria-expanded')
+    if ((e.key === 'ArrowRight' && open === 'false') || (e.key === 'ArrowLeft' && open === 'true')) items[at]!.click()
+    else {
+      const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[e.key]
+      if (to === undefined) return
+      items[to]?.focus()
+    }
+    e.preventDefault()
+  }
 
   const first = data?.specs[0]?.id
   useEffect(() => { if (!selected && first) onSelect(first, true) }, [first, selected, onSelect])
@@ -79,7 +101,7 @@ export function SpecTree({ projectId, kind, selected, onSelect, canEdit, refresh
         {canEdit && <><button onClick={() => setDialog({ type: 'spec', folderId })}>＋{short}</button><button onClick={() => setDialog({ type: 'folder', folderId })}>＋フォルダ</button></>}
       </div>
       <ErrorNote error={error} />
-      <div role="tree" aria-label={noun}>{level(null, 0)}</div>
+      <div role="tree" aria-label={noun} ref={tree} onKeyDown={onKey} onFocus={(e) => tabStop(e.target.closest('.tree-row'))}>{level(null, 0)}</div>
       {specs.length === 0 && <p className="empty">{canEdit ? `「＋${short}」から${noun}を作成してください` : `${noun}がまだありません`}</p>}
       {dialog && (
         <TreeDialog

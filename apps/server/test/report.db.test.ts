@@ -65,6 +65,13 @@ describe('計画の報告書と証跡', () => {
     expect(await table(bytes, '証跡一覧')).toHaveLength(4)
     expect(JSON.stringify(await readWorkbook(bytes))).not.toContain('himitsu')
     expect((await s.p.outsider.get(`${s.base}/report`)).status).toBe(404)
+    // 実行した後に機密へ変えた列の値は、理由の中にあっても伏せる
+    await w.sql(`update step_execution set error = '{"message": "CRASH の登録に失敗"}' where project_id = $1 and verdict = 'ERROR'`, [s.p.id])
+    const reasons = async () => (await table(await bytesOf(s.p.viewer, `${s.base}/report`), '失敗の原因')).map((r) => r.失敗の箇所と理由).join()
+    expect(await reasons()).toContain('CRASH の登録')
+    await w.sql(`update spec_column set sensitive = true where key = 'customer' and spec_id in (select id from test_spec where project_id = $1)`, [s.p.id])
+    expect(await reasons()).toContain('＊＊＊ の登録')
+    expect(await reasons()).not.toContain('CRASH')
   })
 
   it('新しい実行で数え直しても、試行の番号を重ねず、証跡の最新は1つにする。未実行の仕様IDも示す', async () => {

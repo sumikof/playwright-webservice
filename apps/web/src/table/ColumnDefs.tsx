@@ -29,7 +29,7 @@ export function ColumnDefs({ columns, onChange, saved, withRole, issues, readOnl
   return (
     <fieldset className="plain" disabled={readOnly}>
       <table className="list defs">
-        <thead><tr><th>見出し</th><th>参照名</th>{withRole && <th>区分</th>}<th>型</th><th>選択肢（コンマ区切り）</th><th>必須</th><th title="結果・ログ・出力で値を伏せます">機密</th><th /></tr></thead>
+        <thead><tr><th>見出し</th><th>参照名</th>{withRole && <th>区分</th>}<th>型</th><th>選択肢（コンマ区切り）</th><th>必須</th><th title="結果・ログ・出力で値を伏せます">機密</th><th><span className="sr-only">操作</span></th></tr></thead>
         <tbody>
           {columns.map((c, i) => {
             const issue = issues.find((x) => x.path.startsWith(`columns.${i}.`))

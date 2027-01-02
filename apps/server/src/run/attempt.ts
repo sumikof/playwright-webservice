@@ -389,7 +389,7 @@ export async function wakePlan(tx: Tx, settings: Pick<Settings, 'enqueue'>, plan
  */
 export async function wake(tx: Tx, settings: Pick<Settings, 'enqueue'>, endpointId: string): Promise<void> {
   // 上限のある計画の工程は、空きの数だけを候補にする。残りの枠は、ほかの計画の工程が使える
-  const { rows: capped } = await tx.execute<{ id: string }>(sql`select p.id from test_plan p join system_endpoint e on e.project_id = p.project_id where e.id = ${endpointId} and p.max_concurrency is not null and p.status = 'active'`)
+  const { rows: capped } = await tx.execute<{ id: string }>(sql`select p.id from test_plan p join system_endpoint e on e.project_id = p.project_id where e.id = ${endpointId} and p.max_concurrency is not null`)
   const skip: string[] = []
   for (const { id } of capped) {
     const { rows } = await tx.execute<{ id: string }>(sql`

@@ -127,7 +127,7 @@ function LinkedCases({ projectId, conditionId, canEdit, specs, onChanged }: { pr
     <section className="result" aria-label="結び付いたケース">
       <ErrorNote error={error ?? failure} />
       {data?.length === 0 && <p className="empty">結び付いたケースがありません。ケース表でケースを選び、「観点…」で結び付けます</p>}
-      {data && data.length > 0 && <table className="list"><thead><tr><th>テスト仕様</th><th>ケース</th><th>名称</th><th>最新結果</th><th /></tr></thead>
+      {data && data.length > 0 && <table className="list"><thead><tr><th>テスト仕様</th><th>ケース</th><th>名称</th><th>最新結果</th><th><span className="sr-only">操作</span></th></tr></thead>
         <tbody>{data.map((l) => { const spec = byId.get(l.specId); return (
           <tr key={l.caseId}><td>{spec ? <a href={`#${spec.kind}/${spec.id}`}>{spec.code} {spec.name}</a> : '（保管済み）'}</td><td>{l.code || '（ID未設定）'}</td><td>{l.name}</td><td><VerdictBadge verdict={l.latest} /></td>
             <td>{canEdit && <button aria-label={`${l.code}を観点から外す`} onClick={() => { setLinks(projectId, [conditionId], [l.caseId], false).then(() => { onChanged(data.length - 1); reload() }, setFailure) }}>外す</button>}</td></tr>

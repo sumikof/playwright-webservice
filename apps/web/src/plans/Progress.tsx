@@ -48,7 +48,7 @@ export function PlanProgress({ base, tick, tabs, onPick }: { base: string; tick:
 
 function Breakdown({ name, rows, onPick }: { name: string; onPick?: ((word: string) => void) | undefined; rows: (Totals & { key: string; label: ReactNode; /** 対象の表で探す言葉 */ word?: string | undefined })[] }): ReactNode {
   return <table className="breakdown" aria-label={name}>
-    <thead><tr><th>{name.startsWith('担当') ? '担当' : '仕様'}</th>{['対象', '合格', '不合格・エラー', '要確認', '未実行', '予定を過ぎて未実行', '初回の成功', '最新の成功', '試行'].map((h) => <th key={h} className="num">{h}</th>)}{onPick && <th />}</tr></thead>
+    <thead><tr><th>{name.startsWith('担当') ? '担当' : '仕様'}</th>{['対象', '合格', '不合格・エラー', '要確認', '未実行', '予定を過ぎて未実行', '初回の成功', '最新の成功', '試行'].map((h) => <th key={h} className="num">{h}</th>)}{onPick && <th><span className="sr-only">操作</span></th>}</tr></thead>
     <tbody>{rows.map((r) => <tr key={r.key}><td>{r.label}</td>{[r.total, r.cases.pass, r.cases.fail, r.cases.review, r.cases.none].map((v, i) => <td key={i} className="num">{n(v)}</td>)}<td className={`num${r.late > 0 ? ' bad' : ''}`}>{n(r.late)}</td><td className="num">{percent(r.firstPassed)}</td><td className="num">{percent(r.passed)}</td><td className="num">{n(r.attempts)}</td>{onPick && <td>{r.word && <button aria-label={`${r.word}のケースを見る`} onClick={() => onPick(r.word!)}>ケースを見る</button>}</td>}</tr>)}</tbody>
   </table>
 }

@@ -1,14 +1,14 @@
 .app {
   --surface: #fff; --chrome: #eceff2; --head: #f3f5f7; --line: #e1e5e9; --line-strong: #b9c1c9; --hover: #f5f8fa;
-  --checked: #edf5f3; --text: #17202a; --text-2: #45525f; --muted: #6b7885; --accent: #0a6c74; --good: #18794e; --sel: rgb(10 108 116 / .13);
+  --checked: #edf5f3; --text: #17202a; --text-2: #45525f; --muted: #566370; --accent: #0a6c74; --good: #18794e; --sel: rgb(10 108 116 / .13);
   --pass: #1a7440; --fail: #b8202b; --fail-bg: #fdecec; --error: #96500a; --review: #6a3fa0; --run: #1a5fb4;
-  --tone-input: #3878c0; --tone-expected: #b07a18; --warn-bg: #fff5dc;
+  --tone-input: #3878c0; --tone-expected: #8a5d10; --warn-bg: #fff5dc;
   color: var(--text); background: var(--chrome); height: 100vh; display: flex; flex-direction: column;
   font: 12px/1.45 'Yu Gothic UI', 'Meiryo UI', 'Noto Sans CJK JP', 'Noto Sans JP', system-ui, sans-serif;
 }
 .app[data-theme='dark'] {
   --surface: #171c21; --chrome: #0f1317; --head: #1f262c; --line: #2a3239; --line-strong: #47525c; --hover: #1d242a;
-  --checked: #18302f; --text: #e4e9ed; --text-2: #b2bdc7; --muted: #8b98a4; --accent: #4bb8c0; --good: #5cc492; --sel: rgb(75 184 192 / .2);
+  --checked: #18302f; --text: #e4e9ed; --text-2: #b2bdc7; --muted: #9dabb7; --accent: #4bb8c0; --good: #5cc492; --sel: rgb(75 184 192 / .2);
   --pass: #5cc487; --fail: #ff7d84; --fail-bg: #3a1c20; --error: #eda551; --review: #bb99ec; --run: #7ab2f5;
   --tone-input: #6aa5e6; --tone-expected: #dcab50; --warn-bg: #362c12; color-scheme: dark;
 }
@@ -249,3 +249,5 @@ pre { margin: 0; padding: 8px 10px; }
 .filters { position: sticky; top: 0; z-index: 1; background: var(--head); padding: 6px 8px; display: flex; flex-direction: column; gap: 4px; border-bottom: 1px solid var(--line); } .filters input[type=date] { flex: 1; min-width: 0; }
 .tag { margin-left: 4px; padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; font-style: normal; font-weight: 400; font-size: 11px; color: var(--muted); }
 .revision { padding: 4px 8px; } .revision h3 { margin: 8px 0 2px; }
+/* 画面には出さず、読み上げだけに使う */
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

@@ -79,7 +79,7 @@ describe('共通手順の展開', () => {
   })
   it('機密の入力に固定値を渡せない。入れ子を通しても同じ', () => {
     const fixed = { from: 'const', value: { k: 'text', v: 'hunter2' } } as const
-    expect(expand({ columns: [], steps: [call('ship', { inputs: { orderId: ref('input.o'), pin: fixed } })] }, procedures).issues).toEqual([{ key: 'ship', message: expect.stringContaining('機密の入力') }])
+    expect(expand({ columns: [], steps: [call('ship', { inputs: { orderId: ref('input.o'), pin: fixed } })] }, procedures).issues).toEqual([{ key: 'ship', exposed: true, message: expect.stringContaining('機密の入力') }])
     const outer: Procedure = { name: '外', definition: { columns: [column('p')], steps: [call('in', { inputs: { orderId: ref('input.p'), pin: ref('input.p') } })] } }
     expect(expand({ columns: [], steps: [step('a', { kind: 'procedure', procedureId: 'O', inputs: { p: fixed } } as Partial<StepDef>)] }, new Map([...procedures, ['O', outer]])).issues.map((i) => i.key)).toEqual(['a'])
   })

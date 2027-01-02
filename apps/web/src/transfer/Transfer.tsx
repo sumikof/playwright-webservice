@@ -39,7 +39,7 @@ function Export({ projectId }: { projectId: string }): ReactNode {
   }
   return (
     <section aria-label="ファイルへ出力">
-      <h3>ファイルへ出力</h3>
+      <h2>ファイルへ出力</h2>
       <p className="muted">1つのファイルに、選んだ種類をまとめます。機密の値は伏せ、ファイルに含めません。</p>
       <div className="line" role="group" aria-label="出力する種類">{SECTIONS.map(([k, label]) => <label key={k} className="check"><input type="checkbox" checked={sections.has(k)} onChange={() => setSections(sections.symmetricDifference(new Set([k])))} />{label}</label>)}</div>
       <div className="line"><span>仕様とケースの範囲: <b>{specIds.length === 0 ? 'すべて' : `選んだ${n(specIds.length)}件の仕様`}</b></span><button onClick={() => setPicking(true)}>仕様を選ぶ…</button>{specIds.length > 0 && <button onClick={() => setSpecIds([])}>すべてに戻す</button>}</div>
@@ -77,7 +77,7 @@ function Import({ projectId }: { projectId: string }): ReactNode {
   }
   return (
     <section aria-label="ファイルから取り込み">
-      <h3>ファイルから取り込み</h3>
+      <h2>ファイルから取り込み</h2>
       <p className="muted">ここで出力した Excel か JSON を選びます。変わる内容を確かめるまで、何も変更しません。Excel に書かれていない行・工程・列は、そのまま残ります。</p>
       <div className="line drop" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f && !reading) void read(f) }}>
         <button className="primary" disabled={reading !== undefined} onClick={() => input.current?.click()}>{reading ? '調べています…' : 'ファイルを選ぶ…'}</button>

@@ -123,7 +123,7 @@ function RowViewImpl<R extends GridRow>(p: RowViewProps<R>): ReactNode {
       style={{ transform: `translateY(${p.top}px)`, height: p.height }}
     >
       <div className="g-frozen" style={{ width: GUTTER + p.offsets[p.frozenCount]! }}>
-        <div className="g-gutter" style={{ width: GUTTER }}>
+        <div className="g-gutter" role="gridcell" aria-colindex={1} style={{ width: GUTTER }}>
           <input type="checkbox" tabIndex={-1} checked={p.checked} readOnly aria-label={`${p.index + 1}行目を選択`} />
           <span>{p.index + 1}</span>
         </div>
@@ -463,6 +463,12 @@ export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode 
   }
 
   const activeColumn = columns[active.col]
+  // 入力欄は、入力を始めるまで空のため、今の値と誤りを読み上げに渡す
+  const activeValue = activeColumn && !activeColumn.render ? rows[active.row]?.cells[activeColumn.key] ?? UNSET : undefined
+  const spoken = activeValue && [
+    activeValue.k === 'unset' ? '未入力' : activeValue.k === 'null' ? 'NULL' : activeValue.k === 'ref' ? `参照 ${activeValue.path}` : formatCell(activeValue) || '空文字',
+    activeColumn!.readOnly && '変更できません', validateCell(activeValue, activeColumn!.rule),
+  ].filter(Boolean).join('。')
   const inputLeft = GUTTER + (offsets[active.col] ?? 0) + (active.col < frozenCount ? viewport.left : 0)
 
   return (
@@ -483,7 +489,7 @@ export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode 
       <div className="g-canvas" style={{ width: GUTTER + offsets.at(-1)!, height: headerHeight + rows.length * rowHeight }}>
         <div className="g-head" role="row" aria-rowindex={1} style={{ height: headerHeight }}>
           <div className="g-frozen" style={{ width: frozenWidth }}>
-            <div className="g-gutter" style={{ width: GUTTER }}>
+            <div className="g-gutter" role="columnheader" aria-colindex={1} style={{ width: GUTTER }}>
               <input
                 type="checkbox" tabIndex={-1} readOnly aria-label="表示中の全行を選択"
                 checked={rows.length > 0 && checked.size > 0 && rows.every((r) => checked.has(r.id))}
@@ -498,7 +504,7 @@ export function DataGrid<R extends GridRow>(props: DataGridProps<R>): ReactNode 
           {body}
           <textarea
             ref={input} rows={1} spellCheck={false} autoComplete="off"
-            aria-label={activeColumn ? `${active.row + 1}行 ${activeColumn.title}` : label}
+            aria-label={activeColumn ? `${active.row + 1}行 ${activeColumn.title}` : label} aria-description={spoken}
             className={editing ? 'g-input g-editing' : 'g-input'}
             style={{
               transform: `translate(${inputLeft}px, ${active.row * rowHeight}px)`,

@@ -115,8 +115,8 @@ function PlanItems({ projectId, role, rowHeight, tick, plan, canEdit, onChanged,
   useEffect(() => {
     if (!data) return
     const cell = (v: string): CellValue => (v === '' ? UNSET : { k: 'text', v })
-    const ids = data.items.map((i) => i.caseId).join()
-    if (loaded.current !== ids ) store.replace(data.items.map((i) => ({ id: i.caseId, version: 1, cells: { code: cell(i.caseCode), name: cell(i.caseName), spec: cell(i.specName), assignee: cell(i.assigneeActive ? i.assignee ?? '' : '') }, state: i })))
+    const ids = data.items.map((i) => `${i.caseId}/${i.assigneeActive ? i.assignee ?? '' : ''}`).join()
+    if (loaded.current !== ids) store.replace(data.items.map((i) => ({ id: i.caseId, version: 1, cells: { code: cell(i.caseCode), name: cell(i.caseName), spec: cell(i.specName), assignee: cell(i.assigneeActive ? i.assignee ?? '' : '') }, state: i })))
     else store.setStates(new Map(data.items.map((i) => [i.caseId, i])))
     loaded.current = ids
   }, [data, store])

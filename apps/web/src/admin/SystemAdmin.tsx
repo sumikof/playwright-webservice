@@ -32,7 +32,7 @@ function Users(): ReactNode {
       <h2>利用者</h2>
       <ErrorNote error={failure ?? error} />
       <table className="list">
-        <thead><tr><th>名前</th><th>利用者名</th>{external && <th>社内アカウント</th>}<th>システム管理者</th><th>状態</th><th /></tr></thead>
+        <thead><tr><th>名前</th><th>利用者名</th>{external && <th>社内アカウント</th>}<th>システム管理者</th><th>状態</th><th><span className="sr-only">操作</span></th></tr></thead>
         <tbody>
           {data?.items.map((u) => (
             <tr key={u.id} className={u.disabledAt ? 'muted' : undefined}>
@@ -89,7 +89,7 @@ function Projects({ onChanged }: { onChanged: () => void }): ReactNode {
       <h2>プロジェクト</h2>
       <ErrorNote error={failure ?? error} />
       <table className="list">
-        <thead><tr><th>コード</th><th>名称</th><th>状態</th><th /></tr></thead>
+        <thead><tr><th>コード</th><th>名称</th><th>状態</th><th><span className="sr-only">操作</span></th></tr></thead>
         <tbody>
           {data?.items.map((p) => (
             <tr key={p.id} className={p.archivedAt ? 'muted' : undefined}>

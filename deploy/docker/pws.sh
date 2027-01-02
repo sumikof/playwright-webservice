@@ -83,7 +83,11 @@ place() {
   printf 'PROJECT=%q\nPWS_IMAGE=%q\nPROXY_IMAGE=%q\nDB_IMAGE=%q\n' "$PROJECT" "$PWS_IMAGE" "$PROXY_IMAGE" "$DB_IMAGE" > "$home/system.new/release.env"
   # コンテナの中の別の利用者が読む。秘密は含まない
   chmod -R u=rwX,go=rX "$home/system.new"
-  if [ -d "$home/system" ]; then rm -rf "${home:?}/system.previous"; mv "$home/system" "$home/system.previous"; fi
+  if [ -d "$home/system" ]; then
+    # 起動できなかった版や、同じ版のやり直しで、戻る先を失わない
+    if [ -d "$home/system.previous" ] && { [ ! -f "$home/system/started" ] || [ "$(. "$home/system/release.env"; echo "$PWS_IMAGE")" = "$PWS_IMAGE" ]; }; then rm -rf "${home:?}/system"
+    else rm -rf "${home:?}/system.previous"; mv "$home/system" "$home/system.previous"; fi
+  fi
   mv "$home/system.new" "$home/system"
   # 動いているスクリプト自身を書き換えないよう、別に作ってから置き換える
   install -m 755 "$home/system/pws.sh" "$home/pws.sh.new"; mv "$home/pws.sh.new" "$home/pws.sh"
@@ -114,6 +118,7 @@ healthy() {
   done
 }
 start() {
+  restored
   engine_network
   # ボリュームを先に作り、証明書を入れてから起動する
   compose create proxy >/dev/null 2>&1 || compose create proxy
@@ -124,12 +129,14 @@ start() {
   # 証明書と nginx の設定だけが変わったときのため、読み直す
   compose restart proxy >/dev/null 2>&1
   for _ in $(seq 120); do
-    if healthy db web worker proxy; then echo "起動しました: $(setting PUBLIC_URL)"; return; fi
+    if healthy db web worker proxy; then touch "$home/system/started"; echo "起動しました: $(setting PUBLIC_URL)"; return; fi
     sleep 1
   done
   compose ps -a; compose logs --tail 30 web worker proxy
   die '起動していますが、正常になりません。上の記録を確かめてください'
 }
+# 復元の後始末（実行の中断など）が済む前に起動すると、送信済みの操作をもう一度送るおそれがある
+restored() { [ ! -f "$home/.restoring" ] || die '復元が終わっていません。./pws.sh recover restored を実行してください。それも失敗するときは、もう一度 restore を実行してください'; }
 backup() {
   # 起動し直した直後は、整うまで待つ
   for _ in $(seq 30); do healthy db && break; sleep 1; done
@@ -198,7 +205,7 @@ M
     ;;
   update)
     [ -f "$home/pws.env" ] || die "設置されていません: $home"
-    load; lock; backup; old=$PWS_IMAGE
+    load; lock; restored; backup; old=$PWS_IMAGE
     images; echo "更新します: $old → $PWS_IMAGE"
     place; load
     compose stop web worker
@@ -212,7 +219,7 @@ M
     docker ps -a --filter "network=$ENGINE_NETWORK" --filter label=com.docker.compose.service=api --format 'playwright-api {{.Names}}: {{.Status}}'
     echo "証明書の期限: $(openssl x509 -in "$home/secret/tls/server.crt" -noout -enddate | cut -d= -f2)"
     openssl x509 -in "$home/secret/tls/server.crt" -noout -checkend $((14 * 86400)) >/dev/null || { echo '証明書の期限まで、14日を切っています'; bad=1; }
-    last=$(find "$backup_dir" -maxdepth 1 -name 'pws-*.dump' 2>/dev/null | sort | tail -1)
+    last=$(find "$backup_dir" -maxdepth 1 -name 'pws-*.dump' 2>/dev/null | sort | tail -1 || true)
     echo "最後のバックアップ: ${last:-なし}"
     { [ -n "$last" ] && [ -z "$(find "$last" -mmin +1560)" ]; } || { echo '26時間以内のバックアップがありません'; bad=1; }
     for d in "$(docker info -f '{{.DockerRootDir}}')" "$backup_dir"; do
@@ -246,9 +253,11 @@ M
       *) die 'up か down を指定してください' ;;
     esac ;;
   backup) load; lock; backup ;;
-  recover) load; lock; once web node apps/server/dist/recover.js "$@" ;;
+  recover)
+    load; lock; once web node apps/server/dist/recover.js "$@"
+    [ "${1:-}" != restored ] || rm -f "$home/.restoring" ;;
   rollback)
-    load; lock; [ -d "$home/system.previous" ] || die '1つ前の版がありません'
+    load; lock; restored; [ -d "$home/system.previous" ] || die '1つ前の版がありません'
     mv "$home/system" "$home/system.swap"; mv "$home/system.previous" "$home/system"; mv "$home/system.swap" "$home/system.previous"
     install -m 755 "$home/system/pws.sh" "$home/pws.sh.new"; mv "$home/pws.sh.new" "$home/pws.sh"
     load; echo "戻します: $PWS_IMAGE（DBの移行は戻りません）"; start ;;
@@ -265,15 +274,20 @@ M
     compose exec -T db pg_restore --list < "$file" >/dev/null || die 'バックアップを読めません。何も変えていません（./pws.sh start で元に戻ります）'
     old=pws_before_$(date +%Y%m%d%H%M%S)
     sql -d postgres -c "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'pws'" >/dev/null
-    sql -d postgres -c "alter database pws rename to $old" -c 'create database pws'
-    back() { sql -d postgres -c 'drop database pws with (force)' -c "alter database $old rename to pws"; die '戻せませんでした。元のDBに戻しました。./pws.sh start で、元の状態で起動できます'; }
+    unfinished=; [ ! -f "$home/.restoring" ] || unfinished=yes
+    touch "$home/.restoring"
+    sql -d postgres -c "alter database pws rename to $old" -c 'create database pws' || { [ "$unfinished" ] || rm -f "$home/.restoring"; die 'DBの準備に失敗しました。./pws.sh status で状態を確かめてください'; }
+    back() { sql -d postgres -c 'drop database pws with (force)' -c "alter database $old rename to pws"; [ "$unfinished" ] || rm -f "$home/.restoring"; die '戻せませんでした。元のDBに戻しました。./pws.sh start で、元の状態で起動できます'; }
     once roles || back
     compose exec -T db pg_restore -U postgres -d pws --exit-on-error --single-transaction < "$file" || back
     once migrate || back
     once seal || back
-    [ ! -d "$backup_dir/artifacts" ] || mirror "$backup_dir/artifacts:/mirror:ro" "${PROJECT}_artifacts:/live" restore /mirror /live
     report=$home/restore-$(date +%Y%m%d-%H%M%S).txt
-    { once web node apps/server/dist/recover.js restored && once web node apps/server/dist/recover.js artifacts; } 2>/dev/null | tee "$report" || die 'DBは戻しましたが、後始末に失敗しました。起動せずに ./pws.sh recover restored を実行してください'
+    # 実行の中断を、時間のかかる証跡の複写より先に行う
+    once web node apps/server/dist/recover.js restored 2>/dev/null | tee "$report" || die 'DBは戻しましたが、後始末に失敗しました。./pws.sh recover restored を実行してください。終わるまで起動できません'
+    rm -f "$home/.restoring"
+    [ ! -d "$backup_dir/artifacts" ] || mirror "$backup_dir/artifacts:/mirror:ro" "${PROJECT}_artifacts:/live" restore /mirror /live || die "DBは戻しましたが、証跡の複写に失敗しました。空きを確かめ、もう一度 restore を実行してください。前のDBは $old に残っています"
+    once web node apps/server/dist/recover.js artifacts 2>/dev/null | tee -a "$report" || die '証跡の照合に失敗しました。./pws.sh recover artifacts を実行してください'
     cat <<M
 
 戻しました。まだ起動していません。上の内容は $report に保存しました

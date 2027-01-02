@@ -5,7 +5,7 @@ ALTER TABLE "system_endpoint" ADD COLUMN "health_checked_at" timestamp with time
 ALTER TABLE "test_plan" ADD COLUMN "max_concurrency" integer;--> statement-breakpoint
 ALTER TABLE "step_execution" ADD COLUMN "builds" jsonb;--> statement-breakpoint
 CREATE INDEX "external_signal_project_id_received_at_index" ON "external_signal" USING btree ("project_id","received_at");--> statement-breakpoint
-ALTER TABLE "step_submission" DROP COLUMN "api_build";--> statement-breakpoint
+-- step_submission.api_build は使わなくなった。1つ前の版が読み書きするため、列はこの次の版で消す
 ALTER TABLE "test_plan" ADD CONSTRAINT "test_plan_concurrency" CHECK ("test_plan"."max_concurrency" between 1 and 100);--> statement-breakpoint
 -- 環境の観測は、書き換えは拒むが、古いものの整理は許す(service/retention.ts)
 DROP TRIGGER append_only ON environment_observation;--> statement-breakpoint

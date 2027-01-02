@@ -1,5 +1,5 @@
 import { type AttemptStatus, type CellValue, hasRole, type ProjectRole, UNSET, type Verdict, VERDICT_TEXT } from '@pws/shared'
-import { type ReactNode, useCallback, useDeferredValue, useEffect, useState, useSyncExternalStore } from 'react'
+import { type ReactNode, useCallback, useDeferredValue, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { api } from '../api'
 import { AttemptResult } from '../cases/ResultPanel'
 import { RecordSelected } from '../cases/Records'
@@ -39,14 +39,26 @@ const FILTERS = [
 export function Results({ projectId, role, rowHeight, batchId, onSelect }: { projectId: string; role: ProjectRole; rowHeight: number; batchId: string | undefined; onSelect: (id: string | undefined, replace?: boolean) => void }): ReactNode {
   const [filter, setFilter] = useState<Filter>({})
   const query = useDeferredValue(new URLSearchParams(Object.entries(filter).flatMap(([k, v]) => (v ? [[k, String(v)]] : []))).toString())
+  const current = useRef(query)
+  useEffect(() => { current.current = query }, [query])
   const path = `/projects/${projectId}/batches`
   const { data: environments } = useLoad(useCallback((signal: AbortSignal) => api<{ items: { id: string; name: string }[] }>('GET', `/projects/${projectId}/environments`, { signal }), [projectId]))
   // 読んだものを持ち続ける。最初のページを取り直しても、その間に増えた分で続きとの間が抜けない
   const [seen, setSeen] = useState<{ query: string; items: ReadonlyMap<string, Batch>; end: boolean }>({ query, items: new Map(), end: false })
-  const keep = useCallback((found: readonly Batch[], end?: boolean) => setSeen((s) => ({ query, items: new Map([...(s.query === query ? s.items : []), ...found.map((b) => [b.id, b] as const)]), end: end ?? (s.query === query && s.end) })), [query])
+  const latest = useRef(seen)
+  useEffect(() => { latest.current = seen }, [seen])
+  const keep = useCallback((found: readonly Batch[], end?: boolean, gone?: ReadonlySet<string>) => setSeen((s) => ({ query, items: new Map([...(s.query === query ? [...s.items].filter(([id]) => !gone?.has(id)) : []), ...found.map((b) => [b.id, b] as const)]), end: end ?? (s.query === query && s.end) })), [query])
   const list = useLoad(useCallback(async (signal: AbortSignal) => {
     const { items } = await api<{ items: Batch[] }>('GET', `${path}?limit=${PAGE}&${query}`, { signal })
-    keep(items, items.length < PAGE ? true : undefined)
+    // 51件目より後の、終わっていない実行も取り直す
+    const fresh = new Set(items.map((b) => b.id))
+    const shown = latest.current.query === query ? [...latest.current.items.values()] : []
+    const rest = shown.filter((b) => !fresh.has(b.id) && (b.finished < b.total || b.needsAttention > 0)).slice(0, 20)
+    const found = (await Promise.all(rest.map((b) => api<{ items: Batch[] }>('GET', `${path}?id=${b.id}&${query}`, { signal })))).flatMap((r) => r.items)
+    // 条件から外れた実行は、一覧からも外す
+    const last = items.length < PAGE ? '' : items.at(-1)!.createdAt
+    const gone = new Set([...rest.filter((b) => !found.some((f) => f.id === b.id)), ...shown.filter((b) => !fresh.has(b.id) && b.createdAt > last)].map((b) => b.id))
+    keep([...items, ...found], items.length < PAGE ? true : undefined, gone)
     return items.length
   }, [path, query, keep]))
   const { refresh } = list
@@ -59,13 +71,15 @@ export function Results({ projectId, role, rowHeight, batchId, onSelect }: { pro
     setMore({ busy: true })
     try {
       const { items: older } = await api<{ items: Batch[] }>('GET', `${path}?limit=${PAGE}&before=${items.at(-1)!.id}&${query}`)
-      keep(older, older.length < PAGE)
+      // 待つ間に条件が変わっていれば、前の条件の続きは使わない
+      if (current.current === query) keep(older, older.length < PAGE)
       setMore({ busy: false })
     } catch (error) { setMore({ busy: false, error }) }
   }
   // 一覧にない実行を、リンクから開いたとき
   const absent = batchId && !seen.items.has(batchId) ? batchId : undefined
-  const { data: linked } = useLoad(useCallback((signal: AbortSignal) => (absent ? api<{ items: Batch[] }>('GET', `${path}?id=${absent}`, { signal }) : Promise.resolve({ items: [] })), [path, absent]))
+  const { data: linked, reload: reloadLinked } = useLoad(useCallback((signal: AbortSignal) => (absent ? api<{ items: Batch[] }>('GET', `${path}?id=${absent}`, { signal }) : Promise.resolve({ items: [] })), [path, absent]))
+  useEffect(() => { if (tick > 0) reloadLinked() }, [tick, reloadLinked])
   const set = (patch: Filter): void => setFilter({ ...filter, ...patch })
   const left = (
     <nav className="tree" aria-label="実行の一覧">

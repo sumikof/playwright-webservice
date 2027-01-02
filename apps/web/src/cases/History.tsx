@@ -38,7 +38,7 @@ export function History({ path, titles, reloadKey, onRestored }: { onRestored?: 
     <>
       <ErrorNote error={failure ?? error} />
       <table className="history">
-        <thead><tr><th>日時</th><th>変更した人</th><th>内容</th><th /></tr></thead>
+        <thead><tr><th>日時</th><th>変更した人</th><th>内容</th><th><span className="sr-only">操作</span></th></tr></thead>
         <tbody>{data?.items.map((i, n) => <tr key={i.version}><td>{new Date(i.at).toLocaleString('ja-JP')}</td><td>{i.actor}</td><td>{rows(i)}</td><td>{onRestored && n > 0 && !i.diff.deleted && <button onClick={() => void restore(i)}>この時点に戻す</button>}</td></tr>)}</tbody>
       </table>
     </>

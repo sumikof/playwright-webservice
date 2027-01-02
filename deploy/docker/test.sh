@@ -13,7 +13,7 @@ cleanup() {
   docker rm -f "$p-other" >/dev/null 2>&1 || true
   docker volume rm "${p}_db" "${p}_artifacts" "${p}_tls" >/dev/null 2>&1 || true
   docker network rm "${p}_public" "${p}_front" "${p}_data" "$p-engines" "${p}_outside" >/dev/null 2>&1 || true
-  docker rmi "$p:next" >/dev/null 2>&1 || true
+  docker rmi "$p:next" "$p:bad" >/dev/null 2>&1 || true
   rm -rf "${work:?}"
 }
 trap cleanup EXIT
@@ -96,6 +96,8 @@ say '停止・異常終了からの回復'
 # 証跡を1つ置いて、バックアップを取る
 run=11111111-1111-4111-8111-111111111111
 docker exec "$p-worker-1" sh -c "mkdir /var/lib/pws/artifacts/$run && echo evidence > /var/lib/pws/artifacts/$run/$run"
+if ./pws.sh status > "$work/status"; then fail 'バックアップがないことを、正常と扱う'; fi
+grep -q '最後のバックアップ: なし' "$work/status" && grep -q 'ディスクの使用率' "$work/status" || fail 'バックアップがないことを示さない'
 ./pws.sh backup
 dump=$(ls backup/pws-*.dump); [ "$(cat "backup/artifacts/$run/$run")" = evidence ]
 ./pws.sh status
@@ -109,6 +111,16 @@ if ./pws.sh restore "$work/broken.dump" --yes >/dev/null 2>&1; then fail '壊れ
 head -c $(($(stat -c %s "$dump") - 20000)) "$dump" > "$work/cut.dump"
 if ./pws.sh restore "$work/cut.dump" --yes >/dev/null 2>&1; then fail '欠けたバックアップで続けてしまう'; fi
 [ "$(projects)" = FIRST,SECOND ] || fail '戻せなかったときに、元のDBが残らない'
+# 後始末の前に止まったときは、起動も更新も断る
+touch .restoring
+if ./pws.sh start >/dev/null 2>&1; then fail '復元が終わらないまま、起動できてしまう'; fi
+if "$here/pws.sh" update "$site" >/dev/null 2>&1; then fail '復元が終わらないまま、更新できてしまう'; fi
+./pws.sh recover restored >/dev/null; [ ! -e .restoring ] || fail '後始末をしても、起動できるようにならない'
+# 証跡の複写に失敗しても、実行の中断とログインの無効は済ませている
+cp system/mirror.mjs "$work/mirror.mjs"; echo 'process.exit(1)' > system/mirror.mjs
+if ./pws.sh restore "$dump" --yes >"$work/failed" 2>&1; then fail '証跡の複写に失敗したのに、続けてしまう'; fi
+cat "$work/mirror.mjs" > system/mirror.mjs
+grep -q '全員のログインを無効にしました' "$work/failed"; grep -q '証跡の複写に失敗しました' "$work/failed"
 ./pws.sh restore "$dump" --yes | tee "$work/restore"
 grep -q '終わっていない実行を中断しました: 0 件' "$work/restore"; grep -q '全員のログインを無効にしました: [1-9]' "$work/restore"
 [ "$(docker inspect -f '{{.State.Running}}' "$p-web-1")" = false ] || fail '確かめる前に起動している'
@@ -118,9 +130,15 @@ grep -q '終わっていない実行を中断しました: 0 件' "$work/restore
 if docker exec "$p-db-1" psql -q -U pws_app -d pws -c 'delete from audit_log' 2>/dev/null; then fail '復元の後に、監査を消せてしまう'; fi
 say '復元'
 
+# 起動できない版への更新を繰り返しても、元の版に戻せる
+docker tag postgres:16-alpine "$p:bad"
+for _ in 1 2; do if PWS_IMAGE=$p:bad "$here/pws.sh" update "$site" >/dev/null 2>&1; then fail '起動できない版を、起動したと扱う'; fi; done
+./pws.sh rollback
+[ "$(docker inspect -f '{{.Config.Image}}' "$p-web-1")" = "$image" ] && [ "$(projects)" = FIRST ] || fail '起動できない版から戻せない'
+login
 docker tag "$image" "$p:next"
 PWS_IMAGE=$p:next "$here/pws.sh" update "$site"
-[ "$(docker inspect -f '{{.Config.Image}}' "$p-web-1")" = "$p:next" ] && [ "$(ls backup/pws-*.dump | wc -l)" = 2 ] && [ "$(status "$base/api/v1/me")" = 200 ]
+[ "$(docker inspect -f '{{.Config.Image}}' "$p-web-1")" = "$p:next" ] && [ "$(ls backup/pws-*.dump | wc -l)" = 4 ] && [ "$(status "$base/api/v1/me")" = 200 ]
 ./pws.sh rollback
 [ "$(docker inspect -f '{{.Config.Image}}' "$p-worker-1")" = "$image" ] && [ "$(projects)" = FIRST ]
 say '更新と、前の版に戻すこと'

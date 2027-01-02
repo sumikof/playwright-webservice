@@ -260,7 +260,7 @@ function Attempts({ projectId, caseId, current, tick, onOpen }: { projectId: str
   if (!data) return error ? <ErrorNote error={error} /> : <p className="empty">読み込んでいます…</p>
   return (
     <table>
-      <thead><tr><th>試行</th><th>判定</th><th>環境</th><th>開始</th><th>終了</th><th>実行者</th><th /></tr></thead>
+      <thead><tr><th>試行</th><th>判定</th><th>環境</th><th>開始</th><th>終了</th><th>実行者</th><th><span className="sr-only">操作</span></th></tr></thead>
       <tbody>{data.items.map((a) => (
         <tr key={a.id} aria-current={a.id === current}>
           <td>{a.attemptNo}回目</td><td><VerdictBadge verdict={a.manualVerdict ?? a.verdict} manual={a.manualVerdict !== null} status={a.status} /></td><td>{a.environmentName}</td><td>{time(a.startedAt)}</td><td>{time(a.finishedAt)}</td><td>{a.requestedBy}</td>

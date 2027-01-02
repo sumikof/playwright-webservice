@@ -208,6 +208,27 @@ describe('機密', () => {
     for (const id of ids) expect(JSON.stringify(await attempt(id))).not.toContain(secret)
     expect((await attempt(ids[0]!)).steps[0].output).toEqual({ message: '入力 ＊＊＊', orderId: '＊＊＊' })
   })
+  it('実行した後に列を機密に変えると、設計者より下の役割には、過去の結果の値も見せない', async () => {
+    const shown = (op: (id: string) => string) => [{ key: 'order', name: '登録', kind: 'operation', operationId: op('order-create'), inputs: { customer: ref('input.customer'), qty: ref('input.qty') }, assertions: [eq('文言', 'steps.order.message', ref('input.customer'))] }]
+    const s = await setup({ steps: shown })
+    api.behaviour.run = (_id, p) => ({ status: 'passed', data: { message: `受付 ${p.customer}`, orderId: 'O-1' } })
+    const [a] = await s.addCases({ customer: text('himitsu-777'), qty: { k: 'number', v: '3' } }) as [string]
+    await s.run([a])
+    await drain()
+    const id = (await s.attempt(a)).id as string
+    const see = async (who: typeof s.p.viewer) => (await who.get(`${s.p.base}/attempts/${id}`)).body
+    expect(JSON.stringify(await see(s.p.viewer))).toContain('himitsu-777')
+    const spec = (await s.p.designer.get(`${s.p.base}/specs/${s.specId}`)).body
+    const next = [column('customer', { sensitive: true }), column('qty', { type: 'number', sensitive: true }), ...columns.slice(2)]
+    expect((await s.p.designer.put(`${s.p.base}/specs/${s.specId}/definition`, { columns: next, steps: shown((x) => spec.steps.length && x === 'order-create' ? spec.steps[0].operationId : x) }, spec.version)).status).toBe(200)
+    for (const who of [s.p.viewer, s.p.executor]) {
+      const body = await see(who)
+      expect(JSON.stringify(body)).not.toContain('himitsu-777')
+      // 短い値も、項目の単位で伏せる
+      expect(body).toMatchObject({ values: { qty: { v: '＊＊＊' } }, steps: [{ input: { customer: '＊＊＊', qty: '＊＊＊' }, output: { message: '受付 ＊＊＊', orderId: 'O-1' } }] })
+    }
+    expect(JSON.stringify(await see(s.p.designer))).toContain('himitsu-777')
+  })
   it('環境の秘密値も送る直前に復号し、伏せて残す。許可のない接続先へは送らない', async () => {
     const steps = (op: (id: string) => string) => [{ key: 'order', name: '登録', kind: 'operation', operationId: op('order-create'), inputs: { customer: ref('input.customer'), password: ref('env.pw') }, assertions: [] }]
     const s = await setup({ allowSensitive: true, steps })

@@ -63,7 +63,7 @@ export function Environments({ projectId, role }: { projectId: string; role: Pro
         <p className="muted">環境ごとに、対象システムを操作する playwright-api の接続先を登録します。</p>
         {environments.length > 0 && systems.length > 0 && (
           <table className="list">
-            <thead><tr><th>環境</th><th>対象システム</th><th>接続先</th><th>稼働</th><th>入っている版</th><th>最終同期</th><th /></tr></thead>
+            <thead><tr><th>環境</th><th>対象システム</th><th>接続先</th><th>稼働</th><th>入っている版</th><th>最終同期</th><th><span className="sr-only">操作</span></th></tr></thead>
             <tbody>
               {environments.flatMap((env) => systems.map((system) => {
                 const endpoint = env.endpoints.find((e) => e.systemId === system.id)
@@ -286,7 +286,7 @@ function EnvValues({ base, admin, environments, secrets }: { base: string; admin
       <ErrorNote error={action.error ?? error} />
       <div className="line"><label>環境 <select aria-label="値を表示する環境" value={envId} onChange={(e) => setEnvId(e.target.value)}>{environments.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}</select></label></div>
       <table className="list">
-        <thead><tr><th>名前</th><th>値</th><th /></tr></thead>
+        <thead><tr><th>名前</th><th>値</th><th><span className="sr-only">操作</span></th></tr></thead>
         <tbody>
           {data?.items.map((v) => (
             <tr key={v.key}>
@@ -327,7 +327,7 @@ function Secrets({ base, secrets, onChanged }: { base: string; secrets: { name: 
       <p className="muted">パスワードやトークンを暗号化して保存します。登録した値は、管理者も画面で見ることはできません。</p>
       <ErrorNote error={error} />
       <table className="list">
-        <thead><tr><th>名前</th><th>更新日時</th><th /></tr></thead>
+        <thead><tr><th>名前</th><th>更新日時</th><th><span className="sr-only">操作</span></th></tr></thead>
         <tbody>
           {secrets.map((s) => (
             <tr key={s.name}><td><code>{s.name}</code></td><td>{time(s.updatedAt)}</td>

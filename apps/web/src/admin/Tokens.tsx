@@ -31,7 +31,7 @@ export function Tokens({ projectId, role }: { projectId: string; role: ProjectRo
         {created.scope === 'api' && <p className="muted">MCP の接続先は <code>{location.origin}/mcp</code>（Streamable HTTP）です。ヘッダー <code>Authorization: Bearer 発行した文字列</code> を付けてください。</p>}
       </div>}
       <table className="list">
-        <thead><tr><th>用途</th><th>使い道</th><th>役割</th><th>先頭の文字</th>{admin && <th>発行者</th>}<th>期限</th><th>最後の使用</th><th>状態</th><th /></tr></thead>
+        <thead><tr><th>用途</th><th>使い道</th><th>役割</th><th>先頭の文字</th>{admin && <th>発行者</th>}<th>期限</th><th>最後の使用</th><th>状態</th><th><span className="sr-only">操作</span></th></tr></thead>
         <tbody>
           {data?.map((t) => <tr key={t.id}><td>{t.name}</td><td>{SCOPES[t.scope]}</td><td>{t.scope === 'api' ? ROLE_NAMES[t.role] : '—'}</td><td><code>{t.tokenPrefix}…</code></td>{admin && <td>{t.owner}</td>}<td>{time(t.expiresAt)}</td><td>{t.lastUsedAt ? time(t.lastUsedAt) : '—'}</td><td>{state(t)}</td><td className="actions">{state(t) === '有効' && <button aria-label={`${t.name}を失効`} onClick={() => { if (confirm(`「${t.name}」を失効しますか？ このトークンを使う仕組みは、すぐに使えなくなります`)) { setFailure(undefined); api('POST', `${path}/${t.id}/revoke`).then(reload, setFailure) } }}>失効</button>}</td></tr>)}
           {data?.length === 0 && <tr><td colSpan={9} className="muted">まだありません</td></tr>}
