@@ -38,7 +38,7 @@ export const conflict = (current: unknown): AppError =>
 export const invalid = (path: string, message: string): AppError =>
   new AppError('VALIDATION_FAILED', '入力内容に誤りがあります', { issues: [{ path, message }] })
 
-const pgCause = (err: unknown): { code?: string; constraint?: string } =>
+export const pgCause = (err: unknown): { code?: string; constraint?: string } =>
   ((err as { cause?: unknown }).cause ?? err) as { code?: string; constraint?: string }
 
 /** 一意制約の違反を、利用者が直せる入力エラーに変える */

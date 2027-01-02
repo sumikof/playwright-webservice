@@ -9,7 +9,7 @@ import type { Db } from '../db/client.js'
 import type { Events } from '../run/events.js'
 import type { Logger } from '../logger.js'
 import type { Refresh, Settings } from '../service/context.js'
-import { AppError } from '../service/errors.js'
+import { AppError, pgCause } from '../service/errors.js'
 import { type App, errorSchema, MCP_DB, MCP_REFRESH, newRouter } from './kit.js'
 import { mcpRoute } from './mcp.js'
 import { governanceRoutes } from './routes/governance.js'
@@ -134,6 +134,8 @@ export function createApp({ logger, db, settings, events, checkReady, webRoot }:
       return c.json({ error: { code: 'HTTP_ERROR', message: err.message, requestId: rid } }, err.status)
     }
     logger.error({ err, requestId: rid }, 'unhandled error')
+    // 保存できた分は失われない。利用者に分かるのは、やり直しても直らないこと
+    if (pgCause(err).code === '53100') return c.json({ error: { code: 'UNAVAILABLE', message: 'DBのディスクに空きがないため、保存できませんでした。システムの管理者に連絡してください', requestId: rid } }, 503)
     return c.json({ error: { code: 'INTERNAL', message: '処理中にエラーが発生しました', requestId: rid } }, 500)
   })
   return app
