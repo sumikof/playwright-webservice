@@ -1,0 +1,16 @@
+# 何も書いていない通信は全て拒む。本システムが接続してよいDBは、本システム自身のDBだけ。
+# DB・playwright-api・LDAP・OIDC への通信先は、環境ごとの overlay で加える
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: pws-default }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/part-of: pws } }
+  policyTypes: [Ingress, Egress]
+  egress:
+    # 名前解決。OpenShift の DNS は 5353、標準の Kubernetes は 53
+    - to: [{ namespaceSelector: {} }]
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+        - { protocol: UDP, port: 5353 }
+        - { protocol: TCP, port: 5353 }

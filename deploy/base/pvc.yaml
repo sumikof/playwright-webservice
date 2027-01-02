@@ -1,0 +1,8 @@
+# 証跡(画像・Trace)。Web と Worker の別々の Pod から読み書きするため RWX が必要。
+# RWX の StorageClass がない場合は components/rwo-single-node を使う
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: pws-artifacts }
+spec:
+  accessModes: [ReadWriteMany]
+  resources: { requests: { storage: 50Gi } }

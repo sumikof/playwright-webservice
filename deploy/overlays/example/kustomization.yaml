@@ -1,0 +1,27 @@
+# 見本。環境ごとに複写して、印を付けた所を書き換える。秘密はここに書かず、pws-secret として登録する
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: pws # 名前空間
+resources: [../../base, egress.yaml]
+components: [../../openshift]
+images:
+  - name: playwright-webservice
+    newName: registry.example.internal/pws/playwright-webservice # 社内 Registry
+    newTag: 1.0.0 # 版。latest は使わない
+configMapGenerator:
+  - name: pws-config
+    behavior: merge
+    literals:
+      - PUBLIC_URL=https://pws.apps.example.internal # 利用者が開くURL
+      - ENGINE_ALLOWED_HOSTS=playwright-api.example.svc # 接続を許す playwright-api
+      # 社内の認証。使うものだけ書く
+      # - LDAP_URL=ldaps://dc1.corp.example,ldaps://dc2.corp.example
+      # - LDAP_DOMAIN=corp.example
+      # - LDAP_BASE_DN=DC=corp,DC=example
+      # - OIDC_ISSUER=https://idp.corp.example/realms/main
+      # - OIDC_CLIENT_ID=playwright-webservice
+      # - OIDC_GROUPS_CLAIM=groups
+patches:
+  - target: { kind: Route, name: pws }
+    patch: |
+      - { op: add, path: /spec/host, value: pws.apps.example.internal }

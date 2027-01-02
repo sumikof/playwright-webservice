@@ -1,0 +1,1 @@
+ALTER TABLE "system_endpoint" ADD COLUMN "allow_sensitive" boolean DEFAULT false NOT NULL;

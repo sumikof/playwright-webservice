@@ -1,0 +1,7 @@
+{
+  "name": "spike-excel",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node --max-old-space-size=4000 libraries.mjs && node own.mjs" },
+  "dependencies": { "exceljs": "4.4.0", "read-excel-file": "9.3.35", "write-excel-file": "4.1.24", "fflate": "0.8.4", "saxes": "6.0.0" }
+}

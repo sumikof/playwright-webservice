@@ -1,0 +1,1 @@
+{"name":"spike-auth","private":true,"type":"module","dependencies":{"@node-rs/argon2":"2.2.2","better-auth":"1.7.32","ldapts":"9.3.11","oidc-provider":"9.16.4","openid-client":"6.9.1","pg":"8.23.1"}}
