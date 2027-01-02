@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -518,6 +518,25 @@ describe('証跡', () => {
     await collect()
     expect(await s.artifacts()).toMatchObject([{ status: 'available' }, { status: 'withheld', statusReason: expect.stringContaining('機密') }])
     expect(api.received.some((r) => r.path.endsWith('trace.zip'))).toBe(false)
+  })
+  it('保存先が満杯のあいだは待ち、空きができたら取り込む。24時間だめなら理由を残す', async () => {
+    api.files.set('failure.png', PNG).set('trace.zip', ZIP)
+    const s = await setupCrash()
+    const put = vi.spyOn(FileArtifactStore.prototype, 'put').mockRejectedValue(Object.assign(new Error('ENOSPC'), { code: 'ENOSPC', syscall: 'write' }))
+    onTestFinished(() => void put.mockRestore())
+    const retry = async () => { await sql(`update artifact set fetch_after = now() where fetch_after is not null and project_id = $1`, [s.p.id]); await collect() }
+    for (let i = 0; i < 5; i++) await retry()
+    expect(await s.artifacts()).toMatchObject(Array(2).fill({ status: 'pending', statusReason: expect.stringContaining('保存先に書き込めない') }))
+    put.mockRestore()
+    await retry()
+    expect(await s.artifacts()).toMatchObject(Array(2).fill({ status: 'available', statusReason: null }))
+
+    const late = await setupCrash()
+    await sql(`update artifact set created_at = now() - interval '25 hours', fetch_attempts = 2 where project_id = $1`, [late.p.id])
+    vi.spyOn(FileArtifactStore.prototype, 'put').mockRejectedValue(Object.assign(new Error('ENOSPC'), { code: 'ENOSPC', syscall: 'write' }))
+    onTestFinished(() => void vi.restoreAllMocks())
+    await collect()
+    expect((await late.artifacts())[0]!.status).toBe('unavailable')
   })
   it('取り込めなければ間隔を空けて試し、3回だめなら理由を残す。途中のファイルは残さない', async () => {
     api.files.set('trace.zip', Buffer.from('<script>alert(1)</script>'))

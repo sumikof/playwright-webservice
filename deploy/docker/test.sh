@@ -73,13 +73,18 @@ say '権限と通信先の制限'
 
 # Web は2つある。片方が止まっても続けて使え、止まっていることは状態で分かる
 docker stop "$p-web-1" >/dev/null
-for _ in 1 2 3 4 5 6; do [ "$(status "$base/readyz")" = 200 ] || fail '片方の Web が止まると使えない'; sleep 1; done
+for _ in $(seq 30); do
+  [ "$(status "$base/readyz")" = 200 ] || fail '片方の Web が止まると使えない'
+  [ "$(status -H 'content-type: application/json' -H "origin: $base" -d '{"loginName":"admin","password":"docker test password","method":"local"}' "$base/api/v1/auth/login")" = 204 ] || fail '片方の Web が止まると、送信が失敗する'
+  sleep 0.2
+done
 if ./pws.sh status >/dev/null; then fail '片方の Web の停止を見つけられない'; fi
 docker stop "$p-web-2" >/dev/null
 [ "$(status "$base/")" = 503 ]; req "$base/" | grep -q 'ただいま利用できません'; req "$base/api/v1/me" | grep -q '"UNAVAILABLE"'
 if ./pws.sh status >/dev/null; then fail '停止を見つけられない'; fi
 docker start "$p-web-1" "$p-web-2" >/dev/null
 for _ in $(seq 30); do [ "$(status "$base/readyz")" = 200 ] && break; sleep 1; done
+login
 # 異常終了したときは、自動で起動し直す。DBも同じ
 for c in worker db; do pid=$(docker inspect -f '{{.State.Pid}}' "$p-$c-1"); kill -9 "$pid" 2>/dev/null || sudo -n kill -9 "$pid"; done
 for _ in $(seq 60); do [ "$(status "$base/readyz")" = 200 ] && [ "$(docker inspect -f '{{.State.Health.Status}}' "$p-worker-1")" = healthy ] && up=1 && break; sleep 1; done
@@ -105,7 +110,7 @@ head -c $(($(stat -c %s "$dump") - 20000)) "$dump" > "$work/cut.dump"
 if ./pws.sh restore "$work/cut.dump" --yes >/dev/null 2>&1; then fail '欠けたバックアップで続けてしまう'; fi
 [ "$(projects)" = FIRST,SECOND ] || fail '戻せなかったときに、元のDBが残らない'
 ./pws.sh restore "$dump" --yes | tee "$work/restore"
-grep -q '終わっていない実行を中断しました: 0 件' "$work/restore"; grep -q '全員のログインを無効にしました: 1 件' "$work/restore"
+grep -q '終わっていない実行を中断しました: 0 件' "$work/restore"; grep -q '全員のログインを無効にしました: [1-9]' "$work/restore"
 [ "$(docker inspect -f '{{.State.Running}}' "$p-web-1")" = false ] || fail '確かめる前に起動している'
 ./pws.sh start
 [ "$(projects)" = FIRST ] && [ "$(docker exec "$p-web-1" cat "/var/lib/pws/artifacts/$run/$run")" = evidence ]
